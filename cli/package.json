@@ -5,7 +5,7 @@
   "scripts": {
     "gen": "bun scripts/gen-ui-assets.ts && bun scripts/gen-instructions.ts",
     "typecheck": "bun run gen && tsc --noEmit",
-    "lint": "biome check src scripts test",
+    "lint": "biome check src scripts test && bun scripts/sync-team-contract.ts --check",
     "check": "bun run typecheck && bun run lint",
     "test": "bun run gen && bun test --timeout 30000",
     "test:groups": "bun run gen && bun scripts/test-groups.ts",
