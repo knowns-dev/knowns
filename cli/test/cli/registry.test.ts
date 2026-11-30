@@ -73,10 +73,20 @@ describe("loader registry", () => {
 });
 
 describe("tree", () => {
+  // TS-only roots, each hidden so root help stays the 0.34.1 listing. `team` is the Knowns Team
+  // link, which must not show up for anyone who never linked (NFR-1).
+  const TS_ONLY_HIDDEN_ROOTS = ["team"];
+
   test("lists exactly the 0.34.1 root commands plus cobra's help and completion", () => {
     const names = createRoot()
       .commands()
       .map((c) => c.name());
-    expect(names.sort()).toEqual([...ROOT_MANIFEST.map((e) => e.name), "completion"].sort());
+    expect(names.sort()).toEqual(
+      [...ROOT_MANIFEST.map((e) => e.name), "completion", ...TS_ONLY_HIDDEN_ROOTS].sort(),
+    );
+  });
+
+  test("every TS-only root is hidden", () => {
+    for (const name of TS_ONLY_HIDDEN_ROOTS) expect(commandLoaders[name]?.hidden).toBe(true);
   });
 });

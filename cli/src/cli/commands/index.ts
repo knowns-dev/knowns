@@ -63,6 +63,11 @@ export const commandLoaders: Record<string, CommandLoader> = {
   tunnel: { load: () => import("./tunnel.ts") },
   mcp: { load: () => import("./mcp.ts") },
   audit: { load: () => import("./audit.ts") },
+  team: {
+    load: () => import("./team.ts"),
+    short: "Link this project to Knowns Team",
+    hidden: true,
+  },
   "__lsp-daemon": { load: () => import("./lsp-daemon.ts"), short: "", hidden: true },
   __runtime: { load: () => import("./runtime-daemon.ts") },
 };
