@@ -389,11 +389,36 @@ describe("outage and ordered drain (NFR-2)", () => {
 });
 
 describe("rejections and pauses", () => {
-  test("a rejected push consumes its sequence and the next one continues", async () => {
+  test("done on a bound task stays local: refused with the rule, nothing queued", async () => {
     await link();
     const id = await pulledTask();
-    // The agent may not complete an issue (D4): Team rejects, and the sequence is consumed.
     const r = await run(["task", "edit", id, "-s", "done"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain(
+      "TEAM-1 todo -> done: Only a human may complete or reopen an issue.",
+    );
+    expect(r.stderr).toContain("human-only-completion");
+    expect(JSON.parse((await run(["task", id, "--json"])).stdout).status).toBe("done");
+    expect(pushBodies()).toEqual([]);
+    expect(await pending()).toEqual([]);
+    // Skipping a step is refused the same way.
+    const id2 = id;
+    await run(["task", "edit", id2, "-s", "todo"]);
+    const skip = await run(["task", "edit", id2, "-s", "in-review"]);
+    expect(skip.stderr).toContain("agent-forward-only");
+    expect(pushBodies()).toEqual([]);
+    // The next allowed push takes sequence 1: nothing was consumed.
+    await run(["task", "edit", id, "-s", "in-progress"]);
+    expect(stub.delivered.map((p) => [p.type, p.sequence])).toEqual([["status", 1]]);
+  });
+
+  test("a push Team rejects consumes its sequence and the next one continues", async () => {
+    await link();
+    const id = await pulledTask();
+    // A human moved the issue on Team since the pull: the local check passes, Team refuses.
+    const issue = stub.issues.get("TEAM-1");
+    if (issue) issue.status = "in-review";
+    const r = await run(["task", "edit", id, "-s", "in-progress"]);
     expect(r.code).toBe(0);
     expect(r.stderr).toContain("Team rejected TEAM-1 status push #1");
     await run(["task", "edit", id, "--append-notes", "after the rejection"]);

@@ -5,18 +5,28 @@
 // Responses are parsed with the vendored contract schemas; a body that does not parse is a
 // TeamHttpError like any other failure, never a crash.
 import type { z } from "zod";
+import { type AgentContextResponse, agentContextResponseSchema } from "./contract/agent-context.ts";
 import { errorEnvelopeSchema } from "./contract/errors.ts";
 import {
   type BindRequest,
   type BindResponse,
   bindResponseSchema,
   type LinkPush,
+  type ProposalRequest,
+  type ProposalResponse,
   type PullRequest,
   type PullResponse,
   type PushBatchResponse,
+  proposalResponseSchema,
   pullResponseSchema,
   pushBatchResponseSchema,
+  type SignalsResponse,
+  signalsResponseSchema,
 } from "./contract/link.ts";
+import {
+  type LinkOnboardingResponse,
+  linkOnboardingResponseSchema,
+} from "./contract/onboarding.ts";
 import { type ProjectResponse, projectResponseSchema } from "./contract/projects.ts";
 
 /** Deadline for a drain that runs at the end of an ordinary task edit. */
@@ -65,7 +75,8 @@ export class TeamClient {
     method: "GET" | "POST",
     path: string,
     body?: unknown,
-  ): Promise<{ status: number; json: unknown }> {
+    extraHeaders: Record<string, string> = {},
+  ): Promise<{ status: number; json: unknown; headers?: Headers }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
@@ -77,6 +88,7 @@ export class TeamClient {
             authorization: `Bearer ${this.opts.token}`,
             accept: "application/json",
             ...(body !== undefined && { "content-type": "application/json" }),
+            ...extraHeaders,
           },
           ...(body !== undefined && { body: JSON.stringify(body) }),
           signal: controller.signal,
@@ -94,7 +106,7 @@ export class TeamClient {
       } catch {
         json = undefined;
       }
-      return { status: res.status, json };
+      return { status: res.status, json, headers: res.headers };
     } catch (e) {
       if (e instanceof TeamHttpError) throw e;
       const reason = controller.signal.aborted
@@ -146,6 +158,36 @@ export class TeamClient {
     return this.parse(bindResponseSchema, path, await this.request("POST", path, req));
   }
 
+  async proposal(req: ProposalRequest): Promise<{ created: boolean; response: ProposalResponse }> {
+    const path = "/api/link/proposals";
+    const res = await this.request("POST", path, req);
+    // 201 for a new proposal, 200 when the proposalKey was already used (the original answer).
+    const ok = res.status === 200 ? 200 : 201;
+    return {
+      created: res.status === 201,
+      response: this.parse(proposalResponseSchema, path, res, ok),
+    };
+  }
+
+  async agentContext(issueKey: string): Promise<AgentContextResponse> {
+    const path = `/api/agent/context?issue=${encodeURIComponent(issueKey)}`;
+    return this.parse(agentContextResponseSchema, path, await this.request("GET", path));
+  }
+
+  async onboarding(projectKey: string): Promise<LinkOnboardingResponse> {
+    const path = `/api/link/onboarding?project=${encodeURIComponent(projectKey)}`;
+    return this.parse(linkOnboardingResponseSchema, path, await this.request("GET", path));
+  }
+
+  async signals(projectKey: string, etag?: string): Promise<SignalsAnswer> {
+    const path = `/api/link/signals?project=${encodeURIComponent(projectKey)}`;
+    const res = await this.request("GET", path, undefined, etag ? { "if-none-match": etag } : {});
+    if (res.status === 304) return { modified: false, signals: [], ...(etag && { etag }) };
+    const body = this.parse(signalsResponseSchema, path, res);
+    const fresh = res.headers?.get("etag") ?? undefined;
+    return { modified: true, signals: body.signals, ...(fresh && { etag: fresh }) };
+  }
+
   /**
    * Sends a batch. A 200 is the per-item results; any other status is the whole request's
    * failure (401/403 token, 400 malformed, 5xx) and is thrown.
@@ -156,6 +198,13 @@ export class TeamClient {
     // The raw body too: the error object schema drops `expectedSequence` of an out-of-order item.
     return { response: this.parse(pushBatchResponseSchema, path, res), raw: res.json };
   }
+}
+
+export interface SignalsAnswer {
+  /** False on a 304: the cached list is still current. */
+  modified: boolean;
+  signals: SignalsResponse["signals"];
+  etag?: string;
 }
 
 function errorFrom(path: string, res: { status: number; json: unknown }): TeamHttpError {

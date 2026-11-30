@@ -3,12 +3,10 @@
 //
 // The root command is hidden: with no link nothing in the CLI mentions Team (Scenario 9), and root
 // help stays the 0.34.1 listing. `knowns team --help` lists the group.
-import type { Task } from "../../models/task.ts";
-import type { Storage } from "../../storage/adapters.ts";
 import { exactArgs, noArgs } from "../core/args.ts";
 import { type CommandContext, defineCommand } from "../core/define.ts";
 import { renderSuccess, StyleDim, StyleWarning } from "../core/plainoutput.ts";
-import { cliLifecycleActor, newCLITaskLifecycleService, openStorage } from "./task-lifecycle.ts";
+import { cliLifecycleActor, openStorage } from "./task-lifecycle.ts";
 
 /** Seams for tests. */
 export const teamIO = {
@@ -151,6 +149,12 @@ const teamStatus = defineCommand({
     const pending = loadQueue(link.projectId).pending;
     const state = store.readState(link.projectId);
     const hasToken = store.readToken(link.projectId) !== undefined;
+    const { refreshSignals, unboundSignals } = await import("../../team/signals.ts");
+    const { DRAIN_TIMEOUT_MS } = await import("../../team/client.ts");
+    const assigned = unboundSignals(
+      link,
+      await refreshSignals(link, { force: true, timeoutMs: DRAIN_TIMEOUT_MS }),
+    );
     if (ctx.json) {
       ctx.printJSON({
         linked: true,
@@ -161,6 +165,7 @@ const teamStatus = defineCommand({
         linkedAt: link.link.linkedAt,
         token: hasToken,
         bound: Object.entries(bindings).map(([taskId, b]) => ({ taskId, ...b })),
+        assigned,
         queue: {
           pending: pending.length,
           paused: state.paused ?? null,
@@ -180,6 +185,10 @@ const teamStatus = defineCommand({
     for (const [taskId, b] of entries) {
       out += `  ${taskId} -> ${b.issueKey} v${b.version}${b.anchored ? "" : " (anchor not posted yet)"}\n`;
     }
+    if (assigned.length > 0) {
+      out += `Assigned: ${assigned.length} issue(s) not pulled yet\n`;
+      for (const a of assigned) out += `  ${a.issueKey} ${a.title}\n`;
+    }
     out += `Queue:    ${pending.length} push(es) pending\n`;
     if (state.paused) out += `Paused:   ${state.paused.reason}\n`;
     if (state.lastError && pending.length > 0) {
@@ -195,71 +204,6 @@ const teamStatus = defineCommand({
 
 // --- pull ------------------------------------------------------------------------------------
 
-type Snapshot = import("../../team/contract/issues.ts").IssueSnapshot;
-
-/** The local status a pulled issue starts in: backlog becomes todo (FR-18), a blocked issue blocked. */
-function initialStatus(issue: Snapshot): string {
-  if (issue.blocked.blocked) return "blocked";
-  return issue.status === "backlog" ? "todo" : issue.status;
-}
-
-/** Writes the Team-owned fields. Criteria are matched by position (Scenario 4). */
-function applySnapshot(task: Task, issue: Snapshot): void {
-  task.title = issue.title;
-  if (issue.description === "") delete task.description;
-  else task.description = issue.description;
-  task.priority = issue.priority;
-  if (issue.assignee) task.assignee = issue.assignee.name;
-  else delete task.assignee;
-  const local = task.acceptanceCriteria ?? [];
-  const criteria = issue.acceptanceCriteria.map((c, i) => {
-    const mine = local[i];
-    // Local completion survives a re-pull while the criterion's text is unchanged.
-    return { text: c.text, completed: mine && mine.text === c.text ? mine.completed : c.completed };
-  });
-  task.acceptanceCriteria = criteria.length > 0 ? criteria : null;
-}
-
-function existingTask(storage: Storage, id: string): Task | undefined {
-  try {
-    const t = storage.tasks.get(id);
-    return t.archived ? undefined : t;
-  } catch {
-    return undefined;
-  }
-}
-
-async function createPulledTask(ctx: CommandContext, storage: Storage, issue: Snapshot) {
-  const { applyStatusTransition } = await import("../../domain/tasklifecycle/index.ts");
-  const now = new Date();
-  const task: Task = {
-    id: "",
-    title: issue.title,
-    status: "todo",
-    priority: issue.priority,
-    labels: issue.labels.length > 0 ? [...issue.labels] : null,
-    createdAt: now.toISOString(),
-    updatedAt: now.toISOString(),
-    archived: false,
-    acceptanceCriteria: null,
-    timeSpent: 0,
-  };
-  applySnapshot(task, issue);
-  applyStatusTransition(task, initialStatus(issue), now);
-  const { createTaskWithHistory } = await import("../../storage/history/index.ts");
-  await createTaskWithHistory(storage.ctx, task, {
-    author: cliLifecycleActor(ctx.env),
-    changes: storage.versions.trackChanges(null, task),
-  });
-  try {
-    const { taskLifecycleSeams } = await import("./task-lifecycle.ts");
-    await taskLifecycleSeams.indexTask?.(storage, task.id);
-  } catch {
-    // Best effort.
-  }
-  return task;
-}
-
 const teamPull = defineCommand({
   use: "pull <issue>",
   short: "Create or update the one local task bound to a Team issue",
@@ -267,86 +211,30 @@ const teamPull = defineCommand({
   example: "  knowns team pull TEAM-12",
   args: exactArgs(1),
   async run(ctx) {
-    const issueKey = (ctx.args[0] as string).trim().toUpperCase();
-    const { issueKeySchema } = await import("../../team/contract/issues.ts");
-    if (!issueKeySchema.safeParse(issueKey).success) {
-      throw new Error(`${JSON.stringify(ctx.args[0])} is not a Team issue key such as TEAM-12`);
-    }
-    const { storage, store, link, token } = await linkedProject(ctx);
-    if (!token) throw new Error("no agent token stored; run `knowns team link` again");
-    if (!issueKey.startsWith(`${link.link.projectKey}-`)) {
-      throw new Error(`${issueKey} is not in the linked project ${link.link.projectKey}`);
-    }
-    const client = await clientFor(link.link.serverUrl, token);
-    const bound = store.findBindingByIssue(link.projectId, issueKey);
-    const local = bound ? existingTask(storage, bound.taskId) : undefined;
-    const res = await client.pull({
-      issueKey,
-      ...(local && bound && { knownVersion: bound.binding.version }),
-    });
-    const issue = res.issue;
-    let taskId: string;
-    let action: "created" | "updated" | "unchanged";
-    if (local && bound && !res.changed) {
-      taskId = local.id;
-      action = "unchanged";
-    } else if (local) {
-      const service = newCLITaskLifecycleService(storage);
-      await service.updateTask(local.id, {
-        actor: cliLifecycleActor(ctx.env),
-        teamSync: true,
-        mutate: (t) => applySnapshot(t, issue),
-      });
-      taskId = local.id;
-      action = "updated";
-    } else {
-      const created = await createPulledTask(ctx, storage, issue);
-      taskId = created.id;
-      action = "created";
-    }
-    const lastStatus = existingTask(storage, taskId)?.status ?? initialStatus(issue);
-    const anchoredAlready =
-      action === "unchanged" && bound?.binding.anchored && bound.binding.version === issue.version;
-    store.saveBinding(link.projectId, taskId, {
-      issueKey,
-      version: issue.version,
-      lastStatus,
-      anchored: Boolean(anchoredAlready),
-    });
-    let anchorError: string | undefined;
-    if (!anchoredAlready) {
-      try {
-        await client.bind({ issueKey, version: issue.version, clientId: link.clientId });
-        store.updateBinding(link.projectId, taskId, { anchored: true });
-      } catch (e) {
-        anchorError = (e as Error).message;
-      }
-    }
-    // Deliver whatever an earlier outage left queued, now that Team answered.
-    const { drain } = await import("../../team/queue.ts");
-    await drain(link, { ...(teamIO.fetch && { fetch: teamIO.fetch }) }).catch(() => undefined);
-
+    const storage = await openStorage(ctx);
+    const { pullIssue } = await import("../../team/ops.ts");
+    const r = await pullIssue(storage, ctx.args[0] as string, cliLifecycleActor(ctx.env));
     if (ctx.json) {
       ctx.printJSON({
-        issueKey,
-        taskId,
-        version: issue.version,
-        action,
-        changed: res.changed,
-        anchored: anchorError === undefined,
+        issueKey: r.issueKey,
+        taskId: r.taskId,
+        version: r.version,
+        action: r.action,
+        changed: r.changed,
+        anchored: r.anchored,
       });
     } else {
       const verb =
-        action === "created"
-          ? `Created task ${taskId} from ${issueKey}`
-          : action === "updated"
-            ? `Updated task ${taskId} from ${issueKey}`
-            : `Task ${taskId} is up to date with ${issueKey}`;
-      ctx.print(`${renderSuccess(`${verb} (v${issue.version})`)}\n`);
+        r.action === "created"
+          ? `Created task ${r.taskId} from ${r.issueKey}`
+          : r.action === "updated"
+            ? `Updated task ${r.taskId} from ${r.issueKey}`
+            : `Task ${r.taskId} is up to date with ${r.issueKey}`;
+      ctx.print(`${renderSuccess(`${verb} (v${r.version})`)}\n`);
     }
-    if (anchorError) {
+    if (r.anchorError) {
       ctx.printErr(
-        `${StyleWarning.render(`Could not post the anchor for ${issueKey}: ${anchorError}. Pull again to retry.`)}\n`,
+        `${StyleWarning.render(`Could not post the anchor for ${r.issueKey}: ${r.anchorError}. Pull again to retry.`)}\n`,
       );
     }
   },

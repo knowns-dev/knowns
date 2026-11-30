@@ -44,6 +44,11 @@ export interface Binding {
   version: number;
   /** The CLI status last pushed or pulled, so a status push knows where it moves from. */
   lastStatus: string;
+  /**
+   * The status Team holds as far as this machine knows: set by a pull, advanced when a status push
+   * is queued. The agent status rule (D4) is checked from it before anything is queued.
+   */
+  teamStatus?: string;
   /** False until `POST /api/link/bind` succeeded; a later pull retries it. */
   anchored: boolean;
 }
@@ -190,6 +195,7 @@ export function removeLink(projectId: string, pendingDropped: number): number {
     statePath(projectId),
     queueLockPath(projectId),
     drainLockPath(projectId),
+    join(teamDir(), "signals", `${projectId}.json`),
   ]) {
     unlinkIfPresent(path);
   }

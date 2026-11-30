@@ -20,6 +20,8 @@ export interface TeamTaskContext {
   issueKey: string;
   serverUrl: string;
   projectKey: string;
+  /** Team's status as this machine knows it (binding.teamStatus). */
+  teamStatus?: string;
 }
 
 /** The binding of a task in the project at `knowledgeRoot`, if the project is linked and bound. */
@@ -41,6 +43,7 @@ export async function teamTaskContext(
     issueKey: binding.issueKey,
     serverUrl: link.link.serverUrl,
     projectKey: link.link.projectKey,
+    ...(binding.teamStatus !== undefined && { teamStatus: binding.teamStatus }),
   };
 }
 
@@ -91,6 +94,8 @@ export interface TeamUpdateOutcome {
   queued: number;
   delivered: number;
   rejected: string[];
+  /** Status changes the agent rule (D4) forbids: kept locally, never queued. */
+  refused: string[];
   pending: number;
 }
 
@@ -110,14 +115,23 @@ export async function teamAfterUpdate(
       import("./queue.ts"),
       import("./store.ts"),
     ]);
-    const drafts = buildPushes(ctx.issueKey, pushView(before), pushView(after), now);
-    if (drafts.length === 0) return undefined;
+    const { gateStatusDrafts } = await import("./gate.ts");
+    const built = buildPushes(ctx.issueKey, pushView(before), pushView(after), now);
+    const gated = gateStatusDrafts(ctx.issueKey, ctx.teamStatus, before.status, built);
+    const drafts = gated.drafts;
+    if (after.status !== before.status) {
+      store.updateBinding(ctx.projectId, ctx.taskId, {
+        lastStatus: after.status,
+        ...(gated.teamStatus !== undefined && { teamStatus: gated.teamStatus }),
+      });
+    }
+    if (drafts.length === 0) {
+      if (gated.refused.length === 0) return undefined;
+      return { queued: 0, delivered: 0, rejected: [], refused: gated.refused, pending: 0 };
+    }
     const link = store.findLink(ctx.knowledgeRoot);
     if (!link) return undefined;
     const queued = await queue.enqueue(link, drafts, now);
-    if (after.status !== before.status) {
-      store.updateBinding(ctx.projectId, ctx.taskId, { lastStatus: after.status });
-    }
     const state = store.readState(ctx.projectId);
     const lastErrorAt = state.lastError ? Date.parse(state.lastError.at) : Number.NaN;
     if (!Number.isNaN(lastErrorAt) && now.getTime() - lastErrorAt < DRAIN_BACKOFF_MS) {
@@ -125,6 +139,7 @@ export async function teamAfterUpdate(
         queued: queued.length,
         delivered: 0,
         rejected: [],
+        refused: gated.refused,
         pending: queue.loadQueue(ctx.projectId).pending.length,
       };
     }
@@ -135,6 +150,7 @@ export async function teamAfterUpdate(
       rejected: result.rejected.map(
         (r) => `${r.push.issueKey} ${r.push.type} push #${r.push.sequence}: ${r.message}`,
       ),
+      refused: gated.refused,
       pending: result.pending,
     };
   } catch {
