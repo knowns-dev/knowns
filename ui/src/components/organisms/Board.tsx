@@ -1,11 +1,16 @@
 // The Tasks board, on Knowns UI's KanbanBoard: keyboard and touch drag that saves status and order,
 // swimlanes per assignee that reassign, quick add, and column visibility saved to config.
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff, FileText } from "lucide-react";
 import type { Task, TaskStatus } from "@/ui/models/task";
 import { getTaskLifecycleState } from "@/ui/models/taskLifecycle";
 import { cn } from "@/ui/lib/utils";
 import { agentIcon, agentName } from "@/ui/lib/agent";
+import { PageError } from "@/ui/components/templates/PageShell";
+import { CardSkeleton, ListTail } from "../molecules/ListTail";
+import { useTaskColumns } from "../../hooks/useTaskColumns";
+import { useTaskCounts } from "../../hooks/useTaskCounts";
+import type { TaskFilters } from "../../api/client";
 import { TaskLifecycleBadge } from "../molecules/TaskLifecycleBadge";
 import { api } from "../../api/client";
 import { useConfig } from "../../contexts/ConfigContext";
@@ -52,19 +57,6 @@ const TONE_BY_COLOR: Partial<Record<ColorName, Tone>> = {
 };
 
 const PRIORITY_TONE: Record<string, Tone> = { high: "danger", medium: "warning", low: "neutral" };
-const PRIORITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
-
-function sortTasks(tasks: Task[]): Task[] {
-	return [...tasks].sort((a, b) => {
-		if (a.order != null && b.order != null) return a.order - b.order;
-		if (a.order != null) return -1;
-		if (b.order != null) return 1;
-		const p = (PRIORITY_RANK[a.priority] ?? 2) - (PRIORITY_RANK[b.priority] ?? 2);
-		if (p !== 0) return p;
-		return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-	});
-}
-
 function toCard(task: Task): KanbanCard {
 	const ac = task.acceptanceCriteria ?? [];
 	return {
@@ -91,7 +83,7 @@ function toCard(task: Task): KanbanCard {
 
 const hasFooter = (task: Task) =>
 	!!task.workedBy ||
-	!!task.description || !!task.spec || getTaskLifecycleState(task) !== "active";
+	!!task.description || !!task.descriptionPreview || !!task.spec || getTaskLifecycleState(task) !== "active";
 
 /** What the old board showed under the title: description, spec link, and a non-active lifecycle. */
 function CardFooter({ task }: { task: Task }) {
@@ -110,8 +102,8 @@ function CardFooter({ task }: { task: Task }) {
 					<span className="truncate">{agentName(task.workedBy.client)}</span>
 				</span>
 			)}
-			{task.description && (
-				<p className="line-clamp-2 text-xs leading-4 text-muted-foreground">{task.description}</p>
+			{(task.description ?? task.descriptionPreview) && (
+				<p className="line-clamp-2 text-xs leading-4 text-muted-foreground">{task.description ?? task.descriptionPreview}</p>
 			)}
 			{(task.spec || lifecycle !== "active") && (
 				<div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -131,13 +123,20 @@ function CardFooter({ task }: { task: Task }) {
 	);
 }
 
+/** Cards a column asks for per page; the next page loads as its scroll nears the end. */
+const COLUMN_PAGE = 20;
+
 interface BoardProps {
-	tasks: Task[];
-	onTasksUpdate: (tasks: Task[]) => void;
+	/** Server-side filters shared by every column (the assignee picker); status is the column's. */
+	filters?: TaskFilters;
 	onTaskClick: (task: Task) => void;
+	/** Called when a local change (a created card) makes the rest of the page worth refreshing. */
+	onChanged?: () => void;
 }
 
-export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps) {
+const NO_FILTERS: TaskFilters = {};
+
+export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: BoardProps) {
 	const { config, updateConfig } = useConfig();
 	const isMobile = useIsMobile();
 	const statuses = (config?.statuses as TaskStatus[]) || ["todo", "in-progress", "in-review", "done", "blocked"];
@@ -145,6 +144,12 @@ export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps)
 	// since a board with no columns has nothing to drop onto.
 	const saved = ((config?.visibleColumns as TaskStatus[] | undefined) ?? []).filter((s) => statuses.includes(s));
 	const visible = new Set(config?.visibleColumns && saved.length > 0 ? saved : statuses);
+	const visibleStatuses = useMemo(() => statuses.filter((s) => visible.has(s)), [statuses.join("|"), [...visible].join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+
+	// Each visible column is its own server-paged list in the user's manual order (sort=order).
+	const filtersFor = useCallback((status: string): TaskFilters => ({ ...filters, status }), [filters]);
+	const feeds = useTaskColumns({ keys: visibleStatuses, filtersFor, sort: "board", pageSize: COLUMN_PAGE });
+	const { counts, refresh: refreshCounts } = useTaskCounts(filters);
 
 	const toggleColumn = (status: TaskStatus) => {
 		const next = new Set(visible);
@@ -157,11 +162,10 @@ export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps)
 		);
 	};
 
-	const countByStatus = useMemo(() => {
-		const counts = new Map<string, number>();
-		for (const t of tasks) counts.set(t.status, (counts.get(t.status) ?? 0) + 1);
-		return counts;
-	}, [tasks]);
+	const countFor = useCallback(
+		(status: string) => counts?.byStatus[status] ?? (visibleStatuses.includes(status as TaskStatus) ? feeds.column(status).total : 0),
+		[counts, feeds, visibleStatuses],
+	);
 
 	const columnToggles = (
 		<div
@@ -184,7 +188,7 @@ export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps)
 					>
 						{on ? <Eye className="h-3.5 w-3.5" aria-hidden="true" /> : <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />}
 						<span>
-							{columnLabel(status)} <span className="tabular-nums text-muted-foreground">{countByStatus.get(status) ?? 0}</span>
+							{columnLabel(status)} <span className="tabular-nums text-muted-foreground">{countFor(status)}</span>
 						</span>
 					</button>
 				);
@@ -193,19 +197,54 @@ export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps)
 	);
 	const statusColors = (config?.statusColors as Record<string, ColorName>) || DEFAULT_STATUS_COLORS;
 
-	const columns: KanbanColumn[] = statuses
-		.filter((s) => visible.has(s))
-		.map((s) => ({ id: s, title: columnLabel(s), tone: TONE_BY_COLOR[statusColors[s] ?? "gray"] ?? "neutral" }));
+	const columns: KanbanColumn[] = visibleStatuses.map((s) => ({
+		id: s,
+		title: columnLabel(s),
+		tone: TONE_BY_COLOR[statusColors[s] ?? "gray"] ?? "neutral",
+	}));
 
-	const cards = useMemo(() => sortTasks(tasks).map(toCard), [tasks]);
+	const loadedTasks = feeds.all;
+	const cards = useMemo(() => visibleStatuses.flatMap((s) => feeds.column(s).items.map(toCard)), [feeds, visibleStatuses]);
+	const columnCounts = useMemo(() => Object.fromEntries(visibleStatuses.map((s) => [s, countFor(s)])), [visibleStatuses, countFor]);
+
+	// Skeleton cards where the next page lands, a sentinel a little before the end of the column's own
+	// scroll, and a retry if the last page failed. A finished column renders nothing here.
+	const renderColumnFooter = useCallback(
+		(column: KanbanColumn) => {
+			const col = feeds.column(column.id);
+			if (col.status === "loading" && col.items.length === 0) {
+				return <ListTail hasMore busy error={null} count={0} onMore={() => {}} onRetry={() => feeds.retry(column.id)} skeleton={<CardSkeleton />} skeletonCount={3} />;
+			}
+			return (
+				<ListTail
+					hasMore={col.hasMore}
+					busy={col.status === "loadingMore" || col.status === "loading"}
+					error={col.error}
+					count={col.items.length}
+					onMore={() => feeds.loadMore(column.id)}
+					onRetry={() => feeds.retry(column.id)}
+					skeleton={<CardSkeleton />}
+					skeletonCount={2}
+				/>
+			);
+		},
+		[feeds],
+	);
 
 	const people: KanbanPerson[] = useMemo(() => {
-		const ids = [...new Set(tasks.map((t) => t.assignee).filter((a): a is string => !!a))];
+		const ids = [...new Set(loadedTasks.map((t) => t.assignee).filter((a): a is string => !!a))];
 		return ids.map((id) => ({ id, name: id.replace(/^@/, "") }));
-	}, [tasks]);
+	}, [loadedTasks]);
 
-	const tasksRef = useRef(tasks);
-	tasksRef.current = tasks;
+	const tasksRef = useRef(loadedTasks);
+	tasksRef.current = loadedTasks;
+	const feedsRef = useRef(feeds);
+	feedsRef.current = feeds;
+
+	const reconcile = useCallback(() => {
+		feedsRef.current.refresh();
+		refreshCounts();
+	}, [refreshCounts]);
 
 	// Swimlane moves reassign: the board reports them only through onCardsChange.
 	const handleCardsChange = useCallback(
@@ -214,36 +253,29 @@ export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps)
 			for (const card of next) {
 				const task = byId.get(card.id);
 				if (!task || (task.assignee ?? undefined) === (card.assignee ?? undefined)) continue;
-				onTasksUpdate(tasksRef.current.map((t) => (t.id === task.id ? { ...t, assignee: card.assignee } : t)));
+				feedsRef.current.patch({ ...task, assignee: card.assignee });
 				api
 					.updateTask(task.id, { assignee: card.assignee ?? "" })
 					.catch((err: unknown) => {
 						toast.error("Failed to reassign", { description: err instanceof Error ? err.message : String(err) });
-						api.getTasks().then(onTasksUpdate).catch(console.error);
+						reconcile();
 					});
 			}
 		},
-		[onTasksUpdate],
+		[reconcile],
 	);
 
 	const handleMove = useCallback(
 		(move: KanbanMove) => {
-			const current = tasksRef.current;
-			const moved = current.find((t) => t.id === move.card);
+			const moved = tasksRef.current.find((t) => t.id === move.card);
 			if (!moved) return false;
-			const target = sortTasks(current).filter((t) => t.status === move.to && t.id !== moved.id);
-			target.splice(move.index, 0, { ...moved, status: move.to as TaskStatus });
+			const target = feedsRef.current.column(move.to).items.filter((t) => t.id !== moved.id);
+			const at = Math.max(0, Math.min(move.index, target.length));
+			const placed = { ...moved, status: move.to as TaskStatus };
+			target.splice(at, 0, placed);
+			// Orders go to the loaded cards only; unloaded ones sort after them by their own order.
 			const orders = target.map((t, order) => ({ id: t.id, order }));
-			const orderOf = new Map(orders.map((o) => [o.id, o.order]));
-			onTasksUpdate(
-				current.map((t) =>
-					t.id === moved.id
-						? { ...t, status: move.to as TaskStatus, order: orderOf.get(t.id) }
-						: orderOf.has(t.id)
-							? { ...t, order: orderOf.get(t.id) }
-							: t,
-				),
-			);
+			feedsRef.current.place({ ...placed, order: at }, move.to, at);
 			void (async () => {
 				try {
 					if (move.from !== move.to) {
@@ -253,37 +285,42 @@ export default function Board({ tasks, onTasksUpdate, onTaskClick }: BoardProps)
 					await api.reorderTasks(orders);
 				} catch (err) {
 					toast.error("Failed to update", { description: err instanceof Error ? err.message : String(err) });
-					api.getTasks().then(onTasksUpdate).catch(console.error);
+					reconcile();
 				}
 			})();
 		},
-		[onTasksUpdate],
+		[reconcile],
 	);
 
 	const handleAddCard = useCallback(
 		(column: string, title: string) => {
 			api
 				.createTask({ title, status: column as TaskStatus })
-				// The server's task-created event can land before this response: replace, never add twice.
-				.then((task) =>
-					onTasksUpdate(
-						tasksRef.current.some((t) => t.id === task.id)
-							? tasksRef.current.map((t) => (t.id === task.id ? task : t))
-							: [...tasksRef.current, task],
-					),
-				)
+				// The server's task-created event can land before this response: patch replaces, never adds twice.
+				.then((task) => {
+					feedsRef.current.patch(task);
+					refreshCounts();
+					onChanged?.();
+				})
 				.catch((err: unknown) =>
 					toast.error("Failed to create Task", { description: err instanceof Error ? err.message : String(err) }),
 				);
 		},
-		[onTasksUpdate],
+		[refreshCounts, onChanged],
 	);
+
+	const allFailed = visibleStatuses.length > 0 && visibleStatuses.every((s) => feeds.column(s).status === "error" && feeds.column(s).items.length === 0);
+	if (allFailed) {
+		return <PageError description={feeds.column(visibleStatuses[0] as string).error ?? undefined} onRetry={() => visibleStatuses.forEach((s) => feeds.retry(s))} className="flex-1" />;
+	}
 
 	return (
 		<KanbanBoard
 			columns={columns}
 			people={people}
 			cards={cards}
+			columnCounts={columnCounts}
+			renderColumnFooter={renderColumnFooter}
 			onCardsChange={handleCardsChange}
 			onMove={handleMove}
 			onAddCard={handleAddCard}

@@ -9,13 +9,12 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
-  readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, normalize, sep } from "node:path";
 import { z } from "zod";
+import { readFileRetrying, renameRetrying } from "../../platform/fs-retry.ts";
 import { contentHash } from "../hash.ts";
 import { goJson } from "../json.ts";
 import { goTimeString } from "../time.ts";
@@ -92,6 +91,29 @@ export function goClean(p: string): string {
   return n;
 }
 
+/** The start of every ownership-mismatch message; the queue recognises a parked job by it. */
+export const QDRANT_OWNERSHIP_MISMATCH = "qdrant active pointer ownership mismatch";
+
+/**
+ * The pointer was written for another store path: the project folder was moved or renamed (or the
+ * pointer was copied in). Reconciling one change at a time cannot fix it, only a rebuild takes the
+ * pointer over, so the message names that fix once and the queue parks the jobs instead of retrying.
+ */
+export class QdrantOwnershipMismatchError extends Error {
+  readonly code = "qdrant_ownership_mismatch";
+  constructor() {
+    super(
+      `${QDRANT_OWNERSHIP_MISMATCH}: the project folder was moved or renamed since its semantic index was built; ` +
+        `rebuild it with "knowns search index --wait" (edits are not synced to Qdrant until then)`,
+    );
+    this.name = "QdrantOwnershipMismatchError";
+  }
+}
+
+export function isQdrantOwnershipMismatch(message: string | undefined): boolean {
+  return message !== undefined && message.startsWith(QDRANT_OWNERSHIP_MISMATCH);
+}
+
 /** "sha256:" + hex of the cleaned store root; a copied pointer from another store never matches. */
 export function storeRootFingerprint(storeRoot: string): string {
   return `sha256:${contentHash(goClean(storeRoot))}`;
@@ -126,7 +148,7 @@ export function loadQdrantPointer(storeRoot: string): QdrantPointer | undefined 
   const path = qdrantPointerPath(storeRoot);
   let data: string;
   try {
-    data = readFileSync(path, "utf8");
+    data = readFileRetrying(path, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error(`read qdrant pointer: ${(err as Error).message}`);
@@ -223,7 +245,7 @@ export function loadQdrantGenerations(storeRoot: string): QdrantGenerationRecord
   const path = qdrantGenerationsPath(storeRoot);
   let data: string;
   try {
-    data = readFileSync(path, "utf8");
+    data = readFileRetrying(path, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new Error(`read qdrant generations: ${(err as Error).message}`);
@@ -253,7 +275,7 @@ function atomicWriteSearchFile(dst: string, data: string): void {
     } finally {
       closeSync(fd);
     }
-    renameSync(tmp, dst);
+    renameRetrying(tmp, dst);
   } catch (err) {
     if (existsSync(tmp)) rmSync(tmp, { force: true });
     throw err;

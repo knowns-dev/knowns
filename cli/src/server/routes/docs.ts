@@ -6,6 +6,7 @@ import {
 } from "../../cli/commands/doc-history.ts";
 import { docHooks } from "../../cli/commands/doc-hooks.ts";
 import { findError } from "../../domain/tasklifecycle/errors.ts";
+import { DEFAULT_PAGE_SIZE, parseLimit } from "../../domain/tasklifecycle/summary.ts";
 import type { Doc } from "../../models/doc.ts";
 import { goNow, goTime } from "../../storage/history/go-json.ts";
 import {
@@ -18,6 +19,7 @@ import {
 import { type App, requireStore } from "../app.ts";
 import { decodeStruct, type FieldType, GoJsonError, timeField } from "../gojson.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
+import { docIndexFor, parseDocSort } from "../list-index.ts";
 import { type Obj, readStruct } from "./support.ts";
 import { bestEffort, historyPageQuery } from "./tasks.ts";
 
@@ -53,6 +55,12 @@ export function toDocResponse(d: Doc): Obj {
   if (d.isImported) out.isImported = true;
   if (d.importSource) out.source = d.importSource;
   return out;
+}
+
+/** GET /api/docs?summary=true: toDocResponse without the body, plus its UTF-8 size in bytes. */
+export function toDocSummary(d: Doc): Obj {
+  const { content: _body, ...rest } = toDocResponse(d);
+  return { ...rest, size: Buffer.byteLength(d.content ?? "", "utf8") };
 }
 
 function decodedWildcard(raw: string): string {
@@ -143,10 +151,35 @@ export function registerDocs(r: Router, app: App): void {
 
   r.get(
     "/api/docs",
-    guard(() => {
+    guard((c) => {
+      const p = c.url.searchParams;
+      const paged = p.has("limit") || p.has("cursor");
+      const limit = parseLimit(p.get("limit") ?? undefined, DEFAULT_PAGE_SIZE);
+      if (typeof limit !== "number") return respondError(400, limit.error);
+      const sort = parseDocSort(p.get("sort"), paged);
+      if (sort === undefined || (paged && sort === "walk"))
+        return respondError(400, "sort must be path or updated-desc");
+      const summary = p.get("summary") === "true" || p.get("summary") === "1";
+      const query = {
+        tag: p.get("tag") ?? undefined,
+        folder: p.get("folder") ?? undefined,
+        query: p.get("query") ?? undefined,
+      };
+      // summary=true leaves out `content` and adds `size` (toDocSummary).
+      const wire = (d: Doc): Obj => (summary ? toDocSummary(d) : toDocResponse(d));
       try {
-        const docs = app.need().docs.list();
-        return jsonResponse(200, { docs: docs.map(toDocResponse) });
+        const index = docIndexFor(app.need().docs);
+        if (!paged) return jsonResponse(200, { docs: index.all(query).map(wire) });
+        const page = index.page({
+          sort,
+          query,
+          limit,
+          ...(p.get("cursor") !== null && { cursor: p.get("cursor") as string }),
+        });
+        if ("error" in page) return respondError(400, page.error);
+        const body: Obj = { docs: page.items.map(wire), total: page.total, limit: page.limit };
+        if (page.nextCursor) body.nextCursor = page.nextCursor;
+        return jsonResponse(200, body);
       } catch (e) {
         return respondError(500, errMessage(e));
       }
@@ -326,21 +359,28 @@ export function registerDocs(r: Router, app: App): void {
       const v = body.v;
       const doc: Doc = { ...oldDoc, path, updatedAt: goNow() };
       const oldPath = path;
-      if (v.title !== undefined) doc.title = v.title as string;
-      if (v.description !== undefined) {
-        if (v.description === "") delete doc.description;
-        else doc.description = v.description as string;
-      }
-      if (v.content !== undefined) doc.content = v.content as string;
-      if (v.tags !== undefined) doc.tags = v.tags as string[];
+      // The fields the request sets, as a function of the current document: re-applied under the
+      // lock when no expectedHash was sent, so a concurrent edit to another field is kept.
+      const applyFields = (d: Doc): void => {
+        d.updatedAt = goNow();
+        if (v.title !== undefined) d.title = v.title as string;
+        if (v.description !== undefined) {
+          if (v.description === "") delete d.description;
+          else d.description = v.description as string;
+        }
+        if (v.content !== undefined) d.content = v.content as string;
+        if (v.tags !== undefined) d.tags = v.tags as string[];
+        if (!d.tags) d.tags = [];
+      };
+      applyFields(doc);
       if (v.path !== undefined) {
         let p = v.path as string;
         if (p.endsWith(".md")) p = p.slice(0, -3);
         doc.path = p.replace(/^\/+|\/+$/g, "");
       }
-      if (!doc.tags) doc.tags = [];
       try {
         await mutateDocWithHistory(s.ctx, oldDoc, doc, {
+          ...(v.path === undefined && (v.section ?? "") === "" ? { rebase: applyFields } : {}),
           section: (v.section as string | undefined) ?? "",
           actor: "webui",
           source: "webui",

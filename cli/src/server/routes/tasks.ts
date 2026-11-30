@@ -14,6 +14,7 @@ import {
   type Request as LifecycleRequest,
   Service,
 } from "../../domain/tasklifecycle/index.ts";
+import { DEFAULT_PAGE_SIZE, parseLimit } from "../../domain/tasklifecycle/summary.ts";
 import {
   eventToWire,
   historyMetadataPageToWire,
@@ -24,6 +25,7 @@ import {
 } from "../../domain/tasklifecycle/wire.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
 import { type Task, taskLifecycleState } from "../../models/task.ts";
+import type { Operation as TrayOperation } from "../../runtime/operation-types.ts";
 import type { Storage } from "../../storage/adapters.ts";
 import { goNow } from "../../storage/history/go-json.ts";
 import {
@@ -35,6 +37,7 @@ import { attachWorkedBy } from "../../storage/stores/agent-work-store.ts";
 import { type App, requireStore } from "../app.ts";
 import { decodeStruct, type FieldType, jsonKind, timeField } from "../gojson.ts";
 import { type Ctx, errMessage, jsonResponse, type Router, respondError } from "../http.ts";
+import { parseLifecycle, parseTaskSort, taskIndexFor } from "../list-index.ts";
 import { atoi, type Obj, readMap, readStruct } from "./support.ts";
 
 // ---- response shape -------------------------------------------------------------------------
@@ -193,24 +196,48 @@ function parseIncludeHistorical(c: Ctx): boolean | string {
 
 export { parseIncludeHistorical };
 
-function lifecycleRank(t: Task): number {
-  const s = taskLifecycleState(t);
-  return s === "active" ? 0 : s === "done" ? 1 : 2;
+/** Fields a list view never reads; GET /api/tasks/:id has them (KN-F1DQ03). */
+const HEAVY_FIELDS = ["description", "implementationPlan", "implementationNotes", "timeEntries"];
+
+const PREVIEW_CHARS = 140;
+
+/** Everything but the heavy fields, plus one short line of the description for cards. */
+function summaryResponse(task: Task): Obj {
+  const wire = taskResponse(task);
+  for (const k of HEAVY_FIELDS) delete wire[k];
+  const flat = (task.description ?? "").replace(/\s+/g, " ").trim();
+  if (flat !== "")
+    wire.descriptionPreview =
+      flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
+  return wire;
 }
 
-function sortTasks(tasks: Task[]): Task[] {
-  // sort.Slice is not stable but the comparator is total (ID breaks ties).
-  return [...tasks].sort((a, b) => {
-    const ra = lifecycleRank(a);
-    const rb = lifecycleRank(b);
-    if (ra !== rb) return ra - rb;
-    if (a.order !== undefined || b.order !== undefined) {
-      if (a.order === undefined) return 1;
-      if (b.order === undefined) return -1;
-      if (a.order !== b.order) return a.order - b.order;
-    }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
+/** limit, cursor and the filters of GET /api/tasks; any of limit or cursor switches to the paged envelope. */
+function parseListQuery(c: Ctx) {
+  const p = c.url.searchParams;
+  const limitRaw = p.get("limit");
+  const limit = parseLimit(limitRaw ?? undefined, DEFAULT_PAGE_SIZE);
+  if (typeof limit !== "number") return limit.error;
+  const sort = parseTaskSort(p.get("sort"));
+  if ("error" in sort) return sort.error;
+  const flag = (name: string) => p.get(name) === "true" || p.get(name) === "1";
+  return {
+    sort,
+    lifecycleRaw: p.get("lifecycle"),
+    summary: flag("summary"),
+    paged: limitRaw !== null || p.has("cursor"),
+    limit,
+    cursor: p.get("cursor") ?? undefined,
+    query: {
+      status: p.get("status") ?? undefined,
+      priority: p.get("priority") ?? undefined,
+      assignee: p.get("assignee") ?? undefined,
+      unassigned: flag("unassigned") || undefined,
+      label: p.get("label") ?? undefined,
+      parent: p.get("parent") ?? undefined,
+      query: p.get("query") ?? undefined,
+    },
+  };
 }
 
 function loadTimeEntries(s: Storage, t: Task): void {
@@ -240,15 +267,196 @@ function lifecycleStatus(response: Parameters<typeof failureKindFor>[0], err?: E
   }
 }
 
-async function executeLifecycle(app: App, request: LifecycleRequest): Promise<Response> {
+const isBatchRun = (r: LifecycleRequest): boolean =>
+  r.execute === true &&
+  (r.operation === "batch_archive" || r.operation === "batch_unarchive") &&
+  (r.ids?.length ?? 0) > 0;
+
+async function executeLifecycle(
+  app: App,
+  request: LifecycleRequest,
+  background = false,
+): Promise<Response> {
   const storage = app.need();
   if (!request.actor) request.actor = "api";
+  // An executed batch is an operation of the Activity Tray: progress per chunk, cancel after the
+  // current chunk, and (background) an answer at once so closing the dialog changes nothing.
+  if (isBatchRun(request)) {
+    // A background batch (the tray's) runs only what the preview calls eligible; a plain request
+    // keeps the API's own contract (every id is processed and the denied ones are reported).
+    const run = await startBatchOperation(app, storage, request, "as-sent");
+    if (background) return jsonResponse(202, { operation: run.operation });
+    const { response, error } = await run.done;
+    return jsonResponse(lifecycleStatus(response, error), responseToWire(response));
+  }
   const { response, error } = await lifecycleService(app, storage).executePublic(
     request,
     app.opts.allowTaskHardDelete === true,
   );
   return jsonResponse(lifecycleStatus(response, error), responseToWire(response));
 }
+
+type LifecycleOutcome = Awaited<ReturnType<Service["executePublic"]>>;
+
+/**
+ * The ids of a batch the lifecycle rules would change now. A batch with none of them is "nothing to
+ * archive" (a finished operation), not a denied request; a run again carries only these ids.
+ */
+async function eligibleOnly(
+  app: App,
+  storage: Storage,
+  request: LifecycleRequest,
+): Promise<{ ids: string[]; preview: LifecycleOutcome }> {
+  const preview = await lifecycleService(app, storage).executePublic(
+    { ...request, execute: false },
+    app.opts.allowTaskHardDelete === true,
+  );
+  const eligible = new Set(preview.response.items.filter((i) => i.eligible).map((i) => i.taskId));
+  return { ids: (request.ids ?? []).filter((id) => eligible.has(id)), preview };
+}
+
+async function startBatchOperation(
+  app: App,
+  storage: Storage,
+  request: LifecycleRequest,
+  mode: "as-sent" | "retry" = "as-sent",
+): Promise<{ operation: TrayOperation; done: Promise<LifecycleOutcome> }> {
+  if (mode === "retry" && request.operation === "batch_archive") {
+    const { ids, preview } = await eligibleOnly(app, storage, request);
+    if (ids.length === 0) {
+      const handle = app.operations.start({
+        kind: request.operation,
+        title: "Nothing to archive",
+        project: projectNameOf(storage),
+        projectRoot: app.projectRoot,
+        state: "running",
+      });
+      const why = unchangedReasons(
+        preview.response.items.map((i) => ({
+          taskId: i.taskId,
+          changed: false,
+          reasons: i.reasons,
+        })),
+      );
+      handle.finish(`None of the ${(request.ids ?? []).length} tasks can be archived now${why}`);
+      return {
+        operation: app.operations.get(handle.id) as TrayOperation,
+        done: Promise.resolve(preview),
+      };
+    }
+    // A run again takes only what can be changed now. A first run is answered at once (a preview of
+    // hundreds of tasks would delay the 202) and keeps the ids it was sent.
+    request = { ...request, ids };
+  }
+  return startBatchRun(app, storage, request);
+}
+
+function projectNameOf(storage: Storage): string | null {
+  try {
+    return storage.config.load()?.name ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function startBatchRun(
+  app: App,
+  storage: Storage,
+  request: LifecycleRequest,
+): { operation: TrayOperation; done: Promise<LifecycleOutcome> } {
+  const archive = request.operation === "batch_archive";
+  const total = request.ids?.length ?? 0;
+  const verb = archive ? "Archiving" : "Restoring";
+  let project: string | null = null;
+  try {
+    project = storage.config.load()?.name ?? null;
+  } catch {
+    project = null;
+  }
+  let remaining: readonly string[] = request.ids ?? [];
+  const handle = app.operations.start({
+    kind: request.operation,
+    title: `${verb} ${total} ${total === 1 ? "task" : "tasks"}`,
+    project,
+    projectRoot: app.projectRoot,
+    progress: { done: 0, total },
+    cancellable: true,
+    // "Run again" retries only what is left: the tasks this run did not change.
+    // Run again re-previews what is left: only the tasks that can be changed now are sent.
+    retry: async () =>
+      (await startBatchOperation(app, storage, { ...request, ids: [...remaining] }, "retry"))
+        .operation,
+  });
+  const done = (async (): Promise<LifecycleOutcome> => {
+    let outcome: LifecycleOutcome;
+    try {
+      outcome = await lifecycleService(app, storage).executePublic(
+        request,
+        app.opts.allowTaskHardDelete === true,
+        {
+          onProgress: (processed, of) => handle.progress(processed, of),
+          shouldStop: () => handle.cancelRequested,
+        },
+      );
+    } catch (e) {
+      handle.fail(errMessage(e));
+      throw e;
+    }
+    const r = outcome.response;
+    const word = archive ? "archived" : "restored";
+    const changedIds = new Set(r.items.filter((i) => i.changed).map((i) => i.taskId));
+    remaining = (request.ids ?? []).filter((id) => !changedIds.has(id));
+    const left = Math.max(0, total - r.processed);
+    const why = unchangedReasons(r.items);
+    if (r.stopped) handle.cancelled(`${r.changed} ${word}, ${left} left${why}`);
+    else if (
+      archive &&
+      r.changed === 0 &&
+      r.items.length > 0 &&
+      r.items.every(
+        (i) =>
+          (i.reasons?.length ?? 0) > 0 && !i.reasons?.some((x) => x.code === "operation_failed"),
+      )
+    ) {
+      // Not a failure: none of the tasks can be archived now (not done, or held by an active child).
+      handle.finish(`Nothing to archive${why}`);
+    } else if (outcome.error) {
+      handle.fail(
+        firstLine(errMessage(outcome.error)),
+        `${r.changed} ${word}, ${r.items.filter((i) => !i.changed).length} not changed${why}`,
+      );
+    } else {
+      const skipped = r.items.filter((i) => !i.changed).length;
+      handle.finish(`${r.changed} ${word}${skipped > 0 ? `, ${skipped} not changed` : ""}${why}`);
+    }
+    return outcome;
+  })();
+  // Background callers never await it: a rejection must not become unhandled.
+  done.catch(() => {});
+  const operation = app.operations.get(handle.id) as TrayOperation;
+  return { operation, done };
+}
+
+const REASONS_SHOWN = 3;
+
+/** ": #12 Task has an active child; #15 Task is not done (+4 more)": why tasks of a batch did not change. */
+function unchangedReasons(
+  items: readonly {
+    taskId: string;
+    changed: boolean;
+    reasons: readonly { message: string }[] | null;
+  }[],
+): string {
+  const rows = items.filter((i) => !i.changed && (i.reasons?.length ?? 0) > 0);
+  if (rows.length === 0) return "";
+  const shown = rows
+    .slice(0, REASONS_SHOWN)
+    .map((i) => `#${i.taskId} ${firstLine(i.reasons?.[0]?.message ?? "")}`);
+  const more = rows.length - shown.length;
+  return `: ${shown.join("; ")}${more > 0 ? ` (+${more} more)` : ""}`;
+}
+
+const firstLine = (s: string): string => s.split("\n", 1)[0]?.slice(0, 300) ?? "";
 
 const LIFECYCLE_FIELDS: Record<string, FieldType> = {
   operation: "string",
@@ -262,11 +470,14 @@ const LIFECYCLE_FIELDS: Record<string, FieldType> = {
   minimumAgeMs: "int64",
   expectedHash: "string",
   expectedHashes: "stringMap",
+  background: "bool",
 };
 
 async function decodeLifecycleRequest(
   c: Ctx,
-): Promise<{ ok: true; req: LifecycleRequest } | { ok: false; res: Response }> {
+): Promise<
+  { ok: true; req: LifecycleRequest; background?: boolean } | { ok: false; res: Response }
+> {
   const req = {
     operation: "" as LifecycleRequest["operation"],
     execute: false,
@@ -289,7 +500,7 @@ async function decodeLifecycleRequest(
   if (v.expectedHash !== undefined) req.expectedHash = v.expectedHash as string;
   if (v.expectedHashes !== undefined)
     req.expectedHashes = v.expectedHashes as Record<string, string>;
-  return { ok: true, req };
+  return { ok: true, req, background: v.background === true };
 }
 
 export function registerTasks(r: Router, app: App): void {
@@ -301,19 +512,64 @@ export function registerTasks(r: Router, app: App): void {
       const s = app.need();
       const inc = parseIncludeHistorical(c);
       if (typeof inc === "string") return respondError(400, inc);
-      let tasks: Task[];
+      const q = parseListQuery(c);
+      if (typeof q === "string") return respondError(400, q);
+      const lifecycle = parseLifecycle(q.lifecycleRaw, inc);
+      if (typeof lifecycle !== "string") return respondError(400, lifecycle.error);
+      const index = taskIndexFor(s.tasks);
+      // The index serves frozen, shared tasks; a response copies the ones it shows.
+      const shown = (tasks: readonly Task[]): Task[] => {
+        const copies = tasks.map((t) => ({ ...t }));
+        attachAgent(s, copies);
+        return copies;
+      };
+      const wire = (t: Task): Obj => {
+        if (q.summary) return summaryResponse(t);
+        loadTimeEntries(s, t);
+        return taskResponse(t);
+      };
       try {
-        tasks = s.tasks.listActive();
-        if (inc) tasks = [...tasks, ...s.tasks.listArchived()];
+        if (!q.paged) {
+          // The unpaged call old UIs make: every task, in full unless summary=true.
+          const all = index.all({ lifecycle, sort: q.sort, query: q.query });
+          return jsonResponse(200, shown(all).map(wire));
+        }
+        const page = index.page({
+          lifecycle,
+          sort: q.sort,
+          query: q.query,
+          limit: q.limit,
+          ...(q.cursor !== undefined && { cursor: q.cursor }),
+        });
+        if ("error" in page) return respondError(400, page.error);
+        const body: Obj = {
+          tasks: shown(page.items).map(wire),
+          total: page.total,
+          limit: page.limit,
+        };
+        if (page.nextCursor) body.nextCursor = page.nextCursor;
+        return jsonResponse(200, body);
       } catch (e) {
         return respondError(500, errMessage(e));
       }
-      attachAgent(s, tasks);
-      const out = sortTasks(tasks).map((t) => {
-        loadTimeEntries(s, t);
-        return taskResponse(t);
-      });
-      return jsonResponse(200, out);
+    }),
+  );
+
+  // Counts per status (and of the archive), under every filter but status, without a page.
+  r.get(
+    "/api/tasks/counts",
+    guard((c) => {
+      const q = parseListQuery(c);
+      if (typeof q === "string") return respondError(400, q);
+      const inc = parseIncludeHistorical(c);
+      if (typeof inc === "string") return respondError(400, inc);
+      const lifecycle = parseLifecycle(q.lifecycleRaw, inc);
+      if (typeof lifecycle !== "string") return respondError(400, lifecycle.error);
+      try {
+        return jsonResponse(200, taskIndexFor(app.need().tasks).counts(q.query, lifecycle));
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      }
     }),
   );
 
@@ -442,20 +698,25 @@ export function registerTasks(r: Router, app: App): void {
         minimumAgeMs: "int64",
         olderThanMs: "int64",
         expectedHashes: "stringMap",
+        background: "bool",
       });
       if (!body.ok) return body.res;
       const v = body.v;
       const minimumAge = (v.minimumAgeMs ?? v.olderThanMs) as number | undefined;
-      return executeLifecycle(app, {
-        operation: "batch_archive",
-        ...(v.ids !== undefined && { ids: v.ids as string[] }),
-        execute: (v.execute as boolean | undefined) ?? false,
-        ...(v.actor !== undefined && { actor: v.actor as string }),
-        ...(minimumAge !== undefined && { minimumAgeMs: minimumAge }),
-        ...(v.expectedHashes !== undefined && {
-          expectedHashes: v.expectedHashes as Record<string, string>,
-        }),
-      });
+      return executeLifecycle(
+        app,
+        {
+          operation: "batch_archive",
+          ...(v.ids !== undefined && { ids: v.ids as string[] }),
+          execute: (v.execute as boolean | undefined) ?? false,
+          ...(v.actor !== undefined && { actor: v.actor as string }),
+          ...(minimumAge !== undefined && { minimumAgeMs: minimumAge }),
+          ...(v.expectedHashes !== undefined && {
+            expectedHashes: v.expectedHashes as Record<string, string>,
+          }),
+        },
+        v.background === true,
+      );
     }),
   );
 
@@ -465,7 +726,7 @@ export function registerTasks(r: Router, app: App): void {
       const d = await decodeLifecycleRequest(c);
       if (!d.ok) return d.res;
       d.req.operation = "batch_unarchive";
-      return executeLifecycle(app, d.req);
+      return executeLifecycle(app, d.req, d.background === true);
     }),
   );
 

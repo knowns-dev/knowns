@@ -1,6 +1,7 @@
 import type { Task, TimeEntry } from "@/ui/models/task";
 import type { TaskChange, TaskVersion, TaskHistoryMetadata } from "@/ui/models/version";
 import { getTaskLifecycleState } from "@/ui/models/taskLifecycle";
+import type { Operation, OperationSnapshot } from "@/ui/models/operation";
 import type {
 	TaskLifecycleEvent,
 	TaskLifecycleReason,
@@ -24,6 +25,7 @@ interface TaskDTO {
 	id: string;
 	title: string;
 	description?: string;
+	descriptionPreview?: string;
 	status: string;
 	priority: string;
 	assignee?: string;
@@ -216,6 +218,66 @@ export class LifecycleAPIError extends Error {
 	}
 }
 
+async function readOperationResponse(res: Response, fallback: string): Promise<Operation> {
+	let body: { operation?: Operation; error?: string } | undefined;
+	try {
+		body = (await res.json()) as { operation?: Operation; error?: string };
+	} catch {
+		// keep the HTTP status as the message
+	}
+	if (!res.ok || !body?.operation) {
+		throw new OperationAPIError(body?.error || `${fallback} (${res.status})`, res.status, body?.operation);
+	}
+	return body.operation;
+}
+
+export class OperationAPIError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+		/** A 409 carries the current operation, so the tray can show the truth. */
+		readonly operation?: Operation,
+	) {
+		super(message);
+		this.name = "OperationAPIError";
+	}
+}
+
+/** The Activity Tray endpoints. Cancel is idempotent; retry of a web operation returns a NEW id. */
+export const operationsApi = {
+	async snapshot(): Promise<OperationSnapshot> {
+		const res = await apiFetch(`${API_BASE}/api/operations`);
+		if (!res.ok) throw new Error(`Failed to load operations (${res.status})`);
+		return (await res.json()) as OperationSnapshot;
+	},
+	async cancel(id: string): Promise<Operation> {
+		return readOperationResponse(
+			await apiFetch(`${API_BASE}/api/operations/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+			"Could not cancel",
+		);
+	},
+	async retry(id: string): Promise<Operation> {
+		return readOperationResponse(
+			await apiFetch(`${API_BASE}/api/operations/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+			"Could not run again",
+		);
+	},
+	async dismiss(id: string): Promise<void> {
+		const res = await apiFetch(`${API_BASE}/api/operations/${encodeURIComponent(id)}/dismiss`, { method: "POST" });
+		if (!res.ok && res.status !== 404) throw new OperationAPIError(`Could not dismiss (${res.status})`, res.status);
+	},
+	/** Every finished row (of one project when given); the server remembers it across restarts. */
+	async dismissFinished(projectRoot?: string | null): Promise<string[]> {
+		const res = await apiFetch(`${API_BASE}/api/operations/dismiss-finished`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(projectRoot ? { projectRoot } : {}),
+		});
+		if (!res.ok) throw new OperationAPIError(`Could not dismiss (${res.status})`, res.status);
+		return ((await res.json()) as { ids?: string[] }).ids ?? [];
+	},
+};
+
 async function lifecycleFetch(
 	path: string,
 	request: Omit<TaskLifecycleRequest, "operation">,
@@ -241,10 +303,62 @@ async function lifecycleFetch(
 	return response;
 }
 
+/** Server-side filters of GET /api/tasks (and /counts). */
+export interface TaskFilters {
+	status?: string;
+	priority?: string;
+	assignee?: string;
+	label?: string;
+	/** A parent task id, or "none" for root tasks. */
+	parent?: string;
+	query?: string;
+	/** Only tasks without an assignee (wins over `assignee`). */
+	unassigned?: boolean;
+	/** current (default: active and done, not archived), active, done, archived or all. */
+	lifecycle?: "current" | "active" | "done" | "archived" | "all";
+	includeHistorical?: boolean;
+}
+
+export interface TaskPageQuery extends TaskFilters {
+	limit?: number;
+	cursor?: string;
+	/** order, or <key> / <key>-desc for title, id, status, priority, assignee, spec, progress, updated, created. */
+	sort?: string;
+}
+
+export interface TaskPage {
+	tasks: Task[];
+	total: number;
+	limit: number;
+	nextCursor?: string;
+}
+
+export interface TaskCounts {
+	total: number;
+	byStatus: Record<string, number>;
+	/** Per assignee under the other filters; "" counts the unassigned. */
+	byAssignee?: Record<string, number>;
+	archived: { total: number; byStatus: Record<string, number> };
+}
+
+function taskQueryParams(f: TaskFilters): URLSearchParams {
+	const params = new URLSearchParams();
+	for (const key of ["status", "priority", "assignee", "label", "parent", "query"] as const) {
+		const v = f[key];
+		if (v) params.set(key, v);
+	}
+	if (f.unassigned) params.set("unassigned", "true");
+	if (f.lifecycle && f.lifecycle !== "current") params.set("lifecycle", f.lifecycle);
+	else if (f.includeHistorical) params.set("includeHistorical", "true");
+	return params;
+}
+
 export const api = {
-	async getTasks(options?: { includeHistorical?: boolean; signal?: AbortSignal }): Promise<Task[]> {
+	/** summary drops description, notes, plan and time entries; open a task with getTask for those. */
+	async getTasks(options?: { includeHistorical?: boolean; summary?: boolean; signal?: AbortSignal }): Promise<Task[]> {
 		const params = new URLSearchParams();
 		if (options?.includeHistorical) params.set("includeHistorical", "true");
+		if (options?.summary) params.set("summary", "true");
 		const query = params.size ? `?${params.toString()}` : "";
 		const res = await apiFetch(`${API_BASE}/api/tasks${query}`, { signal: options?.signal });
 		if (!res.ok) {
@@ -252,6 +366,27 @@ export const api = {
 		}
 		const data = (await res.json()) as TaskDTO[];
 		return data.map(parseTaskDTO);
+	},
+
+	/** One page of the paged task list (keyset cursor). Summaries only: no description, notes or plan. */
+	async getTasksPage(options: TaskPageQuery & { signal?: AbortSignal }): Promise<TaskPage> {
+		const params = taskQueryParams(options);
+		params.set("summary", "true");
+		params.set("limit", String(options.limit ?? 50));
+		params.set("sort", options.sort ?? "updated-desc");
+		if (options.cursor) params.set("cursor", options.cursor);
+		const res = await apiFetch(`${API_BASE}/api/tasks?${params.toString()}`, { signal: options.signal });
+		if (!res.ok) throw new Error(`Failed to fetch tasks (${res.status})`);
+		const body = (await res.json()) as { tasks: TaskDTO[] | null; total: number; limit: number; nextCursor?: string };
+		return { tasks: (body.tasks ?? []).map(parseTaskDTO), total: body.total, limit: body.limit, nextCursor: body.nextCursor };
+	},
+
+	/** Counts per status under the same filters (status itself is ignored), without a page. */
+	async getTaskCounts(options?: TaskFilters & { signal?: AbortSignal }): Promise<TaskCounts> {
+		const params = taskQueryParams(options ?? {});
+		const res = await apiFetch(`${API_BASE}/api/tasks/counts${params.size ? `?${params.toString()}` : ""}`, { signal: options?.signal });
+		if (!res.ok) throw new Error(`Failed to fetch task counts (${res.status})`);
+		return (await res.json()) as TaskCounts;
 	},
 
 	async getTask(id: string, options?: { signal?: AbortSignal }): Promise<Task> {
@@ -328,6 +463,26 @@ export const api = {
 
 	async batchUnarchiveTasks(ids: string[], execute = false, status?: string): Promise<TaskLifecycleResponse> {
 		return lifecycleFetch("/api/tasks/batch-unarchive", { ids, execute, status });
+	},
+
+	/** Starts a named batch as a tray operation: answers 202 at once, progress arrives as operation events. */
+	async startBatchInBackground(
+		kind: "archive" | "unarchive",
+		ids: string[],
+		options: { status?: string; minimumAgeMs?: number } = {},
+	): Promise<Operation> {
+		const res = await apiFetch(`${API_BASE}/api/tasks/batch-${kind}`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				ids,
+				execute: true,
+				background: true,
+				...(options.status ? { status: options.status } : {}),
+				...(options.minimumAgeMs !== undefined ? { minimumAgeMs: options.minimumAgeMs } : {}),
+			}),
+		});
+		return readOperationResponse(res, "Could not start the batch");
 	},
 
 	async hardDeleteTask(id: string, reason: string, confirmed: boolean): Promise<TaskLifecycleResponse> {
@@ -722,13 +877,30 @@ function encodeDocPath(path: string): string {
 	return path.split("/").map(encodeURIComponent).join("/");
 }
 
-export async function getDocs(): Promise<Doc[]> {
-	const res = await apiFetch(`${API_BASE}/api/docs`);
+/** summary=true: metadata only, no bodies (a server that predates it ignores it and sends them). */
+export async function getDocs(options?: { summary?: boolean }): Promise<Doc[]> {
+	const res = await apiFetch(`${API_BASE}/api/docs${options?.summary ? "?summary=true" : ""}`);
 	if (!res.ok) {
 		throw new Error("Failed to fetch docs");
 	}
 	const data = await res.json();
 	return data.docs || [];
+}
+
+export interface DocPage {
+	docs: Doc[];
+	total: number;
+	nextCursor?: string;
+}
+
+/** One page of the docs summary list, most recently updated first (limit/cursor/sort are server-side). */
+export async function getDocsPage(options: { limit: number; cursor?: string; signal?: AbortSignal }): Promise<DocPage> {
+	const params = new URLSearchParams({ summary: "true", sort: "updated-desc", limit: String(options.limit) });
+	if (options.cursor) params.set("cursor", options.cursor);
+	const res = await apiFetch(`${API_BASE}/api/docs?${params}`, { signal: options.signal });
+	if (!res.ok) throw new Error("Failed to fetch docs");
+	const data = await res.json();
+	return { docs: data.docs || [], total: data.total ?? 0, nextCursor: data.nextCursor };
 }
 
 export async function getDoc(path: string): Promise<Doc | null> {

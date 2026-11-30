@@ -3,7 +3,7 @@
 // atomic pointer swap, watermark stamping and retention cleanup. The rebuild stages every chunk in
 // memory (Go's qdrantStageStore) and only then touches Qdrant.
 
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   DEFAULT_SEMANTIC_VECTOR_RETENTION_GENERATIONS,
@@ -48,9 +48,17 @@ import {
 import type { WritableVectorStore } from "../../search/sqlite-store.ts";
 import { CHUNK_VERSION, type Chunk, type EmbedderProvider } from "../../search/types.ts";
 import type { Storage } from "../../storage/adapters.ts";
+import { readFileRetrying } from "../../storage/core/fs-retry.ts";
 import { globalSemanticStoreRoot } from "../../storage/core/store.ts";
 import { withTaskLifecycleTransaction } from "../../storage/history/lifecycle-tx.ts";
-import { goLogf, isProcessAlive, parseGoDurationMs, sleep } from "../queue.ts";
+import { JobCancelledError } from "../job-cancel.ts";
+import {
+  clearOwnershipMismatchJobs,
+  goLogf,
+  isProcessAlive,
+  parseGoDurationMs,
+  sleep,
+} from "../queue.ts";
 import { IndexService, type ReindexProgress } from "./index-service.ts";
 import { stampWatermarksFromGeneration } from "./qdrant-intent.ts";
 
@@ -134,7 +142,7 @@ async function acquireGenerationFileLock(
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
     try {
-      const m = /^pid=(\d+)/m.exec(readFileSync(path, "utf8"));
+      const m = /^pid=(\d+)/m.exec(readFileRetrying(path, "utf8"));
       const holder = m ? Number(m[1]) : 0;
       if (holder > 0 && !isProcessAlive(holder)) {
         rmSync(path, { force: true });
@@ -184,6 +192,89 @@ function generationRecord(
   } as QdrantGenerationRecord;
 }
 
+/** What the other stores on this machine say about the collections of a generations history. */
+interface OtherStores {
+  /** Collections the active pointer of another live store names. */
+  served: Set<string>;
+  /** Store-root fingerprints of other stores that still exist on disk. */
+  livePrints: Set<string>;
+}
+
+/**
+ * The other stores this machine knows: the project registry and the runtime's project list, each
+ * counted only while its folder still exists. A copied project keeps the old generations list, but
+ * its original is a live store whose fingerprint is the old owner and whose pointer still serves the
+ * collection; a moved project has no such store left. Undefined when either list cannot be read
+ * (then nothing is provable).
+ */
+async function otherLiveStores(storeRoot: string): Promise<OtherStores | undefined> {
+  try {
+    const { Registry } = await import("../../storage/stores/registry.ts");
+    const { locateProjectAt } = await import("../../storage/core/index.ts");
+    const { registeredProjects } = await import("../queue.ts");
+    const reg = new Registry();
+    reg.load();
+    const roots: string[] = [...registeredProjects()];
+    for (const p of reg.list()) {
+      try {
+        roots.push(locateProjectAt(p.path).knowledgeRoot);
+      } catch {
+        roots.push(join(p.path, ".knowns"));
+      }
+    }
+    const me = storeRootFingerprint(storeRoot);
+    const out: OtherStores = { served: new Set(), livePrints: new Set() };
+    for (const root of roots) {
+      const fp = storeRootFingerprint(root);
+      if (fp === me) continue;
+      try {
+        if (!statSync(root).isDirectory()) continue;
+      } catch {
+        continue; // the folder is gone: a moved project's old path
+      }
+      out.livePrints.add(fp);
+      try {
+        const ptr = loadQdrantPointer(root);
+        if (ptr) out.served.add(ptr.collectionName);
+      } catch {
+        // an unreadable pointer of another store names nothing we could delete by mistake
+      }
+    }
+    return out;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Cleanup of generations built under the path this project had before it moved. They carry the old
+ * store-root fingerprint, so the exact-owner rule refuses them and their collections leak. The
+ * proof that they are ours: the record sits in THIS store's qdrant-generations.jsonl, names the
+ * same projectId as the active pointer (which is owned by this path, so a rebuild has already taken
+ * over), is not the active collection, no live store on this machine has the record's owner
+ * fingerprint (the old path is gone, so this is a move and not a copy), and no other live store
+ * serves that collection.
+ */
+function movedOwnerProof(
+  r: QdrantGenerationRecord,
+  active: QdrantPointer,
+  storeRoot: string,
+  others: OtherStores | undefined,
+): boolean {
+  const projectId = active.owner.projectId ?? "";
+  const fp = r.owner.storeRootFingerprint ?? "";
+  return (
+    others !== undefined &&
+    projectId !== "" &&
+    active.owner.storeRootFingerprint === storeRootFingerprint(storeRoot) &&
+    r.owner.projectId === projectId &&
+    fp !== "" &&
+    r.collectionName !== active.collectionName &&
+    !others.livePrints.has(fp) &&
+    !others.served.has(r.collectionName)
+  );
+}
+
 /** CleanupQdrantGenerations: hard count cap first, then TTL, only for exactly owned records. */
 export async function cleanupQdrantGenerations(
   storeRoot: string,
@@ -212,10 +303,19 @@ export async function cleanupQdrantGenerations(
   const inactive = [...byName.values()].sort((a, b) => b.generation - a.generation);
   const deleted: string[] = [];
   const errors: Error[] = [];
+  let others: OtherStores | undefined;
+  let othersLoaded = false;
   for (const [i, r] of inactive.entries()) {
-    const owned =
+    let owned =
       r.owner.storeRootFingerprint === active.owner.storeRootFingerprint &&
       r.owner.storeRootFingerprint === storeRootFingerprint(storeRoot);
+    if (!owned && r.owner.storeRootFingerprint !== active.owner.storeRootFingerprint) {
+      if (!othersLoaded) {
+        others = await otherLiveStores(storeRoot);
+        othersLoaded = true;
+      }
+      owned = movedOwnerProof(r, active, storeRoot, others);
+    }
     if (!owned) {
       errors.push(
         new Error(`qdrant cleanup refused for ${r.collectionName}: ownership proof mismatch`),
@@ -256,6 +356,8 @@ export interface QdrantGenerationOptions {
   client: QdrantClient;
   now?: () => number;
   progress?: ReindexProgress;
+  /** Asked between sources; true stops before activation, leaving the active generation intact. */
+  shouldStop?: () => boolean;
   retentionGenerations?: number;
   retentionTtlMs?: number;
   lockTimeoutMs?: number;
@@ -369,8 +471,9 @@ async function reindexLocked(
   try {
     const stage = new StageStore(embedding.model);
     try {
-      await new IndexService(storage, embedder, stage).reindex(opts.progress);
+      await new IndexService(storage, embedder, stage).reindex(opts.progress, opts.shouldStop);
     } catch (err) {
+      if (err instanceof JobCancelledError) throw err;
       throw new Error(
         `build next Qdrant generation from canonical sources: ${(err as Error).message}`,
       );
@@ -424,6 +527,12 @@ async function reindexLocked(
       throw new Error(`activate next Qdrant generation: ${(err as Error).message}`);
     }
     activated = true;
+    // A rebuild after a move takes the pointer over: the jobs that failed on the old owner are moot.
+    try {
+      clearOwnershipMismatchJobs(storeRoot);
+    } catch (err) {
+      goLogf(`[search] could not clear stale ownership-mismatch jobs: ${(err as Error).message}`);
+    }
 
     const indexedSourceIds = new Set<string>();
     for (const p of points) {

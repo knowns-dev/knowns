@@ -44,7 +44,7 @@ jobs:
 
       - name: Run npm installer tests
         if: runner.os == 'Windows'
-        run: bun test npm/knowns/install.test.js
+        run: bun test npm/knowns/install.test.js npm/knowns/direct-launch.test.js
 
       - name: Install TS CLI dependencies
         working-directory: cli
@@ -101,7 +101,7 @@ jobs:
         run: cd ui && bun install --frozen-lockfile && bun run build
 
       - name: Run installer tests
-        run: bun test npm/knowns/install.test.js
+        run: bun test npm/knowns/install.test.js npm/knowns/direct-launch.test.js
 
       - name: Build native Intel binary
         working-directory: cli

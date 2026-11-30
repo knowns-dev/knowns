@@ -130,56 +130,60 @@ test.describe("Task lifecycle settings", () => {
 });
 
 test.describe("Task lifecycle workflows", () => {
-	test("keeps default Task fetch current-only and ignores a stale historical response", async ({ page }) => {
+	test("keeps default Task fetch current-only and ignores a stale archived response", async ({ page }) => {
 		const active = taskDTO("current1", "Current-only Task", "active");
 		const archived = taskDTO("archive1", "Archived must not leak", "archived");
-		let releaseHistorical!: () => void;
-		let markHistoricalStarted!: () => void;
-		const historicalGate = new Promise<void>((resolve) => { releaseHistorical = resolve; });
-		const historicalStarted = new Promise<void>((resolve) => { markHistoricalStarted = resolve; });
+		let releaseArchived!: () => void;
+		let markArchivedStarted!: () => void;
+		const archivedGate = new Promise<void>((resolve) => { releaseArchived = resolve; });
+		const archivedStarted = new Promise<void>((resolve) => { markArchivedStarted = resolve; });
 		const listRequests: string[] = [];
+		const pageBody = (tasks: unknown[]) => JSON.stringify({ tasks, total: tasks.length, limit: 50 });
 		await page.route("**/api/tasks**", async (route) => {
 			const url = new URL(route.request().url());
 			if (route.request().method() !== "GET" || url.pathname !== "/api/tasks") return route.continue();
 			listRequests.push(url.search);
-			if (url.searchParams.get("includeHistorical") === "true") {
-				markHistoricalStarted();
-				await historicalGate;
-				await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([active, archived]) }).catch(() => {});
+			if (url.searchParams.get("lifecycle") === "archived") {
+				markArchivedStarted();
+				await archivedGate;
+				await route.fulfill({ status: 200, contentType: "application/json", body: pageBody([archived]) }).catch(() => {});
 				return;
 			}
-			// Even a buggy current endpoint response is defensively stripped of archived content.
-			await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([active, archived]) });
+			await route.fulfill({ status: 200, contentType: "application/json", body: pageBody([active]) });
 		});
 
 		await page.goto(`${server.baseURL}/tasks`);
+		await page.getByRole("button", { name: "List view" }).click();
 		await expect(page.getByText(active.title)).toBeVisible();
 		await expect(page.getByText(archived.title)).toHaveCount(0);
-		expect(listRequests).toEqual([""]);
+		// Current is the server default: no lifecycle parameter, and every request is a bounded page.
+		expect(listRequests.filter((q) => q.includes("lifecycle="))).toEqual([]);
+		expect(listRequests.every((q) => q.includes("limit="))).toBe(true);
 		await selectLifecycle(page, "archived");
-		await historicalStarted;
+		await archivedStarted;
 		await selectLifecycle(page, "current");
-		releaseHistorical();
+		releaseArchived();
 		await page.waitForTimeout(100);
 		await expect(page.getByText(active.title)).toBeVisible();
 		await expect(page.getByText(archived.title)).toHaveCount(0);
-		expect(listRequests.filter((query) => query.includes("includeHistorical=true"))).toHaveLength(1);
+		expect(listRequests.filter((q) => q.includes("lifecycle=archived")).length).toBeGreaterThanOrEqual(1);
 	});
 
-	test("refreshes an unchanged Archived view on lifecycle events without applying stale history", async ({ page }) => {
+	test("refreshes an unchanged Archived view on lifecycle events without applying stale pages", async ({ page }) => {
 		const taskID = createTask("Lifecycle Live Historical", "--status done");
 		let releaseFirst!: () => void;
 		let markFirstStarted!: () => void;
 		const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
 		const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
-		let historicalCalls = 0;
+		let archivedCalls = 0;
 		await page.route("**/api/tasks**", async (route) => {
 			const url = new URL(route.request().url());
-			if (route.request().method() !== "GET" || url.pathname !== "/api/tasks" || url.searchParams.get("includeHistorical") !== "true") {
+			if (route.request().method() !== "GET" || url.pathname !== "/api/tasks" || url.searchParams.get("lifecycle") !== "archived") {
 				return route.continue();
 			}
-			historicalCalls += 1;
-			if (historicalCalls === 1) {
+			archivedCalls += 1;
+			if (archivedCalls === 1) {
+				// The first archived page is fetched now but delivered late, after newer ones.
 				const staleResponse = await route.fetch();
 				markFirstStarted();
 				await firstGate;
@@ -191,13 +195,14 @@ test.describe("Task lifecycle workflows", () => {
 		});
 
 		await page.goto(`${server.baseURL}/tasks`);
+		await page.getByRole("button", { name: "List view" }).click();
 		await selectLifecycle(page, "archived");
 		await firstStarted;
 		const archiveResponse = await page.request.post(`${server.baseURL}/api/tasks/${taskID}/archive`, {
 			data: { taskId: taskID, execute: true },
 		});
 		expect(archiveResponse.ok()).toBeTruthy();
-		await expect.poll(() => historicalCalls).toBeGreaterThanOrEqual(2);
+		await expect.poll(() => archivedCalls).toBeGreaterThanOrEqual(2);
 		await expect(page.getByText("Lifecycle Live Historical").first()).toBeVisible();
 		releaseFirst();
 		await page.waitForTimeout(100);
@@ -208,7 +213,7 @@ test.describe("Task lifecycle workflows", () => {
 			data: { taskId: taskID, execute: true },
 		});
 		expect(unarchiveResponse.ok()).toBeTruthy();
-		await expect.poll(() => historicalCalls).toBeGreaterThanOrEqual(3);
+		await expect.poll(() => archivedCalls).toBeGreaterThanOrEqual(3);
 		await expect(page.getByText("Lifecycle Live Historical")).toHaveCount(0);
 		await expect(page.locator("#task-lifecycle-filter")).toHaveValue("archived");
 	});
@@ -242,11 +247,13 @@ test.describe("Task lifecycle workflows", () => {
 		await page.getByRole("menuitem", { name: /Done before now/ }).click();
 		await expect(page.getByTestId(`lifecycle-item-${doneID}`)).toBeVisible();
 		const lateDoneID = createTask("Lifecycle Done After Preview", "--status done");
+		// Confirming starts a background operation: the dialog closes at once (the tray shows the rest).
 		await dialog.getByTestId("lifecycle-confirm").click();
-		await expect(dialog.getByTestId("lifecycle-progress")).toContainText("Changed 1");
-		await expect(dialog.getByTestId("lifecycle-event")).toBeVisible();
-
-		await dialog.getByRole("button", { name: "Cancel" }).click();
+		await expect(dialog).toBeHidden();
+		await expect.poll(async () => {
+			const task = await page.request.get(`${server.baseURL}/api/tasks/${doneID}`).then((response) => response.json());
+			return task.lifecycleState;
+		}).toBe("archived");
 		const lateDone = await page.request.get(`${server.baseURL}/api/tasks/${lateDoneID}`).then((response) => response.json());
 		expect(lateDone.lifecycleState).toBe("done");
 		await page.goto(`${server.baseURL}/tasks`);
@@ -267,7 +274,7 @@ test.describe("Task lifecycle workflows", () => {
 		const lateArchivedID = createTask("Lifecycle Archived After Restore Preview", "--status done");
 		server.cli(`task archive ${lateArchivedID} --yes`);
 		await dialog.getByTestId("lifecycle-confirm").click();
-		await expect(dialog.getByTestId("lifecycle-progress")).toContainText("Changed 1");
+		await expect(dialog).toBeHidden();
 		await expect.poll(async () => {
 			const task = await page.request.get(`${server.baseURL}/api/tasks/${doneID}`).then((response) => response.json());
 			return task.lifecycleState;
@@ -276,10 +283,9 @@ test.describe("Task lifecycle workflows", () => {
 		expect(lateArchived.lifecycleState).toBe("archived");
 	});
 
-	test("renders stable skips and warnings and supports retry after a partial execution response", async ({ page }) => {
+	test("renders stable skips and warnings and starts the batch as a background operation", async ({ page }) => {
 		const doneID = createTask("Lifecycle Partial Retry", "--status done");
-		let executeCalls = 0;
-		const executeBodies: Array<{ ids?: string[]; execute?: boolean }> = [];
+		const executeBodies: Array<{ ids?: string[]; execute?: boolean; background?: boolean }> = [];
 		const completedAt = new Date(Date.now() - 60_000).toISOString();
 		const deadline = new Date(Date.now() - 30_000).toISOString();
 		const base = {
@@ -318,35 +324,19 @@ test.describe("Task lifecycle workflows", () => {
 				await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...base, execute: false, completed: true }) });
 				return;
 			}
-			executeCalls += 1;
 			executeBodies.push(body);
-			if (executeCalls === 1) {
-				await route.fulfill({
-					status: 500,
-					contentType: "application/json",
-					body: JSON.stringify({
-						...base,
-						execute: true,
-						completed: true,
-						processed: 2,
-						changed: 1,
-						failedTaskId: doneID,
-						items: [
-							{
-								...base.items[0],
-								changed: true,
-								after: "archived",
-								archivedAt: new Date().toISOString(),
-								reasons: [{ code: "operation_failed", message: "event checkpoint repair is pending" }],
-								event: { id: "stable-event-1", type: "archive", taskId: doneID, at: new Date().toISOString(), from: "done", to: "archived" },
-							},
-							base.items[1],
-						],
-					}),
-				});
-				return;
-			}
-			await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...base, execute: true, completed: true, processed: 2 }) });
+			// 202 and an operation: the tray follows it from here.
+			await route.fulfill({
+				status: 202,
+				contentType: "application/json",
+				body: JSON.stringify({
+					operation: {
+						id: "op_e2e_1", source: "web", kind: "batch_archive", title: "Archiving 2 tasks", project: null, projectRoot: null,
+						state: "running", progress: { done: 0, total: 2 }, cancellable: true, retryable: false, error: null, message: null,
+						startedAt: Date.now(), updatedAt: Date.now(), finishedAt: null,
+					},
+				}),
+			});
 		});
 
 		await page.goto(`${server.baseURL}/kanban`);
@@ -359,16 +349,12 @@ test.describe("Task lifecycle workflows", () => {
 		await expect(page.getByTestId(`lifecycle-item-${doneID}`).getByTestId("lifecycle-timestamps")).toContainText("Completed");
 		await expect(page.getByTestId(`lifecycle-item-${doneID}`).getByTestId("lifecycle-deadline")).toBeVisible();
 		await dialog.getByTestId("lifecycle-confirm").click();
-		await expect(dialog.getByTestId("lifecycle-progress")).toContainText(`Failed at #${doneID}`);
-		await expect(dialog.getByTestId("lifecycle-progress")).toContainText("Repair pending");
-		await expect(page.getByTestId(`lifecycle-item-${doneID}`)).toContainText("Repair pending");
-		await expect(page.getByTestId(`lifecycle-item-${doneID}`).getByTestId("lifecycle-timestamps")).toContainText("Archived");
-		await expect(dialog.getByRole("button", { name: "Retry remaining" })).toBeVisible();
-		await dialog.getByRole("button", { name: "Retry remaining" }).click();
-		await expect(dialog.getByTestId("lifecycle-progress")).toContainText("Complete");
-		expect(executeCalls).toBe(2);
-		expect(executeBodies[0].ids).toEqual([doneID, "blocked1"]);
-		expect(executeBodies[1].ids).toEqual(executeBodies[0].ids);
+		await expect(dialog).toBeHidden();
+		expect(executeBodies).toHaveLength(1);
+		expect(executeBodies[0].background).toBe(true);
+		expect(executeBodies[0].execute).toBe(true);
+		// only the Task the preview marked eligible is sent; the skipped one stays out of the request
+		expect(executeBodies[0].ids).toEqual([doneID]);
 		expect(new Set(executeBodies[0].ids).size).toBe(executeBodies[0].ids?.length);
 	});
 
