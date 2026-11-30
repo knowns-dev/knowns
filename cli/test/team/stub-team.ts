@@ -4,18 +4,28 @@
 // lower one replays the stored outcome, a higher one is `sequence_out_of_order`, and a 4xx
 // rejection at the expected sequence consumes it.
 import type { Server } from "bun";
+import {
+  agentContextRequestSchema,
+  agentContextResponseSchema,
+} from "../../src/team/contract/agent-context.ts";
 import { checkStatusTransition } from "../../src/team/contract/authority.ts";
 import { ERROR_CODES } from "../../src/team/contract/errors.ts";
 import type { IssueSnapshot } from "../../src/team/contract/issues.ts";
 import { issueSnapshotSchema } from "../../src/team/contract/issues.ts";
 import {
   bindRequestSchema,
+  type HookSignal,
   type LinkPush,
+  type ProposalResponse,
   type PushResult,
+  proposalRequestSchema,
+  proposalResponseSchema,
   pullRequestSchema,
   pushBatchResponseSchema,
   pushRequestSchema,
+  signalsResponseSchema,
 } from "../../src/team/contract/link.ts";
+import { linkOnboardingResponseSchema } from "../../src/team/contract/onboarding.ts";
 import { projectResponseSchema } from "../../src/team/contract/projects.ts";
 
 export const STUB_TOKEN = "kt_stub_token_for_tests";
@@ -53,6 +63,11 @@ export interface StubTeam {
   /** Every push Team applied or rejected, in order. */
   delivered: LinkPush[];
   binds: unknown[];
+  /** Signals served by GET /api/link/signals; the ETag changes with them. */
+  signals: HookSignal[];
+  proposals: Map<string, ProposalResponse>;
+  /** Delay every answer by this many milliseconds. */
+  delayMs?: number;
   /** Answer every request with this status (401, 503, ...) when set. */
   failWith?: number;
   /** Reject the push at the expected sequence when this returns an error code. */
@@ -89,6 +104,8 @@ export function startStubTeam(opts: { port?: number } = {}): StubTeam {
     requests: [],
     delivered: [],
     binds: [],
+    signals: [],
+    proposals: new Map(),
     stop: () => {},
     restart: () => {},
   };
@@ -181,7 +198,8 @@ export function startStubTeam(opts: { port?: number } = {}): StubTeam {
         return error(400, ERROR_CODES.validation, "body is not JSON");
       }
     }
-    stub.requests.push({ method: req.method, path: url.pathname, body });
+    stub.requests.push({ method: req.method, path: `${url.pathname}${url.search}`, body });
+    if (stub.delayMs) await Bun.sleep(stub.delayMs);
     if (stub.failWith) return error(stub.failWith, "stub_failure", `stub answers ${stub.failWith}`);
     if (req.headers.get("authorization") !== `Bearer ${STUB_TOKEN}`) {
       return error(401, "unauthorized", "missing or invalid token");
@@ -243,6 +261,66 @@ export function startStubTeam(opts: { port?: number } = {}): StubTeam {
       // Proves the answer itself parses under the contract.
       pushBatchResponseSchema.parse({ results });
       return json({ results });
+    }
+    if (req.method === "POST" && url.pathname === "/api/link/proposals") {
+      const parsed = proposalRequestSchema.safeParse(body);
+      if (!parsed.success) return error(400, ERROR_CODES.validation, parsed.error.message);
+      const key = `${parsed.data.clientId}|${parsed.data.proposalKey}`;
+      const prior = stub.proposals.get(key);
+      if (prior) return json(prior, 200);
+      const created = proposalResponseSchema.parse({
+        proposalId: `prop-${stub.proposals.size + 1}`,
+        kind: parsed.data.kind,
+        state: parsed.data.kind === "decision" ? "proposed" : "draft",
+        actor: { kind: "agent", agentName: "Grok", owner: { memberId: "m-duy", name: "Duy" } },
+      });
+      stub.proposals.set(key, created);
+      return json(created, 201);
+    }
+    if (req.method === "GET" && url.pathname === "/api/agent/context") {
+      const parsed = agentContextRequestSchema.safeParse({ issue: url.searchParams.get("issue") });
+      if (!parsed.success) return error(400, ERROR_CODES.validation, parsed.error.message);
+      const issue = issues.get(parsed.data.issue);
+      if (!issue) return error(404, ERROR_CODES.issueNotFound, "issue not found");
+      return json(
+        agentContextResponseSchema.parse({
+          issue: {
+            key: issue.key,
+            title: issue.title,
+            status: issue.status,
+            projectKey: issue.projectKey,
+          },
+          decisions: [
+            {
+              id: "dec-1",
+              title: "Use pgvector",
+              state: "accepted",
+              decision: "Standardise on pgvector.",
+              via: "project",
+              supersededBy: null,
+              warning: null,
+            },
+          ],
+          docs: [],
+          blockedBy: [],
+          generatedAt: T0,
+        }),
+      );
+    }
+    if (req.method === "GET" && url.pathname === "/api/link/onboarding") {
+      if (url.searchParams.get("project") !== "TEAM") return error(404, "not_found", "no project");
+      return json(linkOnboardingResponseSchema.parse({ doc: null, scope: null }));
+    }
+    if (req.method === "GET" && url.pathname === "/api/link/signals") {
+      const body = signalsResponseSchema.parse({ signals: stub.signals });
+      const etag = `"${Bun.hash(JSON.stringify(body)).toString(16)}"`;
+      if (req.headers.get("if-none-match") === etag) {
+        return new Response(null, { status: 304, headers: { etag } });
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json", etag },
+      });
     }
     return error(404, "not_found", `no route ${req.method} ${url.pathname}`);
   };

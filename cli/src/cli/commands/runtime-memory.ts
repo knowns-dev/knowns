@@ -173,12 +173,24 @@ async function runHook(ctx: CommandContext): Promise<void> {
   };
   const pack = await build(storage, input, (s, i, limit) => semanticLookup(s, i, limit, ctx));
   pack.capture = await captureWithOutcome(storage, input);
+  // Knowns Team assigned-issue signals (FR-23): only with a link, from a cache whose refresh is
+  // capped near 300 ms and fails silently. Without a link this is one existsSync (NFR-1).
+  let team: { text: string; signals: unknown[] } = { text: "", signals: [] };
+  const { teamLinked } = await import("../../team/seam.ts");
+  if (teamLinked()) {
+    const { teamSignalBlock } = await import("../../team/signals.ts");
+    team = await teamSignalBlock(store.root);
+  }
   if (ctx.json) {
-    ctx.printJSON(packJSON(pack));
+    const out = packJSON(pack);
+    ctx.printJSON(team.signals.length > 0 ? { ...out, teamSignals: team.signals } : out);
     return;
   }
-  if (trimSpace(pack.serialized ?? "") === "") return;
-  ctx.print(`${pack.serialized}\n`);
+  const serialized = trimSpace(pack.serialized ?? "") === "" ? "" : `${pack.serialized}\n`;
+  if (serialized === "" && team.text === "") return;
+  ctx.print(
+    serialized === "" ? team.text : team.text === "" ? serialized : `${serialized}\n${team.text}`,
+  );
 }
 
 /** A fresh hook command; each parent needs its own instance. */
