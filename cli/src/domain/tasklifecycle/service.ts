@@ -20,6 +20,12 @@ import {
   type TaskPurgeReconciler,
   withTaskLifecycleTransaction,
 } from "../../storage/history/index.ts";
+import {
+  assertTeamOwnedUnchanged,
+  teamAfterUpdate,
+  teamLinked,
+  teamTaskContext,
+} from "../../team/seam.ts";
 import { extract as extractDefault } from "../references/index.ts";
 import { type Clock, epochMs, systemClock, wireTime } from "./clock.ts";
 import { type ContractError, contractError, validatePublicRequest } from "./contract.ts";
@@ -1264,6 +1270,9 @@ export class Service implements LifecycleCore {
     // on a hash that was observed before it (a spurious conflict).
     const expectedHash = options.expectedHash ?? "";
     let updated: Task | undefined;
+    let teamBefore: Task | undefined;
+    // No link, no change (NFR-1): one existsSync, and no Team module loads, without a link.
+    const team = teamLinked() ? await teamTaskContext(this.storage.store.root, taskId) : undefined;
     await this.withTransaction(async (tx) => {
       const current = await tx.getTask(taskId);
       if (!blank(expectedHash)) tx.checkTaskExpectedHash(current, expectedHash);
@@ -1273,6 +1282,8 @@ export class Service implements LifecycleCore {
       const before = cloneTask(current);
       const candidate = cloneTask(current);
       if (options.mutate) await options.mutate(candidate);
+      if (team && !options.teamSync) assertTeamOwnedUnchanged(team.issueKey, before, candidate);
+      teamBefore = before;
       const requestedStatus = candidate.status;
       candidate.id = current.id;
       candidate.createdAt = current.createdAt;
@@ -1321,6 +1332,10 @@ export class Service implements LifecycleCore {
       await this.indexTask(taskId);
     } catch (e) {
       throw withPartial(toError(e), result);
+    }
+    if (team && !options.teamSync && teamBefore) {
+      const outcome = await teamAfterUpdate(team, teamBefore, result);
+      if (outcome) options.onTeamPush?.(outcome);
     }
     return result;
   }
