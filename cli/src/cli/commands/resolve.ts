@@ -1,5 +1,9 @@
 // `knowns resolve <semantic-ref>` (internal/cli/resolve.go).
-import { isStructural } from "../../models/index.ts";
+import {
+  isStructural,
+  type SemanticResolution,
+  type StructuralResult,
+} from "../../models/index.ts";
 import { exactArgs } from "../core/args.ts";
 import { defineCommand } from "../core/define.ts";
 import { getStoreErr, splitCSV } from "../core/helpers.ts";
@@ -50,17 +54,40 @@ export default defineCommand({
     };
     const ref = ctx.args[0] as string;
     // Go writes straight to the command's stdout: no pager, no --page footer.
-    if (isStructural(params)) {
-      const result = await resolveStructural(storage, ref, params);
-      if (ctx.json) ctx.printJSON(result);
-      else ctx.print(ctx.plain ? plainStructuralResult(result) : prettyStructuralResult(result));
+    const structural = isStructural(params);
+    const result = structural
+      ? await resolveStructural(storage, ref, params)
+      : await resolveRaw(storage, ref);
+    const team = await teamSection(storage.store.root, result, params.depth);
+    if (ctx.json) {
+      ctx.printJSON(team ? { ...result, team } : result);
       return;
     }
-    const resolution = await resolveRaw(storage, ref);
-    if (ctx.json) ctx.printJSON(resolution);
-    else ctx.print(ctx.plain ? plainResolution(resolution) : prettyResolution(resolution));
+    let out = structural
+      ? ctx.plain
+        ? plainStructuralResult(result as StructuralResult)
+        : prettyStructuralResult(result as StructuralResult)
+      : ctx.plain
+        ? plainResolution(result as SemanticResolution)
+        : prettyResolution(result as SemanticResolution);
+    if (team) {
+      const { renderTeamSection } = await import("../../team/resolve.ts");
+      out += `\n${renderTeamSection(team)}`;
+    }
+    ctx.print(out);
   },
 });
+
+/**
+ * The Team section for a ref that resolved to a bound task (TEAM-Y4F2BX). Without a Team link this
+ * is one existsSync and returns undefined, so the output is exactly what it was.
+ */
+async function teamSection(knowledgeRoot: string, result: unknown, depth: number) {
+  const { teamLinked } = await import("../../team/seam.ts");
+  if (!teamLinked()) return undefined;
+  const { resolvedTaskId, teamSectionFor } = await import("../../team/resolve.ts");
+  return teamSectionFor(knowledgeRoot, resolvedTaskId(result), depth);
+}
 
 /** splitCSVFlag: trimmed non-empty parts (same as the shared splitCSV except for the empty string). */
 function splitCSVFlag(s: string): string[] {

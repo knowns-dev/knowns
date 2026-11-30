@@ -180,10 +180,21 @@ async function resolve(state: McpState, req: CallToolRequest): Promise<CallToolR
   if (eok && entityTypes !== "") params.entityTypes = splitComma(entityTypes);
   const { resolveRaw, resolveStructural } = await import("../../cli/commands/resolve-support.ts");
   try {
-    if (isStructural(params)) {
-      return textResult(marshalIndent(await resolveStructural(project.storage, ref.value, params)));
+    const result = isStructural(params)
+      ? await resolveStructural(project.storage, ref.value, params)
+      : await resolveRaw(project.storage, ref.value);
+    // Knowns Team section for a bound task (TEAM-Y4F2BX); without a link, one existsSync.
+    const { teamLinked } = await import("../../team/seam.ts");
+    if (teamLinked()) {
+      const { resolvedTaskId, teamSectionFor } = await import("../../team/resolve.ts");
+      const team = await teamSectionFor(
+        project.store.root,
+        resolvedTaskId(result),
+        params.depth ?? 1,
+      );
+      if (team) return textResult(marshalIndent({ ...result, team }));
     }
-    return textResult(marshalIndent(await resolveRaw(project.storage, ref.value)));
+    return textResult(marshalIndent(result));
   } catch (e) {
     return errorResult((e as Error).message);
   }

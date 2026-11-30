@@ -8,6 +8,13 @@ import type { z } from "zod";
 import { type AgentContextResponse, agentContextResponseSchema } from "./contract/agent-context.ts";
 import { errorEnvelopeSchema } from "./contract/errors.ts";
 import {
+  GRAPH_MAX_DEPTH,
+  type GraphEdge,
+  type GraphNode,
+  graphEdgeSchema,
+  graphNodeSchema,
+} from "./contract/graph.ts";
+import {
   type BindRequest,
   type BindResponse,
   bindResponseSchema,
@@ -179,6 +186,37 @@ export class TeamClient {
     return this.parse(linkOnboardingResponseSchema, path, await this.request("GET", path));
   }
 
+  /**
+   * `GET /api/graph` from an issue. The start node must parse; every other node and edge is parsed
+   * on its own and dropped (counted in `dropped`) when the vendored schemas reject it, so a field
+   * Team added in a later version never costs the whole answer.
+   */
+  async graph(issueKey: string, depth: number): Promise<TeamGraph> {
+    const d = Math.min(Math.max(Math.trunc(depth) || 1, 1), GRAPH_MAX_DEPTH);
+    const path = `/api/graph?type=issue&id=${encodeURIComponent(issueKey)}&depth=${d}`;
+    const res = await this.request("GET", path);
+    if (res.status !== 200) throw errorFrom(path, res);
+    const body = (res.json ?? {}) as Record<string, unknown>;
+    const start = graphNodeSchema.safeParse(body.start);
+    if (!start.success) {
+      throw new TeamHttpError(`Team answered ${path} with an unexpected body`, res.status);
+    }
+    let dropped = 0;
+    const keep = <T>(items: unknown, schema: z.ZodType<T>): T[] => {
+      if (!Array.isArray(items)) return [];
+      const out: T[] = [];
+      for (const item of items) {
+        const r = schema.safeParse(item);
+        if (r.success) out.push(r.data);
+        else dropped++;
+      }
+      return out;
+    };
+    const nodes = keep(body.nodes, graphNodeSchema);
+    const edges = keep(body.edges, graphEdgeSchema);
+    return { start: start.data, nodes, edges, truncated: body.truncated === true, dropped };
+  }
+
   async signals(projectKey: string, etag?: string): Promise<SignalsAnswer> {
     const path = `/api/link/signals?project=${encodeURIComponent(projectKey)}`;
     const res = await this.request("GET", path, undefined, etag ? { "if-none-match": etag } : {});
@@ -198,6 +236,15 @@ export class TeamClient {
     // The raw body too: the error object schema drops `expectedSequence` of an out-of-order item.
     return { response: this.parse(pushBatchResponseSchema, path, res), raw: res.json };
   }
+}
+
+export interface TeamGraph {
+  start: GraphNode;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  truncated: boolean;
+  /** Nodes and edges left out because they did not parse. */
+  dropped: number;
 }
 
 export interface SignalsAnswer {

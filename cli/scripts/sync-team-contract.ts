@@ -29,6 +29,7 @@ export const VENDORED_FILES = [
   "decisions.ts",
   "docs.ts",
   "errors.ts",
+  "graph.ts",
   "issues.ts",
   "link.ts",
   "onboarding.ts",

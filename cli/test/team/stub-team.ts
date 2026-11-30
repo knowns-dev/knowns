@@ -10,6 +10,7 @@ import {
 } from "../../src/team/contract/agent-context.ts";
 import { checkStatusTransition } from "../../src/team/contract/authority.ts";
 import { ERROR_CODES } from "../../src/team/contract/errors.ts";
+import { traversalRequestSchema } from "../../src/team/contract/graph.ts";
 import type { IssueSnapshot } from "../../src/team/contract/issues.ts";
 import { issueSnapshotSchema } from "../../src/team/contract/issues.ts";
 import {
@@ -306,6 +307,46 @@ export function startStubTeam(opts: { port?: number } = {}): StubTeam {
           generatedAt: T0,
         }),
       );
+    }
+    if (req.method === "GET" && url.pathname === "/api/graph") {
+      const parsed = traversalRequestSchema.safeParse(Object.fromEntries(url.searchParams));
+      if (!parsed.success) return error(400, ERROR_CODES.validation, parsed.error.message);
+      const issue = issues.get(parsed.data.id);
+      if (parsed.data.type !== "issue" || !issue) {
+        return error(404, ERROR_CODES.issueNotFound, "issue not found");
+      }
+      const actor = { kind: "human", memberId: "m-lan", name: "Lan" };
+      const start = { type: "issue", id: issue.key, title: issue.title, projectId: "p-1" };
+      const nodes = [
+        start,
+        { type: "decision", id: "dec-1", title: "Use pgvector", projectId: "p-1" },
+        { type: "doc", id: "doc-1", title: "Storage design", projectId: "p-1" },
+        { type: "issue", id: "TEAM-3", title: "Blocking work", projectId: "p-1" },
+        // A node a later Team might send: an unknown type the vendored schema rejects.
+        { type: "whiteboard", id: "wb-1", title: "Sketch", projectId: "p-1" },
+      ];
+      const edge = (target: { type: string; id: string }, relation: string, n: number) => ({
+        id: `00000000-0000-4000-8000-00000000000${n}`,
+        source: { type: "issue", id: issue.key },
+        target,
+        relation,
+        origin: "declared",
+        locked: false,
+        createdBy: actor,
+        createdAt: T0,
+      });
+      return json({
+        start,
+        nodes,
+        edges: [
+          edge({ type: "decision", id: "dec-1" }, "governed-by", 1),
+          edge({ type: "doc", id: "doc-1" }, "implements", 2),
+          { broken: true },
+        ],
+        unresolved: [],
+        truncated: false,
+        depth: parsed.data.depth,
+      });
     }
     if (req.method === "GET" && url.pathname === "/api/link/onboarding") {
       if (url.searchParams.get("project") !== "TEAM") return error(404, "not_found", "no project");
