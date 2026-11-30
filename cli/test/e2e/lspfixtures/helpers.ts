@@ -6,12 +6,13 @@
 //
 // Binary under test: KNOWNS_TS_BIN when set (a compiled binary), else `bun src/main.ts`, via
 // tsSide() in ../../rollback/binaries.ts. Never Go.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpSession } from "../../mcp/harness.ts";
 import { tsSide } from "../../rollback/binaries.ts";
+import { removeSandbox } from "../harness.ts";
 import { McpClient } from "../mcp-client.ts";
 
 export const LSP_FIXTURES = process.env.TEST_LSP_FIXTURES === "1";
@@ -49,7 +50,7 @@ export function requireTools(...names: string[]): void {
 const roots: string[] = [];
 
 export function cleanupFixtures(): void {
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+  for (const r of roots.splice(0)) removeSandbox(r);
 }
 
 export interface Sandbox {

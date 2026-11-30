@@ -4,17 +4,26 @@
 //
 // Binary under test: KNOWNS_TS_BIN when set (a compiled binary; CI uses it), else `bun src/main.ts`
 // (see tsSide() in ../rollback/binaries.ts and McpSession in ../mcp/harness.ts). Never Go.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpSession } from "../mcp/harness.ts";
 import { run, tsSide } from "../rollback/binaries.ts";
+import { removeSandbox } from "./harness.ts";
 
 const roots: string[] = [];
+const open = new Set<McpClient>();
 
-/** Removes every sandbox this process created. Call from afterAll. */
-export function cleanupE2e(): void {
-  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+/**
+ * Closes every server still running, then removes every sandbox this process created. Call from
+ * afterAll. A file's afterAll(cleanupE2e) can run before its afterAll(client.close), and on Windows
+ * a directory a live process works in cannot be removed (EBUSY), so the servers go first.
+ */
+export async function cleanupE2e(): Promise<void> {
+  await Promise.all([...open].map((c) => c.close()));
+  for (const r of roots.splice(0)) {
+    removeSandbox(r);
+  }
 }
 
 export interface E2eProject {
@@ -69,6 +78,7 @@ export class McpClient {
   ): Promise<McpClient> {
     const session = new McpSession("ts", { cwd, home, env: { NO_COLOR: "1", ...env } });
     const client = new McpClient(session);
+    open.add(client);
     await client.initialize();
     return client;
   }
@@ -118,6 +128,7 @@ export class McpClient {
   }
 
   async close(): Promise<void> {
+    open.delete(this);
     await this.session.close();
   }
 }

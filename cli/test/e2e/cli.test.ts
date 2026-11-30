@@ -350,7 +350,9 @@ describe.skipIf(process.env.TEST_SEMANTIC !== "1")("semantic search", () => {
     const parsed = JSON.parse(code.stdout) as Array<{ type?: string }>;
     for (const item of parsed) expect(item.type).toBe("code");
     expect(runCli(dir, ["doctor", "--scope", "search"]).exitCode).toBeLessThanOrEqual(1);
-  });
+    // Its own timeout: the preload's setDefaultTimeout(30_000) beats the CLI's --timeout for the
+    // first file of a run, which this one is, and a cold reindex alone may take up to 120 s.
+  }, 300_000);
 });
 
 describe("text flags", () => {

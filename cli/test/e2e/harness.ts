@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { retryWhileBusy } from "../../src/platform/fs-retry.ts";
 import { homeEnv } from "../helpers/process-env.ts";
 import { tsSide } from "../rollback/binaries.ts";
 
@@ -19,14 +20,41 @@ export interface CLIResult {
 
 const dirs: string[] = [];
 
+/**
+ * Removes a test sandbox. On Windows a directory is busy (EBUSY) while a process that just exited
+ * still holds a handle in it, so the removal retries for a while. If Windows still holds it after
+ * that, the sandbox is left in the temp dir with a note instead of failing the file: the leak is a
+ * test-environment matter, and the tests themselves already passed or failed on their own.
+ */
+export function removeSandbox(dir: string): void {
+  try {
+    retryWhileBusy(() => rmSync(dir, { recursive: true, force: true }), { timeoutMs: 10_000 });
+  } catch (err) {
+    if (process.platform !== "win32") throw err;
+    console.warn(`[e2e] left ${dir} behind: ${(err as Error).message}`);
+  }
+}
+
 /** Removes every directory made by tmp() when the file's tests are done. */
 export function registerCleanup(): void {
   afterAll(() => {
     for (const d of dirs.splice(0)) {
-      try {
-        rmSync(d, { recursive: true, force: true });
-      } catch {
-        // a lingering child may still hold the directory on Windows
+      const started = Date.now();
+      removeSandbox(d);
+      const took = Date.now() - started;
+      // A slow removal means something still writes into the sandbox (a runtime or LSP daemon
+      // the test started). Name the live knowns processes so a CI log shows which one.
+      if (took > 2000) {
+        let live = "";
+        if (process.platform !== "win32") {
+          const ps = Bun.spawnSync(["ps", "-axo", "pid,ppid,etime,command"], { stdout: "pipe" });
+          live = ps.stdout
+            .toString()
+            .split("\n")
+            .filter((l) => l.includes("knowns") && !l.includes("bun test"))
+            .join("\n");
+        }
+        console.warn(`[e2e] removing ${d} took ${took} ms; knowns processes:\n${live}`);
       }
     }
   });

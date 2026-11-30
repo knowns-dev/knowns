@@ -125,7 +125,9 @@ const caseInsensitiveFs = process.platform === "win32" || process.platform === "
 /** <tmp>/MixedCase/Project plus an all-lowercase spelling; null when the filesystem is case-sensitive. */
 function caseInsensitiveProject(): { onDisk: string; lowered: string } | null {
   if (!caseInsensitiveFs) return null;
-  const root = tmp();
+  // realpath.native, not realpathSync: on a Windows runner tmpdir() is the 8.3 short form
+  // (C:\Users\RUNNER~1\...), which only the native call expands to the on-disk long name.
+  const root = realpathSync.native(tmp());
   const onDisk = join(root, "MixedCase", "Project");
   const lowered = join(root.toLowerCase(), "mixedcase", "project");
   initIn(onDisk);
