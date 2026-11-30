@@ -30,6 +30,8 @@ import {
   retryWhileBusy,
 } from "../storage/core/fs-retry.ts";
 import { statSignature, statSignatureStrict } from "../storage/core/stat-signature.ts";
+import { markTeamLinked, teamTick } from "../team/daemon-tick.ts";
+import { teamLinked } from "../team/seam.ts";
 import { VERSION } from "../version.ts";
 import {
   checkRunner,
@@ -2513,6 +2515,8 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
   };
   if (isRunner) takeRunnerFiles();
   goLogf(`[runtime] started (version=${VERSION}, role=${isRunner ? "runner" : "standby"})`);
+  // Knowns Team: one check at start; the idle tick below stays in memory without a link (NFR-1).
+  if (teamLinked()) markTeamLinked();
 
   const serviceAbort = new AbortController();
   const services = (opts.services ?? []).map((run) => run(serviceAbort.signal).catch(() => {}));
@@ -2689,6 +2693,9 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
           }
         }
       }
+      // Knowns Team: drain queued pushes and refresh signals when idle, at most once a minute,
+      // in the background. A no-op in memory unless a link was seen.
+      if (isRunner && running === undefined) teamTick(tickNow);
       if (hasJobListeners() && (scan.fingerprint !== lastObserved || running !== undefined)) {
         lastObserved = scan.fingerprint;
         observeJobs(scanned);
