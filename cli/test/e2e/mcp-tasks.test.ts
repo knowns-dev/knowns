@@ -316,7 +316,8 @@ describe("search workflow", () => {
     }
 
     const list = await client.call("tasks", { action: "list", label: "search-test" });
-    const items = list._array as Array<{ id?: string }> | undefined;
+    // Since 0.36 a task list is paged: { limit, results, total }.
+    const items = list.results as Array<{ id?: string }> | undefined;
     expect(items, `list_tasks response: ${JSON.stringify(list)}`).toBeDefined();
     expect(items?.some((t) => t.id === taskId)).toBe(true);
   });
