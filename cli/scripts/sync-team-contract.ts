@@ -24,7 +24,9 @@ const SOURCE_DIR = "packages/contract/src";
 /** The contract files the link needs, closed under their imports. */
 export const VENDORED_FILES = [
   "actors.ts",
+  "agent-context.ts",
   "authority.ts",
+  "decisions.ts",
   "docs.ts",
   "errors.ts",
   "issues.ts",
