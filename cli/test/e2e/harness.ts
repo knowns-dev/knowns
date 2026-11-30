@@ -57,7 +57,8 @@ export function registerCleanup(): void {
         console.warn(`[e2e] removing ${d} took ${took} ms; knowns processes:\n${live}`);
       }
     }
-  });
+    // A loaded macOS runner took 5 to 16 s per sandbox, so the 30 s default did not cover a file.
+  }, 180_000);
 }
 
 /** A fresh directory with symlinks resolved (so /var vs /private/var never matters). */
