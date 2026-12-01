@@ -5,7 +5,9 @@
 // Timestamps are RFC 3339 strings in the form Go's time.Time marshals to (UTC, trailing zeros
 // trimmed), exactly as the models carry them. Durations that Go holds as time.Duration are
 // milliseconds here.
+
 import type { Task, TaskLifecycleState, TimeEntry } from "../../models/index.ts";
+import type { TeamUpdateOutcome } from "../../team/seam.ts";
 
 export type Operation = "archive" | "reopen" | "batch_archive" | "batch_unarchive" | "hard_delete";
 
@@ -198,6 +200,13 @@ export interface TaskUpdateOptions {
   actor?: string;
   expectedHash?: string;
   mutate?: (task: Task) => void | Promise<void>;
+  /**
+   * Set only by `knowns team pull`: the update writes Team-owned fields of a bound task, which
+   * every other caller is refused (FR-20), and queues no push.
+   */
+  teamSync?: boolean;
+  /** Called after a committed edit of a Team-bound task queued pushes (never without a link). */
+  onTeamPush?: (outcome: TeamUpdateOutcome) => void;
 }
 
 export interface ReorderItem {

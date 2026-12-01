@@ -1,0 +1,19 @@
+{
+  "repository": "knowns-team",
+  "path": "packages/contract/src",
+  "commit": "b25466c",
+  "version": "0.9.0",
+  "files": {
+    "actors.ts": "275b72e0040af722dce687b027f8093e2923755ee7bdf343b87d1b79b998e4a2",
+    "agent-context.ts": "5b173bd491076ec394a6efe4a1d314ff1d6106e83ff9ccd6742ac45adca75c02",
+    "authority.ts": "7fcf1db13a41798ba4e2ab8fd5ab340faf7b2aac5bf9b1c4c8aa31681ed4a4dc",
+    "decisions.ts": "79e43a9b375ccc2be2cde84153cfa26546a262bf6d3afc0db9d79c20faae1f43",
+    "docs.ts": "e2b80965fc29d5fdb1d4a7388fca33fba20d405f296d4f837317fc71a5eb5c07",
+    "errors.ts": "a041ec9ecbdf8b5f8e169c3b8805b18e87cf17d0f595b5d79155656d99b7b018",
+    "graph.ts": "8e43bbafdb7892f122350559fa4a9e575939c13e04ca904a547a306067c9df39",
+    "issues.ts": "df6b8bb237dc615f03ce72e30f5025db44c86b8a5db4ae128e0c578b52192b17",
+    "link.ts": "8dfc954ca247a1c1fe1237e85a28c0a4d36fbfa961a66031b7089f413365ac57",
+    "onboarding.ts": "821f6ee7b63295333edf6a4fdf09aab9bdc8b1b402e2e446d2cfc5cc0ecee579",
+    "projects.ts": "4dc2b5f0fab697ef4aaad358b19bf71c813344e1c925b1d188127766a8e2b567"
+  }
+}

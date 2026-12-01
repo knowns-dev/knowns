@@ -580,6 +580,40 @@ export const codeTool = (): Tool =>
     ],
   );
 
+/**
+ * The Knowns Team link tool. Registered only when this machine has a Team link (NFR-1), so the
+ * tool list of an install that never linked is unchanged.
+ */
+export const teamTool = (): Tool =>
+  newTool(
+    "team",
+    `Knowns Team link for this project. Use 'action' to specify: pull, status, propose, context, onboarding.
+
+- pull: Create or update the one local root task bound to a Team issue. Required: issueKey. Returns: taskId, version, and whether the task was created, updated or unchanged.
+- status: Move a bound task to in-progress or in-review and push it to Team. Required: status, and issueKey or taskId. An agent may only move todo to in-progress and in-progress to in-review; done and other moves are refused with Team's rule, and nothing changes or is queued.
+- propose: Propose a decision (kind=decision: title, context, decision, optional consequences) or a doc draft (kind=doc: title, content) for human review. Optional: issueKey or taskId, tags, proposalKey (a retry with the same key creates nothing new). Returns: the proposal id and state.
+- context: The decisions, docs and open blockers that bear on an issue. Required: issueKey or taskId.
+- onboarding: The onboarding doc for the linked project, or null when none is set.
+`,
+    [
+      str("action", "Action to perform", {
+        required: true,
+        enum: ["pull", "status", "propose", "context", "onboarding"],
+      }),
+      str("issueKey", "Team issue key such as TEAM-12 (pull, status, propose, context)"),
+      str("taskId", "A bound local task id, instead of issueKey (status, propose, context)"),
+      str("status", "Target status (status)", { enum: ["in-progress", "in-review", "done"] }),
+      str("kind", "Proposal kind (propose)", { enum: ["decision", "doc"] }),
+      str("title", "Proposal title (propose)"),
+      strArr("tags", "Proposal tags (propose)"),
+      str("context", "Decision context (propose, kind=decision)"),
+      str("decision", "The decision itself (propose, kind=decision)"),
+      str("consequences", "Decision consequences (propose, kind=decision)"),
+      str("content", "Doc draft body in markdown (propose, kind=doc)"),
+      str("proposalKey", "Idempotency key; defaults to a hash of the proposal (propose)"),
+    ],
+  );
+
 /** Registration order is irrelevant on the wire (tools/list sorts), but tools differ in whether
  * RejectUnknownArguments wraps them: initial, help, memory and code register on the raw server. */
 export const WRAPPED_TOOLS = new Set([
@@ -591,4 +625,5 @@ export const WRAPPED_TOOLS = new Set([
   "templates",
   "validate",
   "decision",
+  "team",
 ]);

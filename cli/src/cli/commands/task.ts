@@ -300,6 +300,12 @@ async function runTaskEdit(ctx: CommandContext): Promise<void> {
     task = await service.updateTask(id, {
       actor: cliLifecycleActor(ctx.env),
       expectedHash: f.string("expected-hash"),
+      // Only ever called for a Team-bound task; an unlinked project never gets here (NFR-1).
+      onTeamPush: (o) => {
+        for (const r of o.refused) ctx.printErr(`Team: ${r}\n`);
+        for (const r of o.rejected) ctx.printErr(`Team rejected ${r}\n`);
+        if (o.pending > 0) ctx.printErr(`Team: ${o.pending} push(es) queued, will retry\n`);
+      },
       mutate: (t) => {
         if (f.changed("title")) t.title = f.string("title");
         if (f.changed("description")) {

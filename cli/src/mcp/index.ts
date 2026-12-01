@@ -1,5 +1,8 @@
 // internal/mcp/server.go: NewMCPServer and Start. Tool definitions are light (defs.ts); handler
 // modules load on the first call of their tool so `initialize` and `tools/list` stay fast.
+
+import { markTeamLinked } from "../team/daemon-tick.ts";
+import { teamLinked } from "../team/seam.ts";
 import { agentSlug } from "./agent-client.ts";
 import { auditEventFor, type PendingCall } from "./audit.ts";
 import {
@@ -12,6 +15,7 @@ import {
   projectTool,
   searchTool,
   tasksTool,
+  teamTool,
   templatesTool,
   timeTool,
   validateTool,
@@ -192,6 +196,12 @@ export function newMcpApp(
   add(validateTool(), () => import("./handlers/validate.ts"));
   add(memoryTool(), () => import("./handlers/memory.ts"));
   add(decisionTool(), () => import("./handlers/decision.ts"));
+  // Knowns Team: only with a link on this machine, so an unlinked tool list is unchanged (NFR-1).
+  if (teamLinked()) {
+    add(teamTool(), () => import("./handlers/team.ts"));
+    // A daemon-hosted session tells the daemon's idle tick that there is Team work.
+    markTeamLinked();
+  }
 
   // Project detection loads the storage libraries; it starts after the first response so that
   // `initialize` is not queued behind it (D5 readiness budget).

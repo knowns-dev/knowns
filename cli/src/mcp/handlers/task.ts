@@ -291,10 +291,20 @@ async function update(state: McpState, req: CallToolRequest): Promise<CallToolRe
   const service = newCLITaskLifecycleService(storage);
   const [expectedHash] = stringArg(args, "expectedHash");
   let task: Task;
+  // Set only for a Team-bound task (never without a link, NFR-1).
+  let teamNote = "";
   try {
     task = await service.updateTask(id.value, {
       actor: mcpActor(state.clientInfo),
       expectedHash,
+      onTeamPush: (o) => {
+        const lines = [
+          ...o.refused.map((r) => `Knowns Team: ${r}`),
+          ...o.rejected.map((r) => `Knowns Team rejected ${r}`),
+          ...(o.pending > 0 ? [`Knowns Team: ${o.pending} push(es) queued, will retry`] : []),
+        ];
+        teamNote = lines.join("\n");
+      },
       mutate: (t) => {
         const [title, tok] = stringArg(args, "title");
         if (clear.has("title")) t.title = "";
@@ -372,7 +382,8 @@ async function update(state: McpState, req: CallToolRequest): Promise<CallToolRe
     if (timer) task.activeTimer = timer;
     attachAgent(project, [task]);
   }
-  return mutationResult(task, rm.mode);
+  const result = mutationResult(task, rm.mode);
+  return teamNote === "" ? result : { ...result, text: `${result.text}\n\n${teamNote}` };
 }
 
 /** applyACCompletion: an index the Task does not have is an error, not a silent skip. */
