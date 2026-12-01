@@ -37,7 +37,9 @@ export function testEnv(home: string): Record<string, string> {
     KNOWNS_RUNTIME_INLINE: "1",
     KNOWN_RUNTIME_INLINE: "1",
     KNOWN_LSP_AUTO_INSTALL: "0",
-    KNOWN_LSP_DAEMON: "0",
+    // KNOWNS_, as both implementations read it. The KNOWN_ spelling it replaced matched nothing,
+    // so every server test left an __lsp-daemon running after it.
+    KNOWNS_LSP_DAEMON: "0",
     KNOWNS_SEMANTIC_VECTOR_ENABLED: "false",
   };
 }
