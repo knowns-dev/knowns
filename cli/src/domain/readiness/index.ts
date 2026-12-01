@@ -15,6 +15,7 @@ import {
 } from "../../search/config.ts";
 import { resolveSemanticIndexReadiness } from "../../search/readiness.ts";
 import type { Storage } from "../../storage/adapters.ts";
+import { sharedWorktreeOf } from "../../storage/core/project-location.ts";
 import { VERSION } from "../../version.ts";
 import type { RuntimeStatus } from "./runtime-status.ts";
 
@@ -103,6 +104,18 @@ export interface Payload {
   lsp?: LSPStatus[];
   permissions?: PermissionStatus;
   capabilities?: string[];
+  /**
+   * Present only when the project is a git worktree using its main checkout's knowledge:
+   * knowledge comes from knowledgeRoot (the main checkout's), code from projectPath.
+   */
+  knowledgeSource?: KnowledgeSource;
+}
+
+export interface KnowledgeSource {
+  kind: "main-checkout";
+  mainCheckout: string;
+  knowledgeRoot: string;
+  worktree: string;
 }
 
 export interface BuildOptions {
@@ -328,6 +341,15 @@ export function buildReadiness(
     projectPath,
     version: VERSION,
   };
+  const shared = sharedWorktreeOf(storage.store);
+  if (shared) {
+    p.knowledgeSource = {
+      kind: "main-checkout",
+      mainCheckout: shared.mainCheckout,
+      knowledgeRoot: storage.store.root,
+      worktree: shared.root,
+    };
+  }
   p.knowledge = buildKnowledge(storage);
   p.search = buildSearch(storage, env);
   if (opts.runtime) p.runtime = opts.runtime;

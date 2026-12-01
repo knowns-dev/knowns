@@ -123,3 +123,34 @@ test("Scenario 2 (D1): a doc edited from a worktree changes the main checkout on
   );
   expect(readFileSync(join(wt, ".knowns", "docs", "architecture.md"), "utf8")).toBe(before);
 });
+
+test("AC-5: status in a sharing worktree names the main checkout as knowledge source", async () => {
+  const json = await runTsIn(inDir(wt), ["status", "--json"]);
+  expect(json.code).toBe(0);
+  const payload = JSON.parse(json.stdout);
+  expect(payload.projectPath).toBe(wt);
+  expect(payload.knowledgeSource).toEqual({
+    kind: "main-checkout",
+    mainCheckout: repo,
+    knowledgeRoot: join(repo, ".knowns"),
+    worktree: wt,
+  });
+  const plain = await runTsIn(inDir(wt), ["status", "--plain"]);
+  expect(plain.stdout).toContain(
+    `Knowledge source: main checkout ${repo} (${join(repo, ".knowns")}); code from worktree ${wt}`,
+  );
+  const styled = await runTsIn(inDir(wt), ["status"]);
+  expect(styled.stdout).toContain(`from main checkout ${repo}`);
+
+  const main = JSON.parse((await runTsIn(inDir(repo), ["status", "--json"])).stdout);
+  expect(main.knowledgeSource).toBeUndefined();
+});
+
+test("AC-5: MCP project status reports the knowledge source", async () => {
+  const s = new McpSession("ts", { cwd: wt, home });
+  sessions.push(s);
+  await s.initialize();
+  const st = await s.tool("project", { action: "status" });
+  expect(st.isError).toBe(false);
+  expect(JSON.parse(st.text).knowledgeSource?.mainCheckout).toBe(repo);
+}, 120_000);

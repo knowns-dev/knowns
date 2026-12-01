@@ -236,6 +236,25 @@ export function locateProjectAt(projectRoot: string): ProjectLocation {
   throw new Error(`no initialized .knowns/ directory and no linked store at ${abs}${why}`);
 }
 
+/**
+ * sharedWorktreeOf: the main checkout a Store's knowledge comes from when its code root is a git
+ * worktree sharing that checkout's knowledge root; undefined otherwise. Costs one lstat for a
+ * Store whose code root is not a worktree.
+ */
+export function sharedWorktreeOf(store: {
+  root: string;
+  projectRoot: string;
+}): SharedWorktree | undefined {
+  if (gitEntryKind(store.projectRoot) !== "file") return undefined;
+  try {
+    const loc = locateProjectAt(store.projectRoot);
+    if (loc.worktree && resolve(loc.knowledgeRoot) === resolve(store.root)) return loc.worktree;
+  } catch {
+    // not a project at the code root
+  }
+  return undefined;
+}
+
 /** FindProjectRoot: the knowledge root of the nearest project. */
 export function findProjectRoot(startDir: string): string {
   return locateProject(startDir).knowledgeRoot;
