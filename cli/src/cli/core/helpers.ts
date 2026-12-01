@@ -60,6 +60,23 @@ export function splitCSV(s: string): string[] {
     .filter((p) => p !== "");
 }
 
+const orphanWarned = new WeakSet<object>();
+
+/**
+ * One warning per command when a git worktree that shares its main checkout's knowledge still
+ * holds tasks, time entries or memories of its own (FR-6). Loaded only for a sharing worktree.
+ */
+async function warnWorktreeOrphans(
+  cmd: Command,
+  loc: import("../../storage/core/project-location.ts").ProjectLocation,
+): Promise<void> {
+  if (!loc.worktree || orphanWarned.has(cmd)) return;
+  orphanWarned.add(cmd);
+  const { worktreeOrphanWarning } = await import("../../domain/worktree/index.ts");
+  const msg = worktreeOrphanWarning(loc);
+  if (msg !== "") cmd.printErr(`Warning: ${msg}\n`);
+}
+
 /**
  * Finds the project and returns its Store. On failure prints Go's two-line diagnostic to stderr
  * and exits 1 (via SilentExit, which the run loop turns into the exit status).
@@ -77,6 +94,7 @@ export async function getStore(cmd: Command, cwd: string = cmd.cwd()) {
     throw new SilentExit(1);
   }
   for (const msg of locationWarnings(loc)) cmd.printErr(`Warning: ${msg}\n`);
+  await warnWorktreeOrphans(cmd, loc);
   return new Store(loc.knowledgeRoot, loc.projectRoot);
 }
 
@@ -85,5 +103,6 @@ export async function getStoreErr(cmd: Command, cwd: string = cmd.cwd()) {
   const { Store, locateProject, locationWarnings } = await import("../../storage/core/index.ts");
   const loc = locateProject(cwd);
   for (const msg of locationWarnings(loc)) cmd.printErr(`Warning: ${msg}\n`);
+  await warnWorktreeOrphans(cmd, loc);
   return new Store(loc.knowledgeRoot, loc.projectRoot);
 }

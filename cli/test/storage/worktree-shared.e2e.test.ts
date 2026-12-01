@@ -154,3 +154,127 @@ test("AC-5: MCP project status reports the knowledge source", async () => {
   expect(st.isError).toBe(false);
   expect(JSON.parse(st.text).knowledgeSource?.mainCheckout).toBe(repo);
 }, 120_000);
+
+// --- AC-6: orphaned worktree knowledge and `knowns worktree adopt` -----------------------------
+
+/** Records tasks, a time entry and a memory in the worktree's own .knowns, as before sharing. */
+async function recordOwnKnowledge(): Promise<string[]> {
+  const { readFileSync } = await import("node:fs");
+  const cfgPath = join(repo, ".knowns", "config.json");
+  const original = readFileSync(cfgPath, "utf8");
+  const cfg = JSON.parse(original);
+  cfg.settings = { ...(cfg.settings ?? {}), worktree: { shareKnowledge: false } };
+  writeFileSync(cfgPath, JSON.stringify(cfg));
+  const ids: string[] = [];
+  try {
+    for (const title of ["Local one", "Local two"]) {
+      const r = await runTsIn(inDir(wt), ["task", "create", title, "--plain"]);
+      expect(r.code).toBe(0);
+      const id = /Created task (\S+):/.exec(r.stdout)?.[1];
+      expect(id).toBeDefined();
+      ids.push(id as string);
+    }
+    expect((await runTsIn(inDir(wt), ["time", "add", ids[0] as string, "30m"])).code).toBe(0);
+    const mem = await runTsIn(inDir(wt), [
+      "memory",
+      "create",
+      "Local failure",
+      "-c",
+      "Seen only in the worktree. Source: @task-x",
+      "--category",
+      "failure",
+    ]);
+    expect(mem.code).toBe(0);
+  } finally {
+    writeFileSync(cfgPath, original);
+  }
+  return ids;
+}
+
+test("AC-6: own tasks warn, dry run copies nothing, adopt copies them, source is kept", async () => {
+  const ids = await recordOwnKnowledge();
+  expect(readdirSync(join(wt, ".knowns", "tasks")).length).toBe(2);
+
+  const list = await runTsIn(inDir(wt), ["task", "list", "--plain"]);
+  expect(list.code).toBe(0);
+  const warnings = list.stderr.split("\n").filter((l) => l.includes("knowns worktree adopt"));
+  expect(warnings.length).toBe(1);
+  expect(warnings[0]).toContain("2 tasks, 1 time entry, 1 memory");
+  expect(list.stdout).not.toContain("Local one");
+
+  const dry = await runTsIn(inDir(wt), ["worktree", "adopt", "--dry-run"]);
+  expect(dry.code).toBe(0);
+  expect(dry.stdout).toContain("Dry run: nothing was copied.");
+  for (const id of ids) expect(dry.stdout).toContain(id);
+  expect((await runTsIn(inDir(repo), ["task", "list", "--plain"])).stdout).not.toContain(
+    "Local one",
+  );
+
+  const run = await runTsIn(inDir(wt), ["worktree", "adopt"]);
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain("time entries: 1");
+  expect(run.stdout).toContain("memories:");
+  const fromMain = await runTsIn(inDir(repo), ["task", "list", "--plain"]);
+  expect(fromMain.stdout).toContain("Local one");
+  expect(fromMain.stdout).toContain("Local two");
+  const history = await runTsIn(inDir(repo), ["task", "history", ids[0] as string, "--plain"]);
+  expect(history.code).toBe(0);
+  const time = await runTsIn(inDir(repo), ["time", "report", "--plain"]);
+  expect(time.stdout).toContain(ids[0] as string);
+  // The source is never deleted.
+  expect(readdirSync(join(wt, ".knowns", "tasks")).length).toBe(2);
+
+  // Adopted copies no longer count as orphaned.
+  const after = await runTsIn(inDir(wt), ["task", "list", "--plain"]);
+  expect(after.stderr).not.toContain("knowns worktree adopt");
+  const again = await runTsIn(inDir(wt), ["worktree", "adopt"]);
+  expect(again.code).toBe(1);
+  expect(again.stderr).toContain("refusing to adopt");
+});
+
+test("AC-6: a colliding task id refuses the whole run and lists the ids", async () => {
+  const ids = await recordOwnKnowledge();
+  const { copyFileSync } = await import("node:fs");
+  const name = readdirSync(join(wt, ".knowns", "tasks")).find((n) =>
+    n.startsWith(ids[1] as string),
+  );
+  copyFileSync(
+    join(wt, ".knowns", "tasks", name as string),
+    join(repo, ".knowns", "tasks", name as string),
+  );
+  const before = readdirSync(join(repo, ".knowns", "tasks")).length;
+
+  const run = await runTsIn(inDir(wt), ["worktree", "adopt"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain(`refusing to adopt`);
+  expect(run.stderr).toContain(ids[1] as string);
+  expect(run.stderr).not.toContain(ids[0] as string);
+  expect(readdirSync(join(repo, ".knowns", "tasks")).length).toBe(before);
+});
+
+test("AC-6: the tracked checked-out copy of .knowns alone triggers no warning", async () => {
+  const list = await runTsIn(inDir(wt), ["task", "list", "--plain"]);
+  expect(list.stderr).not.toContain("knowns worktree adopt");
+  const dry = await runTsIn(inDir(wt), ["worktree", "adopt", "--dry-run"]);
+  expect(dry.code).toBe(0);
+  expect(dry.stdout).toContain("Nothing to adopt");
+});
+
+test("worktree adopt outside a sharing worktree explains why", async () => {
+  const r = await runTsIn(inDir(repo), ["worktree", "adopt"]);
+  expect(r.code).toBe(1);
+  expect(r.stderr).toContain("not a git worktree");
+});
+
+test("AC-6: adopt leaves files git tracks in the worktree alone", async () => {
+  const ids = await recordOwnKnowledge();
+  const name = readdirSync(join(wt, ".knowns", "tasks")).find((n) =>
+    n.startsWith(ids[0] as string),
+  );
+  git(wt, "add", "-f", join(".knowns", "tasks", name as string));
+  git(wt, "commit", "-q", "-m", "track one task on the branch");
+  const dry = await runTsIn(inDir(wt), ["worktree", "adopt", "--dry-run"]);
+  expect(dry.code).toBe(0);
+  expect(dry.stdout).toContain(ids[1] as string);
+  expect(dry.stdout).not.toContain(ids[0] as string);
+});

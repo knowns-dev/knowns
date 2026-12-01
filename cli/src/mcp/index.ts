@@ -260,6 +260,11 @@ async function autoDetectProject(
       return;
     }
     for (const msg of core.locationWarnings(loc)) state.log.printf(`warn: ${msg}`);
+    if (loc.worktree) {
+      const { worktreeOrphanWarning } = await import("../domain/worktree/index.ts");
+      const orphans = worktreeOrphanWarning(loc);
+      if (orphans !== "") state.log.printf(`warn: ${orphans}`);
+    }
     await state.setProject(store, loc.projectRoot);
   };
   if (hint !== "") {
