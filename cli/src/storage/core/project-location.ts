@@ -1,6 +1,6 @@
 // Port of internal/storage/project_location.go.
 import { statSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { StoreMapping } from "../../models/registry.ts";
 import { canonicalPath } from "./canonical-path.ts";
 import { readFileRetrying } from "./fs-retry.ts";
@@ -141,35 +141,76 @@ function worktreeShareDisabledByConfig(knowledgeRoot: string): boolean {
 type WorktreeShareResult = { loc: ProjectLocation } | { fallback: string } | undefined;
 
 /**
- * shareFromMainCheckout: for a directory whose .git is a file, the main checkout's knowledge with
- * the worktree as code root; a fallback reason when the main checkout cannot be used; undefined
- * when the directory is not a linked worktree or sharing is turned off.
+ * nearestGitEntry: the nearest directory at or above dir holding a .git entry, with its kind.
+ * One lstat per directory; no subprocess.
  */
-function shareFromMainCheckout(reg: MachineRegistry | undefined, dir: string): WorktreeShareResult {
+export function nearestGitEntry(dir: string): { root: string; kind: "file" | "dir" } | undefined {
+  let cur = dir;
+  for (;;) {
+    const kind = gitEntryKind(cur);
+    if (kind !== "none") return { root: cur, kind };
+    const parent = dirname(cur);
+    if (parent === cur) return undefined;
+    cur = parent;
+  }
+}
+
+/**
+ * shareFromMainCheckout: `gitRoot` is a directory whose .git is a file; `dirs` are candidate
+ * project directories inside it, nearest first, ending at gitRoot. Each is mapped onto the main
+ * checkout (main + its path relative to gitRoot), so a project kept below the repository root
+ * (a monorepo package) shares too. Returns the main checkout's knowledge with the worktree
+ * directory as code root; a fallback reason when the main checkout cannot be used; undefined when
+ * gitRoot is not a linked worktree, sharing is turned off, or a directory below gitRoot is a
+ * project that exists only in the worktree.
+ */
+function shareFromMainCheckout(
+  reg: MachineRegistry | undefined,
+  gitRoot: string,
+  dirs: readonly string[],
+): WorktreeShareResult {
   if (worktreeShareDisabledByEnv()) return undefined;
-  const det = detectWorktree(dir);
+  const det = detectWorktree(gitRoot);
   if (!det) return undefined;
   if (det.kind === "unresolved") return { fallback: det.reason };
   const main = canonicalPath(det.mainCheckout);
-  let mainLoc: ProjectLocation | undefined;
-  try {
-    mainLoc = locateAt(reg, main);
-  } catch (e) {
-    return {
-      fallback: `its main checkout ${main} cannot be used: ${e instanceof Error ? e.message : String(e)}`,
-    };
+  for (const dir of dirs) {
+    const mapped = join(main, relative(gitRoot, dir));
+    let mainLoc: ProjectLocation | undefined;
+    try {
+      mainLoc = locateAt(reg, mapped);
+    } catch (e) {
+      return {
+        fallback: `its main checkout ${mapped} cannot be used: ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+    if (mainLoc) {
+      if (worktreeShareDisabledByConfig(mainLoc.knowledgeRoot)) return undefined;
+      return {
+        loc: {
+          ...mainLoc,
+          projectRoot: dir,
+          worktree: { root: dir, mainCheckout: mainLoc.projectRoot },
+        },
+      };
+    }
+    // A project below the worktree root that the main checkout lacks is the worktree's own.
+    if (dir !== gitRoot && locateAt(reg, dir)) return undefined;
   }
-  if (!mainLoc) {
-    return { fallback: `its main checkout ${main} has no initialized Knowns project` };
+  return { fallback: `its main checkout ${main} has no initialized Knowns project` };
+}
+
+/** The directories from start up to and including top. */
+function dirsUpTo(start: string, top: string): string[] {
+  const out: string[] = [];
+  let cur = start;
+  for (;;) {
+    out.push(cur);
+    if (cur === top) return out;
+    const parent = dirname(cur);
+    if (parent === cur) return out;
+    cur = parent;
   }
-  if (worktreeShareDisabledByConfig(mainLoc.knowledgeRoot)) return undefined;
-  return {
-    loc: {
-      ...mainLoc,
-      projectRoot: dir,
-      worktree: { root: dir, mainCheckout: mainLoc.projectRoot },
-    },
-  };
 }
 
 function withFallback(loc: ProjectLocation, fallback: string | undefined): ProjectLocation {
@@ -182,26 +223,22 @@ function withFallback(loc: ProjectLocation, fallback: string | undefined): Proje
  * a store mapping in the machine registry or an initialized in-repo .knowns/. At the same
  * directory a store mapping wins over an in-repo .knowns/.
  *
- * Until the walk meets the first .git entry it checks each directory's .git: a .git FILE marks a
- * linked git worktree, which (unless turned off) resolves to its main checkout's knowledge root
- * with the worktree as the code root. That is one lstat per directory and no subprocess; a
- * non-worktree project resolves exactly as before.
+ * First the nearest .git entry above startDir is found (one lstat per directory, no
+ * subprocess). A .git FILE marks a linked git worktree, which (unless turned off) resolves to its
+ * main checkout's knowledge root with the worktree directory as the code root. A non-worktree
+ * project resolves exactly as before.
  */
 export function locateProject(startDir: string): ProjectLocation {
   const reg = loadMachineRegistry();
-  let dir = startDir;
-  let gitSeen = false;
   let fallback: string | undefined;
+  const git = nearestGitEntry(startDir);
+  if (git?.kind === "file") {
+    const shared = shareFromMainCheckout(reg, git.root, dirsUpTo(startDir, git.root));
+    if (shared && "loc" in shared) return shared.loc;
+    if (shared) fallback = shared.fallback;
+  }
+  let dir = startDir;
   for (;;) {
-    if (!gitSeen) {
-      const kind = gitEntryKind(dir);
-      if (kind !== "none") gitSeen = true;
-      if (kind === "file") {
-        const shared = shareFromMainCheckout(reg, dir);
-        if (shared && "loc" in shared) return shared.loc;
-        if (shared) fallback = shared.fallback;
-      }
-    }
     const loc = locateAt(reg, dir);
     if (loc) return withFallback(loc, fallback);
     const parent = dirname(dir);
@@ -216,17 +253,19 @@ export function locateProject(startDir: string): ProjectLocation {
 
 /**
  * LocateProjectAt: resolve exactly projectRoot without walking up, for callers handed a project
- * directory (--project, set_project). A git worktree root shares its main checkout's knowledge
- * like it does when found by a walk; KNOWNS_WORKTREE_SHARE=0 or the config setting turns it off.
+ * directory (--project, set_project). A directory inside a git worktree shares its main
+ * checkout's knowledge like it does when found by a walk; KNOWNS_WORKTREE_SHARE=0 or the config
+ * setting turns it off.
  */
 export function locateProjectAt(projectRoot: string): ProjectLocation {
   const abs = resolve(projectRoot);
   const reg = loadMachineRegistry();
   let fallback: string | undefined;
-  if (gitEntryKind(abs) === "file") {
-    const shared = shareFromMainCheckout(reg, abs);
+  const git = nearestGitEntry(abs);
+  if (git?.kind === "file") {
+    const shared = shareFromMainCheckout(reg, git.root, [abs]);
     if (shared && "loc" in shared) return shared.loc;
-    if (shared) fallback = shared.fallback;
+    if (shared && abs === git.root) fallback = shared.fallback;
   }
   const loc = locateAt(reg, abs);
   if (loc) return withFallback(loc, fallback);
@@ -237,15 +276,14 @@ export function locateProjectAt(projectRoot: string): ProjectLocation {
 }
 
 /**
- * sharedWorktreeOf: the main checkout a Store's knowledge comes from when its code root is a git
- * worktree sharing that checkout's knowledge root; undefined otherwise. Costs one lstat for a
- * Store whose code root is not a worktree.
+ * sharedWorktreeOf: the main checkout a Store's knowledge comes from when its code root is inside
+ * a git worktree sharing that checkout's knowledge root; undefined otherwise.
  */
 export function sharedWorktreeOf(store: {
   root: string;
   projectRoot: string;
 }): SharedWorktree | undefined {
-  if (gitEntryKind(store.projectRoot) !== "file") return undefined;
+  if (nearestGitEntry(store.projectRoot)?.kind !== "file") return undefined;
   try {
     const loc = locateProjectAt(store.projectRoot);
     if (loc.worktree && resolve(loc.knowledgeRoot) === resolve(store.root)) return loc.worktree;
@@ -253,6 +291,15 @@ export function sharedWorktreeOf(store: {
     // not a project at the code root
   }
   return undefined;
+}
+
+/**
+ * configCodeRoot: the code root a store-linked project's personal and machine settings are keyed
+ * by. For a worktree sharing a store-linked main checkout that is the main checkout, which the
+ * registry links to the store; otherwise the Store's own code root.
+ */
+export function configCodeRoot(store: { root: string; projectRoot: string }): string {
+  return sharedWorktreeOf(store)?.mainCheckout ?? store.projectRoot;
 }
 
 /** FindProjectRoot: the knowledge root of the nearest project. */

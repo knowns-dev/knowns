@@ -227,21 +227,54 @@ test("AC-6: own tasks warn, dry run copies nothing, adopt copies them, source is
   // Adopted copies no longer count as orphaned.
   const after = await runTsIn(inDir(wt), ["task", "list", "--plain"]);
   expect(after.stderr).not.toContain("knowns worktree adopt");
+  // A second run is safe: the adopted tasks are recognised as the same tasks.
   const again = await runTsIn(inDir(wt), ["worktree", "adopt"]);
-  expect(again.code).toBe(1);
-  expect(again.stderr).toContain("refusing to adopt");
+  expect(again.code).toBe(0);
+  expect(again.stdout).toContain("Nothing to adopt");
+
+  // Knowledge recorded later (sharing turned off again) is adopted on its own.
+  const cfgPath = join(repo, ".knowns", "config.json");
+  const { readFileSync } = await import("node:fs");
+  const original = readFileSync(cfgPath, "utf8");
+  const cfg = JSON.parse(original);
+  cfg.settings = { ...(cfg.settings ?? {}), worktree: { shareKnowledge: false } };
+  writeFileSync(cfgPath, JSON.stringify(cfg));
+  try {
+    const mem = await runTsIn(inDir(wt), [
+      "memory",
+      "create",
+      "Later failure",
+      "-c",
+      "Recorded after adoption. Source: @task-x",
+      "--category",
+      "failure",
+    ]);
+    expect(mem.code).toBe(0);
+  } finally {
+    writeFileSync(cfgPath, original);
+  }
+  const warn = await runTsIn(inDir(wt), ["task", "list", "--plain"]);
+  expect(warn.stderr).toContain("holds 1 memory that");
+  const third = await runTsIn(inDir(wt), ["worktree", "adopt"]);
+  expect(third.code).toBe(0);
+  expect(third.stdout).toContain("memories:");
+  expect(third.stdout).not.toContain("tasks:");
+  expect((await runTsIn(inDir(wt), ["task", "list", "--plain"])).stderr).not.toContain(
+    "knowns worktree adopt",
+  );
 });
 
 test("AC-6: a colliding task id refuses the whole run and lists the ids", async () => {
   const ids = await recordOwnKnowledge();
-  const { copyFileSync } = await import("node:fs");
+  const { readFileSync } = await import("node:fs");
   const name = readdirSync(join(wt, ".knowns", "tasks")).find((n) =>
     n.startsWith(ids[1] as string),
   );
-  copyFileSync(
-    join(wt, ".knowns", "tasks", name as string),
-    join(repo, ".knowns", "tasks", name as string),
-  );
+  // A different task that happens to carry the same id: another creation time.
+  const text = readFileSync(join(wt, ".knowns", "tasks", name as string), "utf8");
+  const other = text.replace(/^createdAt: .*$/m, "createdAt: 2020-01-01T00:00:00Z");
+  expect(other).not.toBe(text);
+  writeFileSync(join(repo, ".knowns", "tasks", name as string), other);
   const before = readdirSync(join(repo, ".knowns", "tasks")).length;
 
   const run = await runTsIn(inDir(wt), ["worktree", "adopt"]);
@@ -266,17 +299,26 @@ test("worktree adopt outside a sharing worktree explains why", async () => {
   expect(r.stderr).toContain("not a git worktree");
 });
 
-test("AC-6: adopt leaves files git tracks in the worktree alone", async () => {
+test("AC-6: a task committed on the worktree branch only is adopted and stops the warning", async () => {
   const ids = await recordOwnKnowledge();
   const name = readdirSync(join(wt, ".knowns", "tasks")).find((n) =>
     n.startsWith(ids[0] as string),
   );
   git(wt, "add", "-f", join(".knowns", "tasks", name as string));
   git(wt, "commit", "-q", "-m", "track one task on the branch");
-  const dry = await runTsIn(inDir(wt), ["worktree", "adopt", "--dry-run"]);
-  expect(dry.code).toBe(0);
-  expect(dry.stdout).toContain(ids[1] as string);
-  expect(dry.stdout).not.toContain(ids[0] as string);
+  const run = await runTsIn(inDir(wt), ["worktree", "adopt"]);
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain(ids[0] as string);
+  expect(run.stdout).toContain(ids[1] as string);
+  const after = await runTsIn(inDir(wt), ["task", "list", "--plain"]);
+  expect(after.stderr).not.toContain("knowns worktree adopt");
+});
+
+test("knowns init in a sharing worktree explains where its knowledge lives", async () => {
+  const r = await runTsIn(inDir(wt), ["init", "--no-wizard", "--no-open"]);
+  expect(r.code).not.toBe(0);
+  expect(r.stderr).toContain("already uses the project of its main checkout");
+  expect(existsSync(join(wt, ".knowns", "tasks"))).toBe(false);
 });
 
 // --- AC-7: concurrent writers in the main checkout and the worktree ---------------------------

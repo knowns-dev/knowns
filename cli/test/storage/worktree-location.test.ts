@@ -387,3 +387,72 @@ describe.skipIf(process.platform !== "win32")("Windows paths on disk", () => {
     expect(loc.worktree?.mainCheckout).toBe(realpathSync.native(longDir));
   });
 });
+
+describe("projects below the repository root (monorepo)", () => {
+  function monorepo(trackKnowns: boolean) {
+    const repo = join(base, "mono");
+    mkdirSync(join(repo, "pkg", "app"), { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "pkg", "app", "index.ts"), "export {};\n");
+    if (trackKnowns) initKnowns(join(repo, "pkg", "app"), "app");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+    if (!trackKnowns) initKnowns(join(repo, "pkg", "app"), "app");
+    const wt = join(base, "mono-wt");
+    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+    return { repo, wt };
+  }
+
+  test("a tracked pkg/app/.knowns resolves to the main checkout's, not the stale copy", () => {
+    const { repo, wt } = monorepo(true);
+    expect(existsSync(join(wt, "pkg", "app", ".knowns", "config.json"))).toBe(true);
+    const loc = locateProject(join(wt, "pkg", "app"));
+    expect(loc.knowledgeRoot).toBe(join(repo, "pkg", "app", ".knowns"));
+    expect(loc.projectRoot).toBe(join(wt, "pkg", "app"));
+    expect(loc.worktree?.mainCheckout).toBe(join(repo, "pkg", "app"));
+  });
+
+  test("an untracked pkg/app/.knowns is found through the mapped path", () => {
+    const { repo, wt } = monorepo(false);
+    const loc = locateProject(join(wt, "pkg", "app"));
+    expect(loc.knowledgeRoot).toBe(join(repo, "pkg", "app", ".knowns"));
+    expect(loc.projectRoot).toBe(join(wt, "pkg", "app"));
+    expect(locateProjectAt(join(wt, "pkg", "app")).knowledgeRoot).toBe(
+      join(repo, "pkg", "app", ".knowns"),
+    );
+  });
+
+  test("a project that exists only in the worktree stays the worktree's own", () => {
+    const { repo, wt } = repoWithWorktree();
+    const sub = join(wt, "tools");
+    initKnowns(sub, "tools");
+    expect(existsSync(join(repo, "tools"))).toBe(false);
+    const loc = locateProject(sub);
+    expect(loc).toEqual({ knowledgeRoot: join(sub, ".knowns"), projectRoot: sub });
+  });
+});
+
+describe("configCodeRoot", () => {
+  test("a worktree of a store-linked main checkout keys personal settings by the main checkout", async () => {
+    const { configCodeRoot, Store } = await import("../../src/storage/core/index.ts");
+    const { repo, wt } = repoWithWorktree();
+    const folder = join(home, ".knowns", "stores", "team", "repo");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "config.json"), `{"name":"repo"}`);
+    writeFileSync(
+      join(home, ".knowns", "registry.json"),
+      JSON.stringify([
+        {
+          id: "p0",
+          name: "repo",
+          path: repo,
+          lastUsed: "2026-12-01T00:00:00Z",
+          store: { name: "team", project: "repo" },
+        },
+      ]),
+    );
+    const loc = locateProject(wt);
+    expect(configCodeRoot(new Store(loc.knowledgeRoot, loc.projectRoot))).toBe(repo);
+    expect(configCodeRoot(new Store(join(repo, ".knowns"), repo))).toBe(repo);
+  });
+});

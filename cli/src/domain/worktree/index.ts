@@ -2,7 +2,7 @@
 // (@doc/specs/2026-12-01/worktree-shared-knowledge FR-6, FR-7, D3). Nothing here deletes or
 // merges automatically: the warning only counts, and adopt copies on request.
 import { existsSync, readdirSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import type { MemoryEntry } from "../../models/memory.ts";
 import type { Task } from "../../models/task.ts";
 import type { TimeEntry } from "../../models/time.ts";
@@ -10,7 +10,7 @@ import { readFileRetrying } from "../../platform/fs-retry.ts";
 import { createStorage, type Storage } from "../../storage/adapters.ts";
 import type { ProjectLocation } from "../../storage/core/project-location.ts";
 import { Store } from "../../storage/core/store.ts";
-import { idFromFilename, taskFileMatches } from "../../storage/core/util.ts";
+import { idFromFilename } from "../../storage/core/util.ts";
 
 function names(dir: string): string[] {
   try {
@@ -67,11 +67,13 @@ export function countWorktreeOrphans(loc: ProjectLocation): OrphanCounts | undef
   if (!own) return undefined;
   const shared = loc.knowledgeRoot;
 
-  const sharedTaskFiles = [...names(join(shared, "tasks")), ...names(join(shared, "archive"))];
+  const sharedTaskIds = new Set(
+    [...names(join(shared, "tasks")), ...names(join(shared, "archive"))].map(idFromFilename),
+  );
   let tasks = 0;
   for (const n of names(join(own, "tasks"))) {
     const id = idFromFilename(n);
-    if (id !== "" && !sharedTaskFiles.some((s) => taskFileMatches(s, id))) tasks++;
+    if (id !== "" && !sharedTaskIds.has(id)) tasks++;
   }
 
   let timeEntries = 0;
@@ -117,7 +119,7 @@ export interface AdoptPlan {
   tasks: Task[];
   timeEntries: Array<{ taskId: string; entry: TimeEntry }>;
   memories: MemoryEntry[];
-  /** Task ids the shared project already has (or reserved by a deletion); the run refuses. */
+  /** Task ids the shared project has for a different task (or reserved by a deletion). */
   collisions: string[];
   /** What was left out and why. */
   skipped: string[];
@@ -126,39 +128,13 @@ export interface AdoptPlan {
 export class AdoptRefusedError extends Error {}
 
 /**
- * gitTrackedKnownsFiles: paths under <root>/.knowns tracked by git, relative to <root> with "/"
- * separators; undefined when git cannot answer (then nothing is treated as tracked).
- */
-export function gitTrackedKnownsFiles(root: string): Set<string> | undefined {
-  try {
-    const r = Bun.spawnSync(["git", "ls-files", "-z", "--", ".knowns"], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (r.exitCode !== 0) return undefined;
-    return new Set(
-      r.stdout
-        .toString()
-        .split("\0")
-        .filter((p) => p !== ""),
-    );
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * planAdoption: what `knowns worktree adopt` would copy from the worktree's own .knowns into the
- * shared project. Files git tracks in the worktree are checked-out copies, not orphaned knowledge,
- * and are left out (FR-6). `tracked` is injectable for tests.
+ * shared project. It uses the warning's rule: an entity whose id the shared project already has is
+ * not orphaned. A task with that id and the same creation time is the same task (a checked-out
+ * copy, or one adopted before) and is skipped; a different task with that id is a collision that
+ * refuses the run. A second run after a partial or completed adoption is therefore always safe.
  */
-export function planAdoption(
-  loc: ProjectLocation,
-  tracked: Set<string> | undefined = loc.worktree
-    ? gitTrackedKnownsFiles(loc.worktree.root)
-    : undefined,
-): AdoptPlan {
+export function planAdoption(loc: ProjectLocation): AdoptPlan {
   const own = ownKnownsDir(loc);
   if (!loc.worktree) {
     throw new Error(
@@ -178,27 +154,15 @@ export function planAdoption(
   };
   if (!own) return plan;
 
-  const isTracked = (abs: string): boolean => {
-    if (!tracked) return false;
-    const rel = relative(loc.worktree?.root ?? "", abs)
-      .split(sep)
-      .join("/");
-    return tracked.has(rel);
-  };
-
   const ownStorage = createStorage(new Store(own, loc.worktree.root));
   const shared = sharedStorage(loc);
 
   for (const task of ownStorage.tasks.listActiveReadOnly()) {
-    let path: string | undefined;
-    try {
-      path = ownStorage.tasks.findFile(task.id);
-    } catch {
-      path = undefined;
+    const existing = sharedTask(shared, task.id);
+    if (existing === "absent") plan.tasks.push(task);
+    else if (existing === "reserved" || existing.createdAt !== task.createdAt) {
+      plan.collisions.push(task.id);
     }
-    if (path && isTracked(path)) continue;
-    if (sharedHasTask(shared, task.id)) plan.collisions.push(task.id);
-    else plan.tasks.push(task);
   }
   const archived = ownStorage.tasks.listArchivedReadOnly().length;
   if (archived > 0) {
@@ -208,29 +172,26 @@ export function planAdoption(
   }
 
   const adoptedIds = new Set(plan.tasks.map((t) => t.id));
-  if (!isTracked(join(own, "time-entries.json"))) {
-    const sharedIds = entryIds(readEntries(join(loc.knowledgeRoot, "time-entries.json")));
-    let dangling = 0;
-    for (const [taskId, entries] of Object.entries(ownStorage.time.getAllEntries())) {
-      const taskKnown = adoptedIds.has(taskId) || sharedHasTask(shared, taskId);
-      for (const entry of entries) {
-        if (sharedIds.has(entry.id)) continue;
-        if (!taskKnown) {
-          dangling++;
-          continue;
-        }
-        plan.timeEntries.push({ taskId, entry });
+  const sharedIds = entryIds(readEntries(join(loc.knowledgeRoot, "time-entries.json")));
+  let dangling = 0;
+  for (const [taskId, entries] of Object.entries(ownStorage.time.getAllEntries())) {
+    const taskKnown = adoptedIds.has(taskId) || sharedTask(shared, taskId) !== "absent";
+    for (const entry of entries) {
+      if (sharedIds.has(entry.id)) continue;
+      if (!taskKnown) {
+        dangling++;
+        continue;
       }
+      plan.timeEntries.push({ taskId, entry });
     }
-    if (dangling > 0) {
-      plan.skipped.push(
-        `${plural(dangling, "time entry", "time entries")} for tasks that are neither adopted nor in the shared project`,
-      );
-    }
+  }
+  if (dangling > 0) {
+    plan.skipped.push(
+      `${plural(dangling, "time entry", "time entries")} for tasks that are neither adopted nor in the shared project`,
+    );
   }
 
   for (const entry of ownStorage.memory.listLocal()) {
-    if (isTracked(join(own, "memory", `memory-${entry.id}.md`))) continue;
     try {
       shared.memory.getInLayer(entry.id, "project");
     } catch {
@@ -244,12 +205,12 @@ function sharedStorage(loc: ProjectLocation): Storage {
   return createStorage(new Store(loc.knowledgeRoot, loc.projectRoot));
 }
 
-function sharedHasTask(shared: Storage, id: string): boolean {
+/** The shared project's task with this id, "reserved" for a deletion tombstone, or "absent". */
+function sharedTask(shared: Storage, id: string): Task | "reserved" | "absent" {
   try {
-    shared.tasks.findFile(id);
-    return true;
+    return shared.tasks.get(id);
   } catch {
-    return shared.tasks.isIdReserved(id);
+    return shared.tasks.isIdReserved(id) ? "reserved" : "absent";
   }
 }
 

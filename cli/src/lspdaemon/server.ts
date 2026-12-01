@@ -407,12 +407,12 @@ async function projectStoreForCodeRoot(root: string) {
 }
 
 export async function loadProjectLspConfig(root: string) {
-  const { inStoresDir } = await import("../storage/core/project-location.ts");
+  const { configCodeRoot, inStoresDir } = await import("../storage/core/project-location.ts");
   const { ConfigStore } = await import("../storage/stores/config-store.ts");
   const store = await projectStoreForCodeRoot(root);
   const project = new ConfigStore(
     store.root,
-    inStoresDir(store.root) ? store.projectRoot : undefined,
+    inStoresDir(store.root) ? configCodeRoot(store) : undefined,
   ).load();
   let defaults: { settings?: unknown } | undefined;
   try {
