@@ -355,14 +355,18 @@ describe("outage and ordered drain (NFR-2)", () => {
     expect(status.queue.pending).toBe(3);
     expect(status.queue.lastError.message).toContain("unreachable");
 
+    // On Windows a stopped Bun server can still record a request that races the shutdown, so
+    // count only what arrives after the outage ends.
+    const before = pushBodies().length;
     stub.restart();
     expect((await run(["team", "pull", "TEAM-1"])).code).toBe(0);
     expect(stub.delivered.map((p) => p.sequence)).toEqual([1, 2, 3]);
     expect(stub.issues.get("TEAM-1")?.status).toBe("in-review");
     expect(await pending()).toEqual([]);
     // Delivered as one batch.
-    expect(pushBodies()).toHaveLength(1);
-    expect((pushBodies()[0] as unknown[]).length).toBe(3);
+    const after = pushBodies().slice(before);
+    expect(after).toHaveLength(1);
+    expect((after[0] as unknown[]).length).toBe(3);
   });
 
   test("more than 50 queued pushes drain in batches of 50", async () => {
