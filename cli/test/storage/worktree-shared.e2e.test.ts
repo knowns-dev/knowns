@@ -278,3 +278,68 @@ test("AC-6: adopt leaves files git tracks in the worktree alone", async () => {
   expect(dry.stdout).toContain(ids[1] as string);
   expect(dry.stdout).not.toContain(ids[0] as string);
 });
+
+// --- AC-7: concurrent writers in the main checkout and the worktree ---------------------------
+
+const MAIN_TS = join(import.meta.dir, "..", "..", "src", "main.ts");
+
+async function spawnTs(cwd: string, args: string[]): Promise<{ code: number; stderr: string }> {
+  const proc = Bun.spawn([process.execPath, MAIN_TS, ...args], {
+    cwd,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      USERPROFILE: home,
+      NO_UPDATE_CHECK: "1",
+      CI: "1",
+      KNOWNS_RUNTIME_INLINE: "1",
+      KNOWNS_SEMANTIC_RUNTIME_DISABLED: "1",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    return { code, stderr };
+  } finally {
+    if (proc.exitCode === null) proc.kill();
+  }
+}
+
+test("AC-7: writers in both checkouts on different tasks both succeed", async () => {
+  const [a, b] = await Promise.all([
+    spawnTs(repo, ["task", "edit", "FX-19XJKQ", "--append-notes", "from-main"]),
+    spawnTs(wt, ["task", "edit", "FX-3VT2SR", "--append-notes", "from-worktree"]),
+  ]);
+  expect(a).toEqual({ code: 0, stderr: "" });
+  expect(b.code).toBe(0);
+  const one = await runTsIn(inDir(repo), ["task", "FX-19XJKQ", "--plain"]);
+  const two = await runTsIn(inDir(repo), ["task", "FX-3VT2SR", "--plain"]);
+  expect(one.stdout).toContain("from-main");
+  expect(two.stdout).toContain("from-worktree");
+}, 120_000);
+
+test("AC-7: concurrent edits of one task from both checkouts keep every write", async () => {
+  const n = 4;
+  const runs = await Promise.all(
+    Array.from({ length: n * 2 }, (_, i) =>
+      spawnTs(i % 2 === 0 ? repo : wt, [
+        "task",
+        "edit",
+        "FX-19XJKQ",
+        "--append-notes",
+        `note-${i % 2 === 0 ? "main" : "wt"}-${i}`,
+      ]),
+    ),
+  );
+  expect(runs.map((r) => r.code)).toEqual(Array(n * 2).fill(0));
+  const view = await runTsIn(inDir(repo), ["task", "FX-19XJKQ", "--json"]);
+  expect(view.code).toBe(0);
+  const task = JSON.parse(view.stdout);
+  for (let i = 0; i < n * 2; i++) {
+    expect(task.implementationNotes).toContain(`note-${i % 2 === 0 ? "main" : "wt"}-${i}`);
+  }
+  // No temp or partial files left beside the task.
+  const leftovers = readdirSync(join(repo, ".knowns", "tasks")).filter((f) => !f.endsWith(".md"));
+  expect(leftovers).toEqual([]);
+}, 180_000);
