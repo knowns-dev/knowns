@@ -10,12 +10,20 @@ type ProjectLike = Parameters<typeof Config.fromProject>[0];
 
 /** Loads project config plus the global defaults; any failure yields the empty side like Go. */
 export async function loadLspConfig(root: string): Promise<Config> {
-  const { Store } = await import("../storage/core/index.ts");
+  const { Store, locateProjectAt } = await import("../storage/core/index.ts");
   const { createStorage } = await import("../storage/adapters.ts");
   const { EmbeddingSettingsStore } = await import("../storage/stores/embedding-settings-store.ts");
   let project: ProjectLike;
   try {
-    project = createStorage(Store.open(join(root, ".knowns"))).config.load();
+    // A git worktree (or a store-linked repository) keeps its config in another knowledge root.
+    let store: InstanceType<typeof Store>;
+    try {
+      const loc = locateProjectAt(root);
+      store = new Store(loc.knowledgeRoot, loc.projectRoot);
+    } catch {
+      store = Store.open(join(root, ".knowns"));
+    }
+    project = createStorage(store).config.load();
   } catch {
     project = undefined;
   }
