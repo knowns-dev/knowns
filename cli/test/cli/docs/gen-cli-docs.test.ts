@@ -73,14 +73,21 @@ function withoutSpecDeltas(ts: Map<string, string>): Map<string, string> {
       isD8Page(name) ||
       name === "knowns_task_assignees.md" ||
       name === "knowns_qdrant_setup.md" ||
-      name === "knowns_decision_restore.md" // KN-XAA6KA
+      name === "knowns_decision_restore.md" || // KN-XAA6KA
+      /^knowns_worktree(_[a-z]+)?\.md$/.test(name) // WT-3STYM6, TS-only
     ) {
       continue;
     }
     let b = withoutHotfix(body)
       .replaceAll(D15_SHOW[0], D15_SHOW[1])
       .replaceAll(D15_EDIT[0], D15_EDIT[1]);
-    if (name === "knowns.md") b = b.replace(D8_ROOT_ROW[0], D8_ROOT_ROW[1]);
+    if (name === "knowns.md") {
+      b = b
+        .replace(D8_ROOT_ROW[0], D8_ROOT_ROW[1])
+        .split("\n")
+        .filter((l) => !l.startsWith("- [`knowns worktree`](knowns_worktree.md)")) // WT-3STYM6
+        .join("\n");
+    }
     if (name === "knowns_qdrant.md") b = b.replace(D14_SETUP_ROW, "");
     if (name === "knowns_browser.md") {
       b = b
