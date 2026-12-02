@@ -17,6 +17,9 @@ export function renderStatusPlain(p: Payload, now: number = Date.now()): string 
   if (!p.active) return "No active project.\n";
   let out = `Project: ${p.projectName} (${p.projectPath})\n`;
   out += `Version: ${p.version}\n`;
+  if (p.knowledgeSource) {
+    out += `Knowledge source: main checkout ${p.knowledgeSource.mainCheckout} (${p.knowledgeSource.knowledgeRoot}); code from worktree ${p.knowledgeSource.worktree}\n`;
+  }
 
   const k = p.knowledge;
   if (k) {
@@ -82,6 +85,11 @@ export function renderStatusStyled(p: Payload, now: number = Date.now()): string
   let out = `${StyleBold.render("Project:")} ${StyleSuccess.render(p.projectName)}\n`;
   out += `${StyleDim.render("  Path:")} ${p.projectPath}\n`;
   out += `${StyleDim.render("  Version:")} ${p.version}\n`;
+  if (p.knowledgeSource) {
+    out += `${StyleDim.render("  Knowledge:")} ${StyleInfo.render("shared")} from main checkout ${p.knowledgeSource.mainCheckout}\n`;
+    out += `${StyleDim.render("    Knowledge root:")} ${p.knowledgeSource.knowledgeRoot}\n`;
+    out += `${StyleDim.render("    Code (worktree):")} ${p.knowledgeSource.worktree}\n`;
+  }
   out += "\n";
 
   const k = p.knowledge;

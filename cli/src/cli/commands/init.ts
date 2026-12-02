@@ -18,7 +18,7 @@ import { recordDetectedLanguages } from "../../domain/setup/lsp-config.ts";
 import { gitTrackingDefaults, type Project } from "../../models/config.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
 import { createStorage } from "../../storage/adapters.ts";
-import { Store } from "../../storage/core/index.ts";
+import { locateProjectAt, Store, WORKTREE_SHARE_ENV } from "../../storage/core/index.ts";
 import { OLLAMA_GUIDANCE_DOCS_URL } from "../../storage/stores/embedding-registry-defaults.ts";
 import { EmbeddingSettingsStore } from "../../storage/stores/embedding-settings-store.ts";
 import { maximumNArgs } from "../core/args.ts";
@@ -86,6 +86,19 @@ Creates a .knowns/ directory with the required structure and a default config.js
 
     const cwd = ctx.cwd;
     const root = join(cwd, ".knowns");
+    // A git worktree sharing its main checkout's project would get a .knowns that every later
+    // command ignores, so say where its knowledge lives instead.
+    try {
+      const loc = locateProjectAt(cwd);
+      if (loc.worktree) {
+        throw new Error(
+          `this git worktree already uses the project of its main checkout ${loc.worktree.mainCheckout} (knowledge in ${loc.knowledgeRoot}); there is nothing to initialize. Set ${WORKTREE_SHARE_ENV}=0 to give this worktree its own .knowns`,
+        );
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith("this git worktree already uses")) throw e;
+      // not a project yet: initialize below
+    }
     const hasGitRepo = isGitRepo(cwd);
     const hasGit = lookPath("git", ctx.env) !== undefined;
 
