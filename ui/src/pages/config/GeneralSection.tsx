@@ -38,7 +38,7 @@ export function GeneralSection({ draft }: { draft: ConfigDraft }) {
 			>
 				<SettingsRow
 					label="Pro Mode"
-					description="Show Audit Trail, Imports, Graph, Context pack, Runtime, and dedicated Ollama, Qdrant, and LSP controls."
+					description="Show Audit Trail, Imports, Graph, Context pack, Runtime, and optional RAG semantic search and LSP controls."
 					htmlFor="settings-pro-mode"
 				>
 					<Switch

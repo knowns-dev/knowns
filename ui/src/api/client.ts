@@ -1619,6 +1619,29 @@ export async function testEmbeddingModel(params: { apiBase: string; apiKey: stri
 	return res.json();
 }
 
+export interface SearchReindexResult {
+	ok?: boolean;
+	indexed?: number;
+	message?: string;
+	error?: string;
+}
+
+export async function rebuildSearchIndex(): Promise<SearchReindexResult> {
+	const res = await apiFetch(`${API_BASE}/api/search/reindex`, {
+		method: "POST",
+	});
+	const contentType = res.headers.get("content-type") ?? "";
+	const body = contentType.includes("application/json")
+		? ((await res.json()) as SearchReindexResult)
+		: null;
+	if (!res.ok) {
+		throw new Error(
+			body?.error || body?.message || `Failed to rebuild search index (HTTP ${res.status})`,
+		);
+	}
+	return body ?? { ok: true };
+}
+
 export interface HealthResponse {
 	ok: boolean;
 	status: string;
