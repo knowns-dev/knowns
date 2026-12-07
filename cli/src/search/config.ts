@@ -1,9 +1,12 @@
-// Semantic runtime configuration (semantic_runtime.go loadSemanticRuntimeConfig and
-// semantic_readiness.go resolveEffectiveVectorStore): which embedder, model and vector store a
-// project resolves to. The machine-level embedding registry is injected because it is not part of
-// the per-project storage factory.
-import { type SemanticSearchSettings, semanticSearchSettingsSchema } from "../models/config.ts";
-import { type ResolvedVectorStore, resolveVectorStoreForEnv } from "../runtime/qdrant-endpoint.ts";
+// Semantic runtime configuration: resolves opt-in OpenAI-compatible embedding API settings and
+// the embedded SQLite vector store (.knowns/.search/index.db). Disabled by default so Knowns runs
+// zero-dependency BM25 lexical + reference graph search until a user explicitly enables RAG.
+import {
+  resolveSemanticVectorStore,
+  type SemanticSearchSettings,
+  type SemanticVectorStoreResolution,
+  semanticSearchSettingsSchema,
+} from "../models/config.ts";
 import type { Storage } from "../storage/adapters.ts";
 import type { APIEmbedderConfig } from "./embedder.ts";
 import type { ReferenceExtractor } from "./engine.ts";
@@ -43,18 +46,13 @@ export interface SearchEnvironment {
   embeddingRegistry(): EmbeddingRegistry;
   /** The machine-level store whose memories are searched as the "global" layer, when wired. */
   globalStorage?: () => Storage | undefined;
-  /** internal/references.Extract, needed by reference expansion (not ported yet). */
+  /** Reference extractor needed by expandReferences. */
   references?: ReferenceExtractor;
   /** Process environment; defaults to process.env. */
   env?: Record<string, string | undefined>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  /**
-   * Queues a background Qdrant bootstrap/reindex (the runtime queue). When absent a degraded
-   * search still reports its reason but cannot claim a bootstrap was queued.
-   */
-  queueReindex?: (storeRoot: string) => void | Promise<void>;
 }
 
 export function environmentOf(env: SearchEnvironment): Record<string, string | undefined> {
@@ -64,29 +62,23 @@ export function environmentOf(env: SearchEnvironment): Record<string, string | u
 export interface SemanticRuntimeConfig {
   provider: string;
   providerIdentity: string;
-  /** The model id as written in project settings (registry key). */
+  /** The model id as written in project settings. */
   modelId: string;
-  /** The model name the provider receives. */
+  /** The model name the embedding API receives. */
   modelName: string;
   dimensions: number;
   apiConfig: APIEmbedderConfig;
 }
 
-const LEGACY_SEMANTIC_PROVIDER = "local";
-const D2_DEFAULT = { id: "qwen3-embedding:0.6b", dimensions: 1024, maxTokens: 32768 } as const;
-
-/** ResolveSemanticSearch: `provider: local` (or omitted) resolves in memory to the D2 default. */
+/** Normalize semantic search settings without mutating input (drops legacy huggingFaceId). */
 export function resolveSemanticSearchSettings(
   settings: SemanticSearchSettings | undefined,
 ): SemanticSearchSettings | undefined {
   if (!settings) return undefined;
   const resolved: SemanticSearchSettings = { ...settings };
-  const provider = resolved.provider ?? "";
-  if (provider !== LEGACY_SEMANTIC_PROVIDER && provider !== "") return resolved;
-  resolved.provider = "ollama";
-  resolved.model = D2_DEFAULT.id;
-  resolved.dimensions = D2_DEFAULT.dimensions;
-  resolved.maxTokens = D2_DEFAULT.maxTokens;
+  if (resolved.provider === "local") {
+    resolved.provider = "api";
+  }
   delete resolved.huggingFaceId;
   return resolved;
 }
@@ -116,22 +108,37 @@ export function assertRuntimeEnabled(env: Record<string, string | undefined>): v
   if (disabled) throw new SemanticRuntimeDisabledError(reason);
 }
 
-/** EmbeddingProvider.WithDefaults. */
-function providerWithDefaults(p: EmbeddingRegistry["providers"][string]) {
-  const retry = { ...(p.retry ?? { maxRetries: 0, initialDelay: 0, maxDelay: 0 }) };
+/** Resolve an API key that may be a literal token, a `$ENV_VAR` reference, or empty (env fallback). */
+export function resolveApiKey(
+  rawKey: string | undefined,
+  envVars: Record<string, string | undefined>,
+): string {
+  const trimmed = goTrimSpace(rawKey ?? "");
+  if (trimmed.startsWith("$") && trimmed.length > 1) {
+    return goTrimSpace(envVars[trimmed.slice(1)] ?? "");
+  }
+  if (trimmed !== "") return trimmed;
+  return goTrimSpace(envVars.KNOWNS_EMBEDDING_API_KEY ?? envVars.OPENAI_API_KEY ?? "");
+}
+
+function providerWithDefaults(p: EmbeddingRegistry["providers"][string] | undefined) {
+  const retry = { ...(p?.retry ?? { maxRetries: 0, initialDelay: 0, maxDelay: 0 }) };
   if (retry.maxRetries <= 0) retry.maxRetries = 3;
   if (retry.initialDelay <= 0) retry.initialDelay = 1000;
   if (retry.maxDelay <= 0) retry.maxDelay = 30000;
   return {
-    apiBase: p.apiBase,
-    apiKey: p.apiKey ?? "",
-    timeout: p.timeout && p.timeout > 0 ? p.timeout : 30,
-    batchSize: p.batchSize && p.batchSize > 0 ? p.batchSize : 64,
+    apiBase: goTrimSpace(p?.apiBase ?? ""),
+    apiKey: p?.apiKey ?? "",
+    timeout: p?.timeout && p.timeout > 0 ? p.timeout : 30,
+    batchSize: p?.batchSize && p.batchSize > 0 ? p.batchSize : 64,
     retry,
   };
 }
 
-/** loadSemanticRuntimeConfig. Throws SemanticNotConfiguredError when semantic search is off. */
+/**
+ * loadSemanticRuntimeConfig: resolves an opt-in OpenAI-compatible embedding API configuration.
+ * Throws SemanticNotConfiguredError when semantic search is off or unconfigured.
+ */
 export function loadSemanticRuntimeConfig(
   storage: Storage,
   env: SearchEnvironment,
@@ -144,50 +151,81 @@ export function loadSemanticRuntimeConfig(
   }
   if (!settings?.enabled || !settings.model) throw new SemanticNotConfiguredError();
   const ss = resolveSemanticSearchSettings(settings) as SemanticSearchSettings;
-  const providerType = ss.provider || "ollama";
+  const envVars = environmentOf(env);
 
-  let registry: EmbeddingRegistry;
+  let registry: EmbeddingRegistry = { providers: {}, models: {} };
   try {
     registry = env.embeddingRegistry();
   } catch (err) {
-    throw new Error(`load embedding settings: ${(err as Error).message}`, { cause: err });
+    // Allow inline project config to work even if ~/.knowns/settings.json is unreadable,
+    // otherwise surface the settings load error.
+    if (!goTrimSpace(ss.apiBase ?? "")) {
+      throw new Error(`load embedding settings: ${(err as Error).message}`, { cause: err });
+    }
   }
-  const model = registry.models[ss.model];
-  if (!model) throw new Error(`resolve embedding model: embedding model "${ss.model}" not found`);
-  const rawProvider = registry.providers[model.provider];
-  if (!rawProvider) {
-    throw new Error(`resolve embedding provider: embedding provider "${model.provider}" not found`);
+
+  const regModel = registry.models[ss.model];
+  const regProviderId =
+    regModel?.provider || (ss.provider && ss.provider !== "" ? ss.provider : "api");
+  const regProvider = registry.providers[regProviderId] ?? registry.providers.api;
+  const provider = providerWithDefaults(regProvider);
+
+  const inlineBase = goTrimSpace(ss.apiBase ?? "");
+  const envBase = goTrimSpace(envVars.KNOWNS_EMBEDDING_API_BASE ?? "");
+  const apiBase = inlineBase || provider.apiBase || envBase;
+  if (apiBase === "") {
+    if (!regModel) {
+      throw new Error(`resolve embedding model: embedding model "${ss.model}" not found`);
+    }
+    throw new Error(
+      `resolve embedding provider: embedding provider "${regProviderId}" has no apiBase configured`,
+    );
   }
-  const provider = providerWithDefaults(rawProvider);
+
+  const modelName = regModel?.model || ss.model;
+  const dimensions =
+    ss.dimensions && ss.dimensions > 0 ? ss.dimensions : (regModel?.dimensions ?? 0);
+  if (dimensions <= 0) {
+    throw new Error(`resolve embedding model: dimensions must be positive for model "${ss.model}"`);
+  }
+
+  const apiKey = resolveApiKey(
+    goTrimSpace(ss.apiKey ?? "") !== "" ? ss.apiKey : provider.apiKey,
+    envVars,
+  );
   // Project settings win over the machine-wide registry so one project can chunk differently.
-  const maxTokens = ss.maxTokens && ss.maxTokens > 0 ? ss.maxTokens : (model.maxTokens ?? 0);
+  const maxTokens = ss.maxTokens && ss.maxTokens > 0 ? ss.maxTokens : (regModel?.maxTokens ?? 0);
+  const providerType = ss.provider || "api";
+
   return {
     provider: providerType,
-    providerIdentity: `${model.provider}@${provider.apiBase}`,
+    providerIdentity: `${regProviderId}@${apiBase}`,
     modelId: ss.model,
-    modelName: model.model,
-    dimensions: model.dimensions,
+    modelName,
+    dimensions,
     apiConfig: {
-      apiBase: provider.apiBase,
-      apiKey: provider.apiKey,
-      model: model.model,
-      dimensions: model.dimensions,
+      apiBase,
+      apiKey,
+      model: modelName,
+      dimensions,
       maxTokens,
       timeout: provider.timeout,
       batchSize: provider.batchSize,
       retry: provider.retry,
-      queryPrefix: model.queryPrefix ?? "",
-      docPrefix: model.docPrefix ?? "",
+      queryPrefix: regModel?.queryPrefix ?? "",
+      docPrefix: regModel?.docPrefix ?? "",
     },
   };
 }
 
-/** env override > machine endpoint file (D14) > project config > global settings > defaults. */
+/** env override > project config > global settings > defaults (embedded sqlite). */
 export function resolveEffectiveVectorStore(
   storage: Storage | undefined,
   env: SearchEnvironment,
-): ResolvedVectorStore {
-  if (!storage) return resolveVectorStoreForEnv(undefined, undefined, environmentOf(env));
+): SemanticVectorStoreResolution {
+  const envVars = environmentOf(env);
+  const lookup = (k: string) => envVars[k];
+  if (!storage) return resolveSemanticVectorStore(undefined, undefined, lookup);
   let project: SemanticSearchSettings | undefined;
   try {
     project = storage.config.load().settings.semanticSearch;
@@ -202,5 +240,5 @@ export function resolveEffectiveVectorStore(
   } catch {
     global = undefined;
   }
-  return resolveVectorStoreForEnv(project, global, environmentOf(env));
+  return resolveSemanticVectorStore(project, global, lookup);
 }

@@ -359,23 +359,6 @@ function readinessJson(r: SemanticIndexReadiness | undefined): unknown {
     ...(r.chunkCount ? { chunkCount: r.chunkCount } : {}),
     ...(r.indexedAt ? { indexedAt: goTimeString(r.indexedAt) } : {}),
     ...(r.reason ? { reason: r.reason } : {}),
-    ...(r.entities && r.entities.length > 0 ? { entities: r.entities.map(entityJson) } : {}),
-    ...(r.entityStaleCount ? { entityStaleCount: r.entityStaleCount } : {}),
-    ...(r.entitiesOnlyStale ? { entitiesOnlyStale: true } : {}),
-  };
-}
-
-function entityJson(e: NonNullable<SemanticIndexReadiness["entities"]>[number]): unknown {
-  return {
-    entityType: e.entityType,
-    entityId: e.entityId,
-    ...(e.canonicalHash ? { canonicalHash: e.canonicalHash } : {}),
-    ...(e.indexedHash ? { indexedHash: e.indexedHash } : {}),
-    ...(e.revision ? { revision: e.revision } : {}),
-    ...(e.indexedRevision ? { indexedRevision: e.indexedRevision } : {}),
-    ...(e.path ? { path: e.path } : {}),
-    ...(e.indexedPath ? { indexedPath: e.indexedPath } : {}),
-    stale: e.stale === true,
   };
 }
 
@@ -624,65 +607,51 @@ export function detectEmbedding(
 
   ss.enabledInConfig = true;
   const provider = semCfg.provider ?? "";
-  d.provider = provider === "" ? "local" : provider;
+  d.provider = provider === "" ? "api" : provider;
 
-  switch (provider) {
-    case "api":
-    case "ollama": {
-      let registry: ReturnType<ReturnType<typeof buildSearchEnvironment>["embeddingRegistry"]>;
-      try {
-        registry = buildSearchEnvironment({ env }).embeddingRegistry();
-      } catch {
-        ss.status = "error";
-        d.error = "cannot load embedding settings";
-        return [ss];
-      }
-      const model = registry.models[semCfg.model];
-      if (!model) {
-        ss.status = "error";
-        d.error = `model ${semCfg.model} not found`;
-        d.degraded = "true";
-        return [ss];
-      }
-      const prov = registry.providers[model.provider];
-      if (!prov) {
-        ss.status = "error";
-        d.error = `provider ${model.provider} not found`;
-        d.degraded = "true";
-        return [ss];
-      }
-      const initErr =
-        prov.apiBase === ""
-          ? "apiBase is required"
-          : model.model === ""
-            ? "model is required"
-            : model.dimensions <= 0
-              ? "dimensions must be positive"
-              : "";
-      if (initErr) {
-        ss.status = "error";
-        d.error = `init embedder: ${initErr}`;
-        d.degraded = "true";
-        return [ss];
-      }
-      d.model_id = semCfg.model;
-      d.model = model.model;
-      d.provider_id = model.provider;
-      d.api_base = prov.apiBase;
-      d.dimensions = String(model.dimensions);
-      // setEmbeddingRuntimeActivityStatus
-      if (d.runtime_loaded === "true") ss.status = "running";
-      else if (d.degraded === "true") ss.status = "error";
-      else {
-        ss.status = "stopped";
-        d.note = "runtime idle; model not loaded";
-      }
-      break;
+  if (d.provider === "api") {
+    let registry: ReturnType<ReturnType<typeof buildSearchEnvironment>["embeddingRegistry"]>;
+    try {
+      registry = buildSearchEnvironment({ env }).embeddingRegistry();
+    } catch {
+      registry = { providers: {}, models: {} };
     }
-    default:
-      ss.status = "stopped";
-      d.reason = `unknown provider: ${provider}`;
+    const model = registry.models[semCfg.model];
+    const provId = model?.provider ?? "api";
+    const prov = registry.providers[provId] ?? registry.providers.api;
+    const apiBase = (semCfg.apiBase ?? "").trim() || (prov?.apiBase ?? "").trim();
+    const modelName = model?.model || semCfg.model;
+    const dimensions =
+      semCfg.dimensions && semCfg.dimensions > 0 ? semCfg.dimensions : (model?.dimensions ?? 0);
+    const initErr =
+      apiBase === ""
+        ? "apiBase is required"
+        : modelName === ""
+          ? "model is required"
+          : dimensions <= 0
+            ? "dimensions must be positive"
+            : "";
+    if (initErr) {
+      ss.status = "error";
+      d.error = `init embedder: ${initErr}`;
       d.degraded = "true";
+      return [ss];
+    }
+    d.model_id = semCfg.model;
+    d.model = modelName;
+    d.provider_id = provId;
+    d.api_base = apiBase;
+    d.dimensions = String(dimensions);
+    if (d.runtime_loaded === "true") ss.status = "running";
+    else if (d.degraded === "true") ss.status = "error";
+    else {
+      ss.status = "stopped";
+      d.note = "runtime idle; model not loaded";
+    }
+  } else {
+    ss.status = "stopped";
+    d.reason = `unknown provider: ${provider}`;
+    d.degraded = "true";
   }
   return [ss];
 }

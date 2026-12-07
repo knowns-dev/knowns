@@ -1,21 +1,13 @@
 // The init wizard and settings flows against a scripted prompter: questions, order, defaults,
-// validators and the answers that come back, including the states the pty tests cannot reach
-// (Ollama ready, an existing config) because they depend on the machine.
+// validators and the answers that come back.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  runWizard,
-  semanticModelOptions,
-  type WizardInput,
-  wizardDefaults,
-  wizardSemanticDefaults,
-} from "../../src/cli/tui/init-wizard.ts";
+import { runWizard, type WizardInput, wizardDefaults } from "../../src/cli/tui/init-wizard.ts";
 import { runGlobalSettings, runProjectSettings } from "../../src/cli/tui/settings-flow.ts";
 import { createStorage } from "../../src/storage/adapters.ts";
 import { Store } from "../../src/storage/core/index.ts";
-import { OllamaState } from "../../src/storage/stores/embedding-registry-defaults.ts";
 import { ABORT, ACCEPT, scripted, titles } from "../helpers/scripted-prompter.ts";
 
 const base = (over: Partial<WizardInput> = {}): WizardInput => ({
@@ -31,13 +23,12 @@ const base = (over: Partial<WizardInput> = {}): WizardInput => ({
   existingSemanticEnabled: undefined,
   existingSemanticModel: "",
   existingPlatforms: ["claude-code", "agents"],
-  probe: async () => ({ state: OllamaState.NotInstalled, models: [] }),
   print: () => {},
   ...over,
 });
 
 describe("init wizard", () => {
-  test("questions and defaults with no Ollama", async () => {
+  test("questions and defaults have semantic search disabled by default", async () => {
     const { prompter, asked } = scripted([ACCEPT, ACCEPT, ACCEPT, ACCEPT, ACCEPT]);
     const cfg = await runWizard(prompter, base());
     expect(titles(asked)).toEqual([
@@ -95,36 +86,15 @@ describe("init wizard", () => {
     expect(cfg.gitTracking).toEqual(existing);
   });
 
-  test("Ollama ready: semantic group shown, enabled by default, served model preselected", async () => {
-    const models = [
-      { name: "nomic-embed-text:latest", shortName: "nomic-embed-text", dimensions: 768, size: 1 },
-    ];
+  test("when existing config enables semantic search, wizard prompts for confirmation and model", async () => {
     const { prompter, asked } = scripted([ACCEPT, ACCEPT, ACCEPT, ACCEPT, ACCEPT, ACCEPT, ACCEPT]);
     const cfg = await runWizard(
       prompter,
-      base({ probe: async () => ({ state: OllamaState.Ready, models }) }),
+      base({ existingSemanticEnabled: true, existingSemanticModel: "text-embedding-3-small" }),
     );
     expect(titles(asked).slice(3, 5)).toEqual(["Enable Semantic Search", "Embedding model"]);
-    expect(asked[3]?.q).toMatchObject({ value: true });
-    expect(asked[4]?.q).toMatchObject({ value: "nomic-embed-text" });
-    const model = asked[4]?.q as unknown as { options: Array<{ label: string; value: string }> };
-    const options = model.options;
-    expect(options[0]?.label).toBe("nomic-embed-text (768d) — already on this machine");
-    expect(options.filter((o) => o.value === "nomic-embed-text")).toHaveLength(1);
     expect(cfg.enableSemantic).toBe(true);
-    expect(cfg.semanticModel).toBe("nomic-embed-text");
-  });
-
-  test("an earlier answer beats the probe, and an unknown model stays listed", () => {
-    const d = wizardSemanticDefaults(OllamaState.Ready, [], false, "old-model");
-    expect(d.enabled).toBe(false);
-    expect(d.model).toBe("old-model");
-    const opts = semanticModelOptions([], "old-model");
-    expect(opts.at(-1)).toEqual({
-      label: "old-model (current)",
-      value: "old-model",
-      selected: true,
-    });
+    expect(cfg.semanticModel).toBe("text-embedding-3-small");
   });
 
   test("cancelling aborts", async () => {
@@ -198,7 +168,6 @@ describe("settings flows", () => {
     expect(asked[0]?.q).toMatchObject({ description: "Current project: proj" });
     const cfg = p.storage.config.load();
     expect(cfg.name).toBe("renamed");
-    // The config store normalizes the prefix on save, as Go does.
     expect(cfg.settings.defaultTaskIdPrefix).toBe("KN");
   });
 
@@ -230,50 +199,6 @@ describe("settings flows", () => {
     ]);
   });
 
-  test("search: Ollama not running is explained and nothing is enabled", async () => {
-    const p = project();
-    const { prompter } = scripted(["search", true, "ollama", "done"]);
-    const out: string[] = [];
-    await runProjectSettings(
-      {
-        ...deps(p, prompter as never),
-        print: (t) => out.push(t),
-        detector: () => ({
-          isRunning: async () => ({ running: false, version: "" }),
-          listEmbeddingModels: async () => [],
-        }),
-      },
-      p.storage.config,
-    );
-    expect(out.join("")).toContain("Ollama not detected at http://localhost:11434");
-    expect(p.storage.config.load().settings.semanticSearch?.enabled).not.toBe(true);
-  });
-
-  test("search: a served model is chosen and registered in the machine settings", async () => {
-    const p = project();
-    const { prompter, asked } = scripted(["search", true, "ollama", "all-minilm:latest", "done"]);
-    await runProjectSettings(
-      {
-        ...deps(p, prompter as never),
-        detector: () => ({
-          isRunning: async () => ({ running: true, version: "0.5.0" }),
-          listEmbeddingModels: async () => [
-            { name: "all-minilm:latest", shortName: "all-minilm", dimensions: 384, size: 1 },
-          ],
-        }),
-      },
-      p.storage.config,
-    );
-    expect(asked.map((a) => a.q.title)).toContain("Select Embedding Model");
-    const ss = p.storage.config.load().settings.semanticSearch;
-    expect(ss).toMatchObject({ enabled: true, provider: "ollama", model: "all-minilm:latest" });
-    const machine = JSON.parse(readFileSync(join(p.home, ".knowns", "settings.json"), "utf8"));
-    expect(machine.embeddingModels["all-minilm:latest"]).toMatchObject({
-      provider: "ollama",
-      dimensions: 384,
-    });
-  });
-
   test("search: the api provider retries until the endpoint answers", async () => {
     const p = project();
     let call = 0;
@@ -294,7 +219,6 @@ describe("settings flows", () => {
       const { prompter, asked } = scripted([
         "search",
         true,
-        "api",
         url,
         "k1",
         "my-embed", // first attempt: 401

@@ -1,4 +1,4 @@
-// Tells open tabs when a service (LSP, Qdrant, tunnel, ...) changes status. It runs only while
+// Tells open tabs when a service (LSP, tunnel, ...) changes status. It runs only while
 // somebody looks (a request that shows runtime or service status within `watchWindowMs`), because
 // the inventory it takes is not free.
 export interface ServiceStatusLike {

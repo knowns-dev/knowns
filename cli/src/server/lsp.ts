@@ -23,6 +23,7 @@ import type { Project } from "../models/config.ts";
 import type { Storage } from "../storage/adapters.ts";
 import { EmbeddingSettingsStore } from "../storage/stores/embedding-settings-store.ts";
 import type { App } from "./app.ts";
+import { isDesktopMode } from "./cors.ts";
 import {
   errMessage,
   jsonResponse,
@@ -75,6 +76,15 @@ export async function lspRuntimeStatuses(
       );
     }
     return undefined;
+  }
+  // In Desktop sidecar mode, never eagerly auto-spawn __lsp-daemon from passive status or
+  // workspace-switch checks; only explicit LSP API / CLI / MCP invocations start the daemon.
+  if (isDesktopMode()) {
+    const { collectProjectRuntimeStatuses } = await import("../lsp/project.ts");
+    return annotateLocalStatuses(
+      await collectProjectRuntimeStatuses(storage.store.projectRoot),
+      DaemonStateUnavailable,
+    );
   }
   try {
     const client = await ensureClient(signal, storage.store.projectRoot);
@@ -267,6 +277,21 @@ export function registerLsp(r: Router, app: App, getManager: () => Manager | und
     if (!mgr) return jsonResponse(200, { languages: null });
     if (disabledByEnv()) {
       const infos = annotateInfos(await mgr.availableLanguages(), DaemonStateDisabledByEnv);
+      return jsonResponse(200, { languages: infos.map(languageInfoJson) });
+    }
+    if (isDesktopMode()) {
+      const storage = app.storage();
+      if (storage) {
+        const { collectProjectRuntimeStatuses } = await import("../lsp/project.ts");
+        const statuses = annotateLocalStatuses(
+          await collectProjectRuntimeStatuses(storage.store.projectRoot),
+          DaemonStateUnavailable,
+        );
+        return jsonResponse(200, {
+          languages: langInfosFromStatuses(statuses).map(languageInfoJson),
+        });
+      }
+      const infos = annotateInfos(await mgr.availableLanguages(), DaemonStateUnavailable);
       return jsonResponse(200, { languages: infos.map(languageInfoJson) });
     }
     const statuses = await daemonStatuses(signal);

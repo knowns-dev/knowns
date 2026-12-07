@@ -126,12 +126,11 @@ describe("CLI reference from the TS command tree", () => {
     }
   });
 
-  test("D8 import pages document the removal; D14 adds the qdrant setup page", () => {
+  test("D8 import pages document the removal; qdrant command pages are removed", () => {
     for (const name of ["knowns_import.md", "knowns_import_add.md", "knowns_import_sync.md"]) {
       expect(tsPages.get(name)).toContain("were removed");
     }
-    expect(tsPages.get("knowns_qdrant_setup.md")).toStartWith("# knowns qdrant setup\n");
-    expect(tsPages.get("knowns_qdrant.md")).toContain(D14_SETUP_ROW);
+    expect([...tsPages.keys()].filter((n) => n.startsWith("knowns_qdrant"))).toEqual([]);
   });
 
   test("help and the execute-time completion command get no page, as in the Go tree", () => {

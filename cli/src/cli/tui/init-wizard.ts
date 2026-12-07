@@ -1,27 +1,16 @@
-// The interactive `knowns init` wizard (runWizard in internal/cli/init.go), written against the
-// Prompter seam. Same questions in the same order with the same defaults and validation as 0.34.1:
-//
+// The interactive `knowns init` wizard, written against the Prompter seam:
 //   1. Project name (required) and Default Task ID prefix (2-8 alphanumerics, blank allowed)
 //   2. Git tracking mode, only when a git repository or git itself is available and neither
 //      --git-tracked nor --git-ignored was given
-//   3. Enable Semantic Search + Embedding model, only when semantic search starts enabled (an
-//      Ollama that is ready, or an earlier answer): huh hides the whole group otherwise, so the
-//      user is never asked
-//   4. Knowns sections to track in git, skipped when the mode is "none"
-//   5. Project instruction files (at least one)
+//   3. Knowns sections to track in git, skipped when the mode is "none"
+//   4. Project instruction files (at least one)
+// Semantic search is opt-in (off by default — zero Ollama or Qdrant probes during init).
 import { basename } from "node:path";
-import { type Env, lookPath } from "../../domain/setup/env.ts";
+import type { Env } from "../../domain/setup/env.ts";
 import type { GlobalProjectDefaults, InitConfig } from "../../domain/setup/init-config.ts";
 import { type GitTracking, gitTrackingDefaults, type Project } from "../../models/config.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
-import type { OllamaEmbeddingModel } from "../../search/ollama.ts";
-import {
-  D2_DEFAULT_MODEL_ID,
-  type OllamaGuidance,
-  OllamaState,
-  ollamaStateGuidance,
-  recommendedModels,
-} from "../../storage/stores/embedding-registry-defaults.ts";
+import { semanticGuidance } from "../../storage/stores/embedding-registry-defaults.ts";
 import { StyleDim, StyleTitle } from "../core/plainoutput.ts";
 import { gitTrackingFromSelectedSections, gitTrackingSelectedSections } from "./git-sections.ts";
 import {
@@ -29,73 +18,7 @@ import {
   instructionPlatformOptions,
   normalizeInstructionPlatforms,
 } from "./labels.ts";
-import type { ChoiceOption, Prompter } from "./prompter.ts";
-
-export interface OllamaProbe {
-  state: OllamaState;
-  models: OllamaEmbeddingModel[];
-}
-
-/** probeOllamaForWizard: which of the four Ollama states this machine is in (preselection only). */
-export async function probeOllamaForWizard(env: Env = process.env): Promise<OllamaProbe> {
-  if (lookPath("ollama", env) === undefined) return { state: OllamaState.NotInstalled, models: [] };
-  const { OllamaDetector, OLLAMA_DEFAULT_BASE } = await import("../../search/ollama.ts");
-  const detector = new OllamaDetector(OLLAMA_DEFAULT_BASE);
-  const { running } = await detector.isRunning();
-  if (!running) return { state: OllamaState.NotRunning, models: [] };
-  try {
-    const models = await detector.listEmbeddingModels();
-    if (models.length === 0) return { state: OllamaState.ModelMissing, models: [] };
-    return { state: OllamaState.Ready, models };
-  } catch {
-    return { state: OllamaState.ModelMissing, models: [] };
-  }
-}
-
-/** wizardSemanticDefaults: what the form preselects. An earlier answer beats the probe. */
-export function wizardSemanticDefaults(
-  state: OllamaState,
-  models: readonly OllamaEmbeddingModel[],
-  existingEnabled: boolean | undefined,
-  existingModel: string,
-): { enabled: boolean; model: string; guidance: OllamaGuidance } {
-  let model = D2_DEFAULT_MODEL_ID;
-  const first = models[0];
-  if (first) model = first.shortName;
-  if (existingModel !== "") model = existingModel;
-  const guidance = ollamaStateGuidance(state, model);
-  let enabled = state === OllamaState.Ready;
-  if (existingEnabled !== undefined) enabled = existingEnabled;
-  return { enabled, model, guidance };
-}
-
-/** semanticModelOptions: models already served, then the D2 recommendations, deduplicated. */
-export function semanticModelOptions(
-  models: readonly OllamaEmbeddingModel[],
-  selected: string,
-): ChoiceOption[] {
-  const seen = new Set<string>();
-  const options: ChoiceOption[] = [];
-  for (const m of models) {
-    const id = m.shortName;
-    if (id === "" || seen.has(id)) continue;
-    seen.add(id);
-    options.push({
-      label: `${id} (${m.dimensions}d) — already on this machine`,
-      value: id,
-      selected: id === selected,
-    });
-  }
-  for (const m of recommendedModels()) {
-    if (seen.has(m.id)) continue;
-    seen.add(m.id);
-    options.push({ label: `${m.id} — ${m.tradeoff}`, value: m.id, selected: m.id === selected });
-  }
-  if (selected !== "" && !seen.has(selected)) {
-    options.push({ label: `${selected} (current)`, value: selected, selected: true });
-  }
-  return options;
-}
+import type { Prompter } from "./prompter.ts";
 
 export interface WizardInput {
   cwd: string;
@@ -111,8 +34,6 @@ export interface WizardInput {
   existingSemanticEnabled: boolean | undefined;
   existingSemanticModel: string;
   existingPlatforms: readonly string[];
-  /** Injected in tests; defaults to the real Ollama probe. */
-  probe?: () => Promise<OllamaProbe>;
   env?: Env;
   /** Where the banner goes (stdout). */
   print: (text: string) => void;
@@ -130,20 +51,12 @@ const prefixProblem = (s: string): string | undefined => {
 /** runWizard: ask the questions and return the answers. Throws UserAborted on cancel. */
 export async function runWizard(prompter: Prompter, input: WizardInput): Promise<InitConfig> {
   const defaultName = input.existingName !== "" ? input.existingName : basename(input.cwd);
+  const guidance = semanticGuidance();
 
   input.print("\n");
   input.print(`${StyleTitle.render("🚀 Knowns Project Setup")}\n`);
   input.print(`${StyleDim.render("   Quick configuration")}\n`);
   input.print("\n");
-
-  // Detection only narrows what is preselected; the answers decide what is written (D7).
-  const probe = await (input.probe ?? (() => probeOllamaForWizard(input.env)))();
-  const sem = wizardSemanticDefaults(
-    probe.state,
-    probe.models,
-    input.existingSemanticEnabled,
-    input.existingSemanticModel,
-  );
 
   // Group 1: name and prefix.
   const name = await prompter.input({
@@ -176,22 +89,22 @@ export async function runWizard(prompter: Prompter, input: WizardInput): Promise
   } else if (input.gitTracked) gitTrackingMode = "git-tracked";
   else if (input.gitIgnored) gitTrackingMode = "git-ignored";
 
-  // Group 2: semantic search, shown only when it starts enabled.
-  let enableSemantic = sem.enabled;
-  let semanticModel = sem.model;
-  if (sem.enabled) {
+  // Group 2: semantic search, shown only when explicitly pre-enabled from existing/global config.
+  let enableSemantic = input.existingSemanticEnabled === true;
+  let semanticModel = input.existingSemanticModel;
+  if (enableSemantic) {
     enableSemantic = await prompter.confirm({
       title: "Enable Semantic Search",
-      description: sem.guidance.description,
+      description: guidance.description,
       value: enableSemantic,
     });
-    semanticModel = await prompter.select({
-      title: "Embedding model",
-      description:
-        "No model is downloaded by init (D8) — pull it yourself if it isn't already on disk.",
-      options: semanticModelOptions(probe.models, semanticModel),
-      value: semanticModel,
-    });
+    if (enableSemantic) {
+      semanticModel = await prompter.input({
+        title: "Embedding model",
+        description: "OpenAI-compatible embedding model name (e.g. text-embedding-3-small).",
+        value: semanticModel,
+      });
+    }
   }
 
   // Group 3: sections to track, skipped for "none".
@@ -227,10 +140,9 @@ export async function runWizard(prompter: Prompter, input: WizardInput): Promise
     gitTracking,
     enableSemantic,
     semanticModel,
-    // The wizard never asks for it; init.ts fills it from the global defaults / existing config.
     embeddingSource: "",
     platforms,
-    semanticGuidance: sem.guidance,
+    semanticGuidance: guidance,
   };
 }
 
@@ -248,11 +160,7 @@ export type WizardDefaults = Pick<
   | "existingPlatforms"
 > & { existingEmbeddingSource: string };
 
-/**
- * The pre-filled answers: the global defaults (~/.knowns/settings.json projectDefaults), then the
- * existing project config on top of them (defaultsForWizard + the override block of runInit, and
- * resolveWizardEmbeddingSource).
- */
+/** Pre-filled answers: global defaults, then existing project config on top of them. */
 export function wizardDefaults(
   cwd: string,
   globalDefaults: GlobalProjectDefaults | undefined,

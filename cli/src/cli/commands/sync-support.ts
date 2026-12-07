@@ -1,7 +1,6 @@
 // The rendering of `knowns sync` (internal/cli/sync.go): Go's text around the steps in
 // domain/setup/sync-steps.ts. Each step writes through `Out` so the command, tests and any
 // embedder see the same stdout/stderr split Go produces.
-import { searchRuntimeHooks } from "../../domain/searchenv/index.ts";
 import {
   checkEmbeddingModel,
   type planSyncReindex,
@@ -120,7 +119,7 @@ export async function runSyncModel(
         `${warn} Embedding model ${goQuote(r.model)} not found in ~/.knowns/settings.json\n`,
       );
       out.print(
-        `${StyleDim.render(`  Pull it with \`ollama pull ${r.model}\`, then select it:`)}\n`,
+        `${StyleDim.render("  Configure an OpenAI-compatible provider with: knowns provider add")}\n`,
       );
       out.print(
         `${StyleDim.render(`  knowns config set settings.semanticSearch.model ${r.model}`)}\n`,
@@ -149,10 +148,7 @@ export interface ReindexInput {
 }
 
 /**
- * runReindex as `sync` calls it. A reindex is handed to the runtime queue through the same seam
- * search uses (`searchRuntimeHooks.enqueueReindex`); the queue itself is TSR-2MPMDK, so until it
- * lands no job is written and the index is not rebuilt. Go announces the queued job with the line
- * printed here. Keyword-only projects reproduce Go's output exactly.
+ * runReindex as `sync` calls it: only runs when semantic search is explicitly enabled.
  */
 export async function runSyncReindex(out: Out, input: ReindexInput): Promise<void> {
   const { createStorage } = await import("../../storage/adapters.ts");

@@ -50,7 +50,6 @@ export const commandLoaders: Record<string, CommandLoader> = {
   "runtime-memory": { load: () => import("./runtime-memory.ts") },
   provider: { load: () => import("./provider.ts") },
   eval: { load: () => import("./eval.ts") },
-  qdrant: { load: () => import("./qdrant.ts") },
   migrate: { load: () => import("./migrate.ts") },
   doctor: { load: () => import("./doctor.ts") },
   update: { load: () => import("./update.ts") },

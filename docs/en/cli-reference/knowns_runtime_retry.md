@@ -1,13 +1,8 @@
 # knowns runtime retry
 
-Release retained Qdrant dead-letter jobs back to the scheduler
+Release retained dead-letter jobs back to the scheduler
 
-Release retained Qdrant dead-letter jobs so the runtime schedules them again.
-
-A job is dead-lettered once it exhausts its 8-attempt retry budget. During an
-extended Qdrant outage every pending reconcile job can exhaust that budget at
-the same time, stranding a whole backlog: nothing else clears the flag, and
-the entity is never indexed unless it happens to be edited again.
+Release retained dead-letter jobs so the runtime schedules them again.
 
 Pass explicit job IDs to release specific jobs, --all to release every dead
 letter in the current project, or --all-projects to sweep every project
@@ -24,8 +19,8 @@ knowns runtime retry [jobID...] [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--all` | `bool` | — | Release every retained Qdrant dead letter in the current project |
-| `--all-projects` | `bool` | — | Release every retained Qdrant dead letter across all registered projects |
+| `--all` | `bool` | — | Release every retained dead letter in the current project |
+| `--all-projects` | `bool` | — | Release every retained dead letter across all registered projects |
 | `--dry-run` | `bool` | — | Report what would be released without mutating the queue |
 
 ## Inherited flags

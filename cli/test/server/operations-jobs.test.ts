@@ -66,14 +66,14 @@ describe.skipIf(!haveRealSource)("registry with the daemon job source", () => {
     clear();
     const re = q.enqueueReindex(root);
     const doc = q.enqueueJob(root, "index-doc", "a.md");
-    const rq = q.enqueueJob(root, "reconcile-qdrant", "x");
+    const rk = q.enqueueJob(root, "reconcile-knowledge", "x");
     const { reg } = setup();
     reg.clientsChanged(1);
     await settle();
     const ids = reg.snapshot().operations.map((o) => o.id);
     expect(ids).toContain(`job:${re.id}`);
     expect(ids).not.toContain(`job:${doc.id}`);
-    expect(ids).not.toContain(`job:${rq.id}`);
+    expect(ids).not.toContain(`job:${rk.id}`);
     reg.clientsChanged(0);
     reg.close();
   });

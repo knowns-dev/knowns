@@ -10,7 +10,6 @@ export { importsRemovedChecker } from "./imports.ts";
 export * from "./local.ts";
 export * from "./model.ts";
 export * from "./online.ts";
-export * from "./qdrant-checks.ts";
 
 import { importsRemovedChecker } from "./imports.ts";
 

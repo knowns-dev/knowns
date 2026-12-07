@@ -150,8 +150,5 @@ describe("StorePaths", () => {
     expect(store.lockPaths.decisionMemoryMigration()).toBe(
       join(root, ".search/locks/decision-memory-migration.lock"),
     );
-    expect(store.lockPaths.qdrantWatermark()).toBe(
-      join(root, ".search/locks/qdrant-watermarks.lock"),
-    );
   });
 });

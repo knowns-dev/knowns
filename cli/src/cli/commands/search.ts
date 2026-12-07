@@ -45,7 +45,7 @@ async function runStatusCheck(ctx: Ctx): Promise<void> {
   } catch {
     ss = undefined;
   }
-  const provider = ss ? normalizedSemanticProvider(ss.provider ?? "") : "ollama";
+  const provider = ss ? normalizedSemanticProvider(ss.provider ?? "") : "api";
 
   let out = "\n";
   out += `${StyleBold.render("Semantic Search Status")}\n`;
@@ -230,7 +230,7 @@ export default defineCommand({
       return;
     }
 
-    const actualMode = degraded ? "keyword" : mode;
+    const actualMode = response.mode ?? (degraded ? "keyword" : mode);
     const maxScore = maxScoreOf(results);
     const grouped = groupResults(results);
     if (ctx.plain) ctx.printPaged(sprintPlainResults(grouped, maxScore));

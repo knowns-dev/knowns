@@ -129,6 +129,237 @@ export function registerSearch(r: Router, app: App): void {
       }
     }),
   );
+
+  const maskApiKey = (key: string): string => {
+    const k = key.trim();
+    if (k === "") return "";
+    if (k.length <= 8) return "••••••••";
+    return `${k.slice(0, 3)}••••${k.slice(-4)}`;
+  };
+  const isMaskedApiKey = (key: string): boolean => key.includes("••••") || key === "***";
+
+  const readSemanticState = async (s: ReturnType<App["need"]>) => {
+    const { buildSearchEnvironment } = await import("../../domain/searchenv/index.ts");
+    const { resolveApiKey } = await import("../../search/config.ts");
+    const { resolveSemanticIndexReadiness } = await import("../../search/readiness.ts");
+    const { SQLiteVectorStore } = await import("../../search/sqlite-store.ts");
+    const { EmbeddingSettingsStore } = await import(
+      "../../storage/stores/embedding-settings-store.ts"
+    );
+    const project = s.config.load();
+    const ss = project.settings.semanticSearch;
+    const embStore = new EmbeddingSettingsStore();
+    let embSettings = { providers: {}, models: {} } as ReturnType<
+      InstanceType<typeof EmbeddingSettingsStore>["load"]
+    >;
+    try {
+      embSettings = embStore.load();
+    } catch {
+      // default empty
+    }
+    const model = ss?.model ?? "";
+    const regModel = model ? embSettings.models[model] : undefined;
+    const providerId = regModel?.provider || ss?.provider || "api";
+    const regProvider = embSettings.providers[providerId] ?? embSettings.providers.api;
+    const apiBase = (ss?.apiBase ?? "").trim() || (regProvider?.apiBase ?? "").trim();
+    const rawKey = (ss?.apiKey ?? "").trim() || (regProvider?.apiKey ?? "").trim();
+    const effectiveKey = resolveApiKey(rawKey, process.env);
+    const dimensions = ss?.dimensions ?? regModel?.dimensions ?? 0;
+    const maxTokens = ss?.maxTokens ?? regModel?.maxTokens ?? 0;
+    const enabled = ss?.enabled === true;
+    const configured = apiBase !== "" && model !== "" && dimensions > 0;
+    const env = buildSearchEnvironment();
+    const readiness = resolveSemanticIndexReadiness(s, env);
+    const stats = new SQLiteVectorStore(join(s.store.root, ".search"), "", 0).stats();
+    const indexedCount = readiness.chunkCount ?? stats.chunkCount;
+    return {
+      enabled,
+      provider: "api",
+      apiBase,
+      apiKey: maskApiKey(rawKey),
+      hasApiKey: effectiveKey !== "",
+      model,
+      dimensions,
+      ...(maxTokens > 0 ? { maxTokens } : {}),
+      backend: "sqlite",
+      indexedCount,
+      configured,
+      ready: readiness.ready,
+      ...(stats.indexedAt ? { indexedAt: stats.indexedAt } : {}),
+    };
+  };
+
+  r.get(
+    "/api/search/status",
+    guard(async () => {
+      try {
+        const state = await readSemanticState(app.need());
+        return jsonResponse(200, {
+          enabled: state.enabled,
+          backend: state.backend,
+          indexedCount: state.indexedCount,
+          configured: state.configured,
+          ready: state.ready,
+          ...(state.model ? { model: state.model } : {}),
+          ...(state.dimensions > 0 ? { dimensions: state.dimensions } : {}),
+          ...(state.indexedAt ? { indexedAt: state.indexedAt } : {}),
+        });
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      }
+    }),
+  );
+
+  r.get(
+    "/api/search/settings",
+    guard(async () => {
+      try {
+        const state = await readSemanticState(app.need());
+        return jsonResponse(200, state);
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      }
+    }),
+  );
+
+  const saveSemanticSettings = guard(async (c) => {
+    const s = app.need();
+    const m = await readMap(c);
+    if (!m.ok) return m.res;
+    const payload = m.v;
+    const { EmbeddingSettingsStore } = await import(
+      "../../storage/stores/embedding-settings-store.ts"
+    );
+    const { SEMANTIC_VECTOR_BACKEND_SQLITE } = await import("../../models/config.ts");
+
+    let project: ReturnType<typeof s.config.load>;
+    try {
+      project = s.config.load();
+    } catch (e) {
+      return respondError(500, `load config: ${errMessage(e)}`);
+    }
+
+    const embStore = new EmbeddingSettingsStore();
+    let embSettings: ReturnType<InstanceType<typeof EmbeddingSettingsStore>["load"]>;
+    try {
+      embSettings = embStore.load();
+    } catch {
+      embSettings = { providers: {}, models: {} };
+    }
+
+    const current = project.settings.semanticSearch ?? { enabled: false, model: "" };
+    const existingProvider = embSettings.providers.api;
+
+    const enabled =
+      typeof payload.enabled === "boolean" ? payload.enabled : (current.enabled ?? false);
+    const model = typeof payload.model === "string" ? payload.model.trim() : (current.model ?? "");
+    const apiBase =
+      typeof payload.apiBase === "string"
+        ? payload.apiBase.trim()
+        : (current.apiBase ?? existingProvider?.apiBase ?? "");
+    const dimensions =
+      typeof payload.dimensions === "number" && Number.isInteger(payload.dimensions)
+        ? payload.dimensions
+        : (current.dimensions ?? (model ? embSettings.models[model]?.dimensions : undefined) ?? 0);
+    const maxTokens =
+      typeof payload.maxTokens === "number" && Number.isInteger(payload.maxTokens)
+        ? payload.maxTokens
+        : current.maxTokens;
+
+    let apiKey = existingProvider?.apiKey ?? "";
+    if (typeof payload.apiKey === "string") {
+      const trimmed = payload.apiKey.trim();
+      if (trimmed === "") apiKey = "";
+      else if (!isMaskedApiKey(trimmed)) apiKey = trimmed;
+    }
+
+    if (apiBase !== "" || apiKey !== "") {
+      embSettings.providers.api = {
+        ...(existingProvider ?? { name: "API Provider", apiBase: "" }),
+        name: existingProvider?.name || "API Provider",
+        apiBase,
+        ...(apiKey !== "" ? { apiKey } : { apiKey: "" }),
+      };
+    }
+    if (model !== "" && dimensions > 0) {
+      embSettings.models[model] = {
+        ...(embSettings.models[model] ?? { provider: "api", model, dimensions }),
+        provider: "api",
+        model,
+        dimensions,
+        ...(maxTokens && maxTokens > 0 ? { maxTokens } : {}),
+      };
+    }
+    try {
+      embStore.save(embSettings);
+    } catch (e) {
+      return respondError(500, `save embedding settings: ${errMessage(e)}`);
+    }
+
+    project.settings.semanticSearch = {
+      enabled,
+      provider: "api",
+      model,
+      ...(apiBase !== "" ? { apiBase } : {}),
+      ...(dimensions > 0 ? { dimensions } : {}),
+      ...(maxTokens && maxTokens > 0 ? { maxTokens } : {}),
+      vectorStore: { backend: SEMANTIC_VECTOR_BACKEND_SQLITE },
+    };
+    try {
+      s.config.save(project);
+    } catch (e) {
+      return respondError(500, `save config: ${errMessage(e)}`);
+    }
+    try {
+      return jsonResponse(200, await readSemanticState(s));
+    } catch (e) {
+      return respondError(500, errMessage(e));
+    }
+  });
+  r.put("/api/search/settings", saveSemanticSettings);
+  r.patch("/api/search/settings", saveSemanticSettings);
+
+  r.post(
+    "/api/search/reindex",
+    guard(async () => {
+      const s = app.need();
+      const { buildSearchEnvironment } = await import("../../domain/searchenv/index.ts");
+      const { IndexService } = await import("../../runtime/index/index-service.ts");
+      const { initSemanticSqlite } = await import("../../runtime/index/init-semantic.ts");
+      const { SemanticNotConfiguredError } = await import("../../search/errors.ts");
+      const env = buildSearchEnvironment();
+      let sem: ReturnType<typeof initSemanticSqlite>;
+      try {
+        sem = initSemanticSqlite(s, env);
+      } catch (e) {
+        if (e instanceof SemanticNotConfiguredError) {
+          return respondError(
+            400,
+            "semantic search is not enabled; configure an embedding API provider first",
+          );
+        }
+        return respondError(400, errMessage(e));
+      }
+      try {
+        await new IndexService(s, sem.embedder, sem.store).reindex();
+        const indexedCount = sem.store.count();
+        const model = sem.store.model();
+        return jsonResponse(200, {
+          ok: true,
+          backend: "sqlite",
+          indexedCount,
+          configured: true,
+          enabled: true,
+          model,
+        });
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      } finally {
+        sem.embedder.close();
+        sem.store.close();
+      }
+    }),
+  );
 }
 
 // ---- activities, preferences, notify ------------------------------------------------------------

@@ -53,7 +53,6 @@ export const HELP_GROUPS: readonly HelpGroup[] = [
       "runtime",
       "browser",
       "tunnel",
-      "qdrant",
       "provider",
       "audit",
       "eval",

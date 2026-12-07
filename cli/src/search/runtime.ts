@@ -1,14 +1,8 @@
-// Port of internal/search/runtime_search.go and semantic_runtime.go, local path: a search that
-// asks the semantic layer first and degrades to keyword results with a notice when it cannot
-// answer. The runtime queue (daemon hand-off, background bootstrap) is out of scope: its seams are
-// `SearchEnvironment.queueReindex` and the in-process session below.
-
-import { existsSync } from "node:fs";
+// Local search runtime: BM25 lexical + @doc/@task graph traversal by default (zero dependencies,
+// zero external calls), with opt-in hybrid search via APIEmbedder + embedded SQLiteVectorStore
+// when semantic search is explicitly enabled and indexed.
 import { join } from "node:path";
-import {
-  SEMANTIC_VECTOR_BACKEND_QDRANT,
-  SEMANTIC_VECTOR_BACKEND_SQLITE,
-} from "../models/config.ts";
+import { SEMANTIC_VECTOR_BACKEND_SQLITE } from "../models/config.ts";
 import type { RetrievalOptions, RetrievalResponse, SearchResult } from "../models/search.ts";
 import type { Storage } from "../storage/adapters.ts";
 import {
@@ -33,12 +27,9 @@ import {
   SemanticNotConfiguredError,
   SemanticRuntimeDisabledError,
 } from "./errors.ts";
-import { loadQdrantPointer } from "./qdrant/pointer.ts";
-import { EmptyVectorStore, QdrantVectorStore } from "./qdrant/store.ts";
-import { semanticIndexReadinessQdrant, semanticIndexReadinessSqlite } from "./readiness.ts";
+import { semanticIndexReadinessSqlite } from "./readiness.ts";
 import { shapeRuntime, shapeSearchResult } from "./results.ts";
 import { SQLiteVectorStore } from "./sqlite-store.ts";
-import { goTrimSpace } from "./text.ts";
 import type { ChunkType, EmbedderProvider, SearchOptions, VectorStore } from "./types.ts";
 
 export interface RuntimeMetadata {
@@ -53,9 +44,11 @@ export interface RuntimeMetadata {
 export interface RuntimeSearchResponse {
   results: SearchResult[];
   runtime?: RuntimeMetadata;
+  /** The effective search mode actually executed ("keyword", "hybrid", or "semantic"). */
+  mode?: string;
 }
 
-/** A semantic session: the embedder and vector store a search runs against. */
+/** A semantic session: the OpenAI-compatible API embedder and embedded SQLite vector store. */
 export class SemanticSession {
   constructor(
     readonly embedder: EmbedderProvider,
@@ -83,54 +76,21 @@ export class SemanticSession {
   }
 }
 
-/** OpenSession: embedder from the registry, vector store from the effective backend. */
+/** OpenSession: APIEmbedder from project/machine config + embedded SQLiteVectorStore. */
 export function openSemanticSession(storage: Storage, env: SearchEnvironment): SemanticSession {
   assertRuntimeEnabled(environmentOf(env));
   const cfg = loadSemanticRuntimeConfig(storage, env);
   const embedder = new APIEmbedder(cfg.apiConfig, { fetch: env.fetch, sleep: env.sleep });
-  let vecStore: VectorStore;
-  try {
-    vecStore = openRuntimeVectorStore(storage, env, cfg);
-  } catch (err) {
-    // A first Qdrant generation has no pointer yet. Keep the embedder usable for the generation
-    // builder; normal search preflight still degrades until activation creates the pointer.
-    if (resolveEffectiveVectorStore(storage, env).backend === SEMANTIC_VECTOR_BACKEND_QDRANT) {
-      vecStore = new EmptyVectorStore(cfg.modelId);
-    } else {
-      throw err;
-    }
-  }
+  const vecStore = openRuntimeVectorStore(storage, cfg);
   return new SemanticSession(embedder, vecStore);
 }
 
-/** openRuntimeVectorStore (semantic_runtime.go): Qdrant, or the SQLite index for `sqlite`. */
-function openRuntimeVectorStore(
-  storage: Storage,
-  env: SearchEnvironment,
-  cfg: SemanticRuntimeConfig,
-): VectorStore {
-  const root = storage.store.root;
-  const backend = resolveEffectiveVectorStore(storage, env).backend;
-  if (backend === SEMANTIC_VECTOR_BACKEND_QDRANT) {
-    // A project that has not activated a Qdrant generation yet reads its old SQLite index.
-    let pointerMissing = false;
-    try {
-      pointerMissing = loadQdrantPointer(root) === undefined;
-    } catch {
-      pointerMissing = false;
-    }
-    if (pointerMissing && existsSync(join(root, ".search", "index.db"))) {
-      const legacy = new SQLiteVectorStore(join(root, ".search"), cfg.modelId, cfg.dimensions);
-      try {
-        legacy.load();
-      } catch (err) {
-        throw new Error(`load temporary legacy SQLite fallback: ${(err as Error).message}`);
-      }
-      return legacy;
-    }
-    return QdrantVectorStore.open(storage, env, cfg.modelId, cfg.dimensions);
-  }
-  const store = new SQLiteVectorStore(join(root, ".search"), cfg.modelId, cfg.dimensions);
+function openRuntimeVectorStore(storage: Storage, cfg: SemanticRuntimeConfig): VectorStore {
+  const store = new SQLiteVectorStore(
+    join(storage.store.root, ".search"),
+    cfg.modelId,
+    cfg.dimensions,
+  );
   try {
     store.load();
   } catch (err) {
@@ -139,7 +99,7 @@ function openRuntimeVectorStore(
   return store;
 }
 
-/** initMemorySemanticStores: sessions for the project store and, when wired, the global store. */
+/** Open semantic sessions for the project store and, when wired, the global memory store. */
 export async function openMemorySemanticStores(
   projectStorage: Storage,
   env: SearchEnvironment,
@@ -190,14 +150,10 @@ function semanticIndexAvailableForType(
   chunkTypes: ChunkType[],
 ): boolean {
   const expectation = { model: cfg.modelId, dimensions: cfg.dimensions };
-  switch (resolveEffectiveVectorStore(storage, env).backend) {
-    case SEMANTIC_VECTOR_BACKEND_QDRANT:
-      return semanticIndexReadinessQdrant(storage, expectation, chunkTypes).ready;
-    case SEMANTIC_VECTOR_BACKEND_SQLITE:
-      return semanticIndexReadinessSqlite(storage, expectation, chunkTypes).ready;
-    default:
-      return false;
+  if (resolveEffectiveVectorStore(storage, env).backend !== SEMANTIC_VECTOR_BACKEND_SQLITE) {
+    return false;
   }
+  return semanticIndexReadinessSqlite(storage, expectation, chunkTypes).ready;
 }
 
 function memorySemanticIndexAvailable(
@@ -213,7 +169,7 @@ function memorySemanticIndexAvailable(
   }
 }
 
-/** Throws SemanticNotConfiguredError when semantic search is opted out. */
+/** Throws SemanticNotConfiguredError when semantic search is off or opted out. */
 export function semanticIndexAvailableForRuntime(
   storage: Storage,
   env: SearchEnvironment,
@@ -221,7 +177,6 @@ export function semanticIndexAvailableForRuntime(
 ): boolean {
   const cfg = loadSemanticRuntimeConfig(storage, env);
   if (resolveEffectiveVectorStore(storage, env).optedOut) {
-    // Explicit opt-out is keyword-only behaviour, reported as not configured rather than failed.
     throw new SemanticNotConfiguredError();
   }
   if (searchType !== "memory") {
@@ -252,69 +207,6 @@ export function degradedRuntimeMetadata(mode: string, err: unknown): RuntimeMeta
   return { degraded: true, mode, reason: runtimeReason(err), message };
 }
 
-interface BootstrapRequest {
-  eligible: boolean;
-  queued: boolean;
-  reason: string;
-}
-
-function bootstrapEligibility(
-  storage: Storage,
-  env: SearchEnvironment,
-  cause: unknown,
-): BootstrapRequest {
-  if (
-    errorChainHas(cause, SemanticRuntimeDisabledError) ||
-    errorChainHas(cause, SemanticNotConfiguredError)
-  ) {
-    return {
-      eligible: false,
-      queued: false,
-      reason: "semantic runtime disabled or not configured",
-    };
-  }
-  const res = resolveEffectiveVectorStore(storage, env);
-  if (!res.enabled || res.optedOut || res.backend === "none") {
-    return { eligible: false, queued: false, reason: "semantic vector search disabled" };
-  }
-  if (res.backend !== SEMANTIC_VECTOR_BACKEND_QDRANT) {
-    return { eligible: false, queued: false, reason: "semantic backend is not qdrant" };
-  }
-  if (goTrimSpace(storage.store.root) === "") {
-    return { eligible: false, queued: false, reason: "store root is empty" };
-  }
-  return { eligible: true, queued: false, reason: "qdrant bootstrap/reindex queued" };
-}
-
-/** Queues the background reindex when a queue is wired; the search never waits for it. */
-function queueBootstrap(
-  storage: Storage,
-  env: SearchEnvironment,
-  cause: unknown,
-): BootstrapRequest {
-  const request = bootstrapEligibility(storage, env, cause);
-  if (!request.eligible || !env.queueReindex) return request;
-  request.queued = true;
-  const root = storage.store.root;
-  const queue = env.queueReindex;
-  void Promise.resolve()
-    .then(() => queue(root))
-    .catch(() => {
-      // surfaced through status/doctor, never to a caller that already has fallback results
-    });
-  return request;
-}
-
-function applyBootstrapMetadata(meta: RuntimeMetadata, bootstrap: BootstrapRequest): void {
-  if (!bootstrap.queued) return;
-  meta.warming = true;
-  meta.bootstrapQueued = true;
-  if (bootstrap.reason !== "") {
-    if (!meta.message) meta.message = bootstrap.reason;
-    else if (!meta.message.includes("qdrant bootstrap")) meta.message += `; ${bootstrap.reason}`;
-  }
-}
-
 function attachRuntimeWarning(results: SearchResult[], meta: RuntimeMetadata): SearchResult[] {
   return results.map((r) => shapeSearchResult({ ...r, _runtime: shapeRuntime({ ...meta }) }));
 }
@@ -336,26 +228,26 @@ async function semanticUnavailableResponse(
   mode: string,
   err: unknown,
 ): Promise<RuntimeSearchResponse> {
-  const bootstrap = queueBootstrap(storage, env, err);
   if (mode === "semantic") {
-    const base = `semantic runtime unavailable: ${errorMessage(err)}`;
-    throw new Error(
-      bootstrap.queued
-        ? `semantic runtime unavailable; qdrant bootstrap/reindex queued: ${errorMessage(err)}`
-        : base,
-      { cause: err },
-    );
+    throw new Error(`semantic runtime unavailable: ${errorMessage(err)}`, { cause: err });
   }
   const results = await keywordFallback(storage, env, opts);
   const meta = degradedRuntimeMetadata(mode, err);
-  applyBootstrapMetadata(meta, bootstrap);
-  return { results: attachRuntimeWarning(results, meta), runtime: shapeRuntime(meta) };
+  return {
+    results: attachRuntimeWarning(results, meta),
+    runtime: shapeRuntime(meta),
+    mode: "keyword",
+  };
 }
 
 /**
- * SearchWithRuntime (local path). A keyword search never touches the semantic layer; any other
- * mode checks readiness, opens a session, and falls back to keyword results with a notice when
- * the semantic leg cannot answer.
+ * SearchWithRuntime:
+ * - Keyword mode runs BM25 lexical search directly (zero network, zero SQLite).
+ * - Default/hybrid mode runs BM25 + SQLite cosine vector when semantic search is explicitly
+ *   enabled and indexed; when disabled or unindexed it falls back cleanly and silently to BM25
+ *   lexical search with zero degraded warnings and zero background daemon spawning.
+ * - Operational failures on an active, indexed semantic provider degrade cleanly to keyword
+ *   results with a runtime notice (never auto-queuing Qdrant/Ollama bootstrap).
  */
 export async function searchWithRuntime(
   storage: Storage,
@@ -369,24 +261,51 @@ export async function searchWithRuntime(
     opts.mode = mode;
   }
   if (mode === "keyword") {
-    return { results: await new Engine({ storage, now: env.now }).search(opts) };
+    return {
+      results: await new Engine({ storage, now: env.now }).search(opts),
+      mode: "keyword",
+    };
   }
-  if (semanticRuntimeEnabled(environmentOf(env))) {
-    let available: boolean;
-    try {
-      available = semanticIndexAvailableForRuntime(storage, env, opts.type);
-    } catch (err) {
-      return semanticUnavailableResponse(storage, env, opts, mode, err);
+
+  if (!semanticRuntimeEnabled(environmentOf(env))) {
+    if (mode === "semantic") {
+      try {
+        assertRuntimeEnabled(environmentOf(env));
+      } catch (err) {
+        throw new Error(`semantic runtime unavailable: ${errorMessage(err)}`, { cause: err });
+      }
     }
-    if (!available) {
-      return semanticUnavailableResponse(
-        storage,
-        env,
-        opts,
-        mode,
-        new Error("semantic index is empty or unavailable"),
-      );
+    return {
+      results: await keywordFallback(storage, env, opts),
+      mode: "keyword",
+    };
+  }
+
+  let available: boolean;
+  try {
+    available = semanticIndexAvailableForRuntime(storage, env, opts.type);
+  } catch (err) {
+    if (errorChainHas(err, SemanticNotConfiguredError)) {
+      if (mode === "semantic") {
+        throw new Error(`semantic runtime unavailable: ${errorMessage(err)}`, { cause: err });
+      }
+      return {
+        results: await keywordFallback(storage, env, opts),
+        mode: "keyword",
+      };
     }
+    return semanticUnavailableResponse(storage, env, opts, mode, err);
+  }
+
+  if (!available) {
+    if (mode === "semantic") {
+      throw new Error("semantic runtime unavailable: semantic index is empty or unavailable");
+    }
+    // Enabled but not yet indexed: fall back cleanly and silently to BM25 lexical.
+    return {
+      results: await keywordFallback(storage, env, opts),
+      mode: "keyword",
+    };
   }
 
   let session: SemanticSession;
@@ -397,17 +316,15 @@ export async function searchWithRuntime(
   }
   try {
     const engine = session.engine(storage, env);
-    const available = await engine.semanticAvailableFor(opts.type ?? "all");
-    if (mode === "semantic" && !available) {
+    const ready = await engine.semanticAvailableFor(opts.type ?? "all");
+    if (mode === "semantic" && !ready) {
       throw new Error("semantic runtime unavailable: semantic index is empty or unavailable");
     }
-    if (mode === "hybrid" && !available) {
-      const results = await keywordFallback(storage, env, opts);
-      const meta = degradedRuntimeMetadata(
-        mode,
-        new Error("semantic index is empty or unavailable"),
-      );
-      return { results: attachRuntimeWarning(results, meta), runtime: shapeRuntime(meta) };
+    if (mode === "hybrid" && !ready) {
+      return {
+        results: await keywordFallback(storage, env, opts),
+        mode: "keyword",
+      };
     }
     let outcome: Awaited<ReturnType<Engine["searchWithDegradation"]>>;
     try {
@@ -416,14 +333,14 @@ export async function searchWithRuntime(
       return semanticUnavailableResponse(storage, env, opts, mode, err);
     }
     if (outcome.degraded) {
-      // The engine already ran the keyword leg; the bootstrap still has to be queued because a
-      // degraded search is exactly the signal that the semantic index needs repair.
-      const bootstrap = queueBootstrap(storage, env, outcome.degraded.err);
       const meta = degradedRuntimeMetadata(mode, outcome.degraded.err);
-      applyBootstrapMetadata(meta, bootstrap);
-      return { results: attachRuntimeWarning(outcome.results, meta), runtime: shapeRuntime(meta) };
+      return {
+        results: attachRuntimeWarning(outcome.results, meta),
+        runtime: shapeRuntime(meta),
+        mode: "keyword",
+      };
     }
-    return { results: outcome.results };
+    return { results: outcome.results, mode };
   } finally {
     await session.close();
   }
@@ -458,11 +375,11 @@ export async function retrieveWithRuntime(
     searchOpts,
     limit,
   );
-  const degraded = searchResp.runtime?.degraded === true;
+  const semanticUsed = searchResp.mode !== "keyword" && searchResp.runtime?.degraded !== true;
   return {
     response: {
       query: opts.query,
-      mode: effectiveMode(opts.mode ?? "", !degraded),
+      mode: effectiveMode(opts.mode ?? "", semanticUsed),
       candidates,
       contextPack: { items, mode: "docs-first" },
     },

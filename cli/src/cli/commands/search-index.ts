@@ -4,16 +4,9 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildSearchEnvironment } from "../../domain/searchenv/index.ts";
-import {
-  SEMANTIC_VECTOR_BACKEND_QDRANT,
-  SEMANTIC_VECTOR_STORE_MODE_MANAGED,
-  semanticSearchSettingsSchema,
-} from "../../models/config.ts";
 import { executeRuntimeJob } from "../../runtime/executor.ts";
 import { IndexService } from "../../runtime/index/index-service.ts";
 import { autoReindexIfStale, initSemanticSqlite } from "../../runtime/index/init-semantic.ts";
-import { configFromResolution, installQdrant, QdrantManager } from "../../runtime/qdrant.ts";
-import { resolveVectorStoreForEnv } from "../../runtime/qdrant-endpoint.ts";
 import {
   acquireClient,
   enqueueReindex,
@@ -25,6 +18,7 @@ import {
   startHeartbeat,
   waitForJobProgress,
 } from "../../runtime/queue.ts";
+import { resolveEffectiveVectorStore } from "../../search/config.ts";
 import { SemanticNotConfiguredError } from "../../search/errors.ts";
 import { SQLiteVectorStore } from "../../search/sqlite-store.ts";
 import { createStorage, type Storage } from "../../storage/adapters.ts";
@@ -264,42 +258,9 @@ export async function runSearchIndex(
     return;
   }
   const searchEnv = buildSearchEnvironment({ env: envVars });
-  let project: ReturnType<Storage["config"]["load"]>["settings"]["semanticSearch"];
-  try {
-    project = storage.config.load().settings.semanticSearch;
-  } catch {
-    project = undefined;
-  }
-  let global: typeof project;
-  try {
-    const raw = searchEnv.embeddingRegistry().projectDefaults?.settings.semanticSearch;
-    const parsed = semanticSearchSettingsSchema.safeParse(raw);
-    if (parsed.success) global = parsed.data;
-  } catch {
-    global = undefined;
-  }
-  // Go passes a nil lookup, which means the process environment.
-  const res = resolveVectorStoreForEnv(project, global, envVars);
+  const res = resolveEffectiveVectorStore(storage, searchEnv);
   if (!res.enabled || res.optedOut) {
     throw new Error("semantic vector search is disabled; enable it before indexing");
-  }
-  if (
-    res.backend === SEMANTIC_VECTOR_BACKEND_QDRANT &&
-    res.mode === SEMANTIC_VECTOR_STORE_MODE_MANAGED
-  ) {
-    const mgr = new QdrantManager(configFromResolution(res));
-    try {
-      await installQdrant(mgr.paths().root);
-    } catch (err) {
-      throw new Error(`install managed Qdrant: ${(err as Error).message}`);
-    }
-    try {
-      await mgr.start();
-    } catch (err) {
-      throw new Error(
-        `start managed Qdrant: ${(err as Error).message} (inspect: knowns qdrant logs)`,
-      );
-    }
   }
   const now = new Date().toISOString();
   const job: Job = {

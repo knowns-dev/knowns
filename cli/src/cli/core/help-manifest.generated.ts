@@ -26,7 +26,6 @@ export const ROOT_MANIFEST: readonly ManifestEntry[] = [
   { name: "memory", short: "Manage memory entries", hidden: false },
   { name: "migrate", short: "Apply pending project config schema migrations", hidden: false },
   { name: "provider", short: "Manage embedding API providers", hidden: false },
-  { name: "qdrant", short: "Inspect and control the semantic Qdrant runtime", hidden: false },
   { name: "quickstart", short: "Show the short path from an empty project to a finished task", hidden: false },
   { name: "reconcile", short: "Preview or apply canonical Task/Doc filesystem reconciliation", hidden: false },
   { name: "resolve", short: "Resolve a semantic reference", hidden: false },

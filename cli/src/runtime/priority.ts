@@ -1,6 +1,6 @@
 // The runtime daemon is a background service: it runs below normal priority so that indexing and
 // watching never compete with what the user is doing. The LSP daemon is NOT lowered: it answers
-// interactive `code` requests, as do its language servers and the managed Qdrant that serves vector
+// interactive `code` requests, as do its language servers.
 // searches, so those children get their priority back (see restoreNormalPriority).
 // os.setPriority(0, 10) is nice +10 on macOS and Linux and BELOW_NORMAL_PRIORITY_CLASS on Windows.
 // Children inherit it (nice is inherited; Windows keeps BELOW_NORMAL for child processes), which is

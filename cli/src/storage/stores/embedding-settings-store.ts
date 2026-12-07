@@ -14,7 +14,6 @@ import { readFileRetrying } from "../core/fs-retry.ts";
 import { globalRootPath } from "../core/global-root.ts";
 import { goJsonStringify, parseJsonPreservingNumbers } from "../core/util.ts";
 import { settingsToGo } from "./config-store.ts";
-import { seedDefaults } from "./embedding-registry-defaults.ts";
 import { dropNulls, type JsonObject, plainNumbers, sortTopLevel } from "./go-shape.ts";
 
 export interface RetryConfig {
@@ -209,14 +208,12 @@ export class EmbeddingSettingsStore {
   }
 
   /**
-   * Load: seeded defaults when the file is missing; otherwise the parsed file with the D2 defaults
-   * merged in memory (never written). A UTF-8 BOM is tolerated.
+   * Load: returns an empty registry when the file is missing; otherwise parses the file without
+   * injecting built-in providers or models. A UTF-8 BOM is tolerated.
    */
   load(): EmbeddingSettings {
     if (!existsSync(this.filePath)) {
-      const settings: EmbeddingSettings = { providers: {}, models: {} };
-      seedDefaults(settings);
-      return settings;
+      return { providers: {}, models: {} };
     }
     let raw: unknown;
     try {
@@ -252,7 +249,6 @@ export class EmbeddingSettingsStore {
     }
     const extra = extras(raw, TOP_KNOWN);
     if (Object.keys(extra).length > 0) settings.extra = extra;
-    seedDefaults(settings);
     return settings;
   }
 
@@ -400,6 +396,8 @@ const SEMANTIC = obj("models.SemanticSearchSettings", {
   enabled: B,
   model: S,
   provider: S,
+  apiBase: S,
+  apiKey: S,
   huggingFaceId: S,
   dimensions: I,
   maxTokens: I,
