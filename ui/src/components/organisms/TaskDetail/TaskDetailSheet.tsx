@@ -493,12 +493,11 @@ export function TaskDetailSheet({
 						onOpenChange={(open) => {
 							if (!open) closeLifecycleDialog();
 						}}
-						title={lifecyclePreview?.operation === "archive" ? `Archive Task #${lifecyclePreview.taskId}` : `Restore Task #${lifecyclePreview?.taskId || view.id}`}
-						description="Eligibility, skip reasons, retention deadlines, and durable-knowledge warnings are evaluated by the backend."
+						title={lifecyclePreview?.operation === "archive" ? `Archive #${lifecyclePreview.taskId}` : `Restore #${lifecyclePreview?.taskId || view.id}`}
 						response={lifecyclePreview?.response || null}
 						loading={lifecycleLoading}
 						error={lifecycleError}
-						confirmLabel={lifecyclePreview?.operation === "archive" ? "Archive Task" : "Restore Task"}
+						confirmLabel={lifecyclePreview?.operation === "archive" ? "Archive" : "Restore"}
 						onConfirm={executeLifecycle}
 						allowCancelWhileLoading={lifecyclePreview?.phase === "preview"}
 					/>
