@@ -12,6 +12,7 @@ import {
 	Monitor,
 	Moon,
 	Network,
+	Plug,
 	Plus,
 	ScrollText,
 	Settings,
@@ -22,6 +23,7 @@ import {
 	type CommandItem,
 	type CommandPage,
 } from "@/ui/components/ui/knowns/command-menu/command-menu";
+import { useUiMode } from "@/ui/contexts/UiModeContext";
 import { TaskStatusIcon } from "../molecules/TaskStatusIcon";
 import type { Task } from "@/ui/models/task";
 import { API_BASE, apiFetch } from "@/ui/api/client";
@@ -68,13 +70,16 @@ const GROUP_ACTIONS = "Actions";
 const GROUP_TASKS = "Tasks";
 const GROUP_DOCS = "Docs";
 
+const PRO_ONLY_PAGE_IDS = new Set(["graph", "context", "runtime", "audit", "imports"]);
+
 const PAGES = [
 	{ id: "dashboard", label: "Dashboard", to: "/", icon: LayoutDashboard },
 	{ id: "tasks", label: "Tasks", to: "/tasks", icon: ListTodo, keywords: ["board", "kanban"] },
-	{ id: "docs", label: "Docs", to: "/docs", icon: FileText, keywords: ["documentation"] },
+	{ id: "docs", label: "Docs", simpleLabel: "Docs & Specs", to: "/docs", icon: FileText, keywords: ["documentation", "specs"] },
 	{ id: "graph", label: "Graph", to: "/graph", icon: Network },
-	{ id: "memory", label: "Memories", to: "/memory", icon: Brain },
-	{ id: "decisions", label: "System Decisions", to: "/decisions", icon: ScrollText },
+	{ id: "memory", label: "Memories", simpleLabel: "Memory", to: "/memory", icon: Brain },
+	{ id: "decisions", label: "System Decisions", simpleLabel: "Decisions", to: "/decisions", icon: ScrollText },
+	{ id: "integrations", label: "AI Connect", to: "/integrations", icon: Plug, keywords: ["mcp", "cursor", "claude", "codex", "windsurf", "antigravity"] },
 	{ id: "context", label: "Context pack", to: "/context", icon: Layers, keywords: ["retrieve", "build context"] },
 	{ id: "runtime", label: "Runtime", to: "/runtime", icon: Monitor },
 	{ id: "audit", label: "Audit Trail", to: "/audit", icon: Activity, keywords: ["history", "log"] },
@@ -119,6 +124,7 @@ export default function SearchCommandDialog({
 	onToggleTheme,
 }: SearchCommandDialogProps) {
 	const navigate = useNavigate();
+	const { isSimpleMode } = useUiMode();
 	const [recents, setRecents] = useState<StoredRecents>(readRecents);
 	// Filled by a task or doc item's onSelect, which runs just before onRecentsChange.
 	const pendingEntity = useRef<{ id: string; entity: RecentEntity } | null>(null);
@@ -178,14 +184,16 @@ export default function SearchCommandDialog({
 
 	const items = useMemo<CommandItem[]>(
 		() => [
-			...PAGES.map(({ id, label, to, icon: Icon, keywords }) => ({
-				id: `page:${id}`,
-				label,
-				group: GROUP_PAGES,
-				icon: <Icon />,
-				keywords,
-				onSelect: () => navigate({ to }),
-			})),
+			...PAGES.filter((page) => !(isSimpleMode && PRO_ONLY_PAGE_IDS.has(page.id))).map(
+				({ id, label, simpleLabel, to, icon: Icon, keywords }) => ({
+					id: `page:${id}`,
+					label: isSimpleMode && simpleLabel ? simpleLabel : label,
+					group: GROUP_PAGES,
+					icon: <Icon />,
+					keywords,
+					onSelect: () => navigate({ to }),
+				}),
+			),
 			{
 				id: "action:new-task",
 				label: "New task",
@@ -211,7 +219,7 @@ export default function SearchCommandDialog({
 				onSelect: onSwitchWorkspace,
 			},
 		],
-		[navigate, onNewTask, onToggleTheme, onSwitchWorkspace, isDark],
+		[navigate, onNewTask, onToggleTheme, onSwitchWorkspace, isDark, isSimpleMode],
 	);
 
 	// Tasks and docs picked earlier live on a page nobody opens, so the menu can resolve their recent ids.

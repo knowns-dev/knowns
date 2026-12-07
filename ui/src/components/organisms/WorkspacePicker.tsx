@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { FolderOpen, Folder, Trash2, Search, ChevronRight, ArrowRightLeft, Clock, Loader2 } from "lucide-react";
+import { AlertTriangle, FolderOpen, Folder, FolderPlus, Trash2, ChevronRight, ArrowRightLeft, Clock, Loader2 } from "lucide-react";
 import {
 	Dialog,
 	DialogContent,
@@ -7,8 +7,17 @@ import {
 	DialogTitle,
 	DialogDescription,
 } from "@/ui/components/ui/dialog";
+import { Dialog as ConfirmDialog } from "@/ui/components/ui/knowns/dialog";
 import { Button } from "@/ui/components/ui/button";
-import { workspaceApi, type WorkspaceProject, type DirEntry } from "@/ui/api/client";
+import { Button as KnButton } from "@/ui/components/ui/knowns/button";
+import { workspaceApi, WorkspaceInitError, type WorkspaceProject, type DirEntry } from "@/ui/api/client";
+import { useUiMode } from "@/ui/contexts/UiModeContext";
+import { hasTauriIpc, pickProjectFolder } from "@/ui/lib/desktop";
+import {
+	checkBlockedSystemFolder,
+	extractFolderName,
+	isNotInitializedSwitchError,
+} from "@/ui/lib/onboardingFlow";
 import { cn } from "@/ui/lib/utils";
 
 interface WorkspacePickerProps {
@@ -308,17 +317,30 @@ function BrowseTab({ onSwitch }: { onSwitch: (path: string) => Promise<void> }) 
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePickerProps) {
+	const { isDesktop } = useUiMode();
 	const [tab, setTab] = useState<"saved" | "browse">("saved");
 	const [switching, setSwitching] = useState(false);
+	const [pickingFolder, setPickingFolder] = useState(false);
+	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
+	const [initializing, setInitializing] = useState(false);
+	const [folderWarning, setFolderWarning] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (!open) {
+			setFolderWarning(null);
+			setPendingInitPath(null);
+		}
+	}, [open]);
 
 	const handleSwitchById = async (id: string) => {
 		setSwitching(true);
+		setFolderWarning(null);
 		try {
 			await workspaceApi.switchProject(id);
 			onOpenChange(false);
 			onSwitched?.();
 		} catch (err) {
-			console.error(err);
+			setFolderWarning(err instanceof Error ? err.message : "Could not switch workspace.");
 		} finally {
 			setSwitching(false);
 		}
@@ -326,60 +348,174 @@ export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePic
 
 	const handleSwitchByPath = async (path: string) => {
 		setSwitching(true);
+		setFolderWarning(null);
 		try {
 			await workspaceApi.switchByPath(path);
 			onOpenChange(false);
 			onSwitched?.();
 		} catch (err) {
-			console.error(err);
+			if (isNotInitializedSwitchError(err)) {
+				setPendingInitPath(path);
+			} else {
+				setFolderWarning(err instanceof Error ? err.message : "Could not open folder.");
+			}
 		} finally {
 			setSwitching(false);
 		}
 	};
 
+	const handleNativePickFolder = async () => {
+		setFolderWarning(null);
+		setPickingFolder(true);
+		try {
+			const picked = await pickProjectFolder();
+			if (!picked) return;
+			const precheck = checkBlockedSystemFolder(picked);
+			if (precheck.blocked) {
+				setFolderWarning(
+					precheck.message ||
+						"System and top-level personal folders cannot be initialized as Knowns projects. Please choose a specific project subfolder.",
+				);
+				return;
+			}
+			await handleSwitchByPath(picked);
+		} finally {
+			setPickingFolder(false);
+		}
+	};
+
+	const handleConfirmInit = async () => {
+		if (!pendingInitPath) return;
+		setInitializing(true);
+		setFolderWarning(null);
+		try {
+			await workspaceApi.init(pendingInitPath);
+			setPendingInitPath(null);
+			onOpenChange(false);
+			onSwitched?.();
+		} catch (err) {
+			setPendingInitPath(null);
+			if (err instanceof WorkspaceInitError) {
+				setFolderWarning(err.message);
+			} else {
+				setFolderWarning(err instanceof Error ? err.message : "Could not initialize this folder.");
+			}
+		} finally {
+			setInitializing(false);
+		}
+	};
+
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="sm:max-w-lg">
-				<DialogHeader>
-					<DialogTitle className="flex items-center gap-2">
-						<ArrowRightLeft className="h-5 w-5" />
-						Switch Workspace
-					</DialogTitle>
-					<DialogDescription>
-						Select a saved project or browse your filesystem.
-					</DialogDescription>
-				</DialogHeader>
+		<>
+			<Dialog open={open} onOpenChange={onOpenChange}>
+				<DialogContent className="sm:max-w-lg">
+					<DialogHeader>
+						<DialogTitle className="flex items-center gap-2">
+							<ArrowRightLeft className="h-5 w-5" />
+							Switch Workspace
+						</DialogTitle>
+						<DialogDescription>
+							{isDesktop
+								? "Select a recent project or open a folder from your computer."
+								: "Select a saved project or browse your filesystem."}
+						</DialogDescription>
+					</DialogHeader>
 
-				{/* Tabs */}
-				<div className="flex gap-1 border-b">
-					{(["saved", "browse"] as const).map(t => (
-						<button
-							key={t}
-							type="button"
-							className={cn(
-								"px-3 py-1.5 text-sm font-medium capitalize transition-colors border-b-2 -mb-px",
-								tab === t
-									? "border-primary text-foreground"
-									: "border-transparent text-muted-foreground hover:text-foreground"
-							)}
-							onClick={() => setTab(t)}
+					{isDesktop && hasTauriIpc() && (
+						<div className="flex items-center justify-between gap-3 rounded-xl border bg-muted/30 px-3.5 py-2.5">
+							<span className="text-xs text-muted-foreground">
+								Open an existing or new project folder
+							</span>
+							<KnButton
+								size="sm"
+								variant="primary"
+								icon={<FolderPlus />}
+								loading={pickingFolder}
+								onClick={() => void handleNativePickFolder()}
+								className="min-w-[136px]"
+							>
+								Choose folder
+							</KnButton>
+						</div>
+					)}
+
+					{folderWarning && (
+						<div
+							role="alert"
+							className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
 						>
-							{t === "saved" ? "Saved" : "Browse"}
-						</button>
-					))}
-				</div>
+							<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+							<span>{folderWarning}</span>
+						</div>
+					)}
 
-				{tab === "saved"
-					? <SavedTab onSwitch={handleSwitchById} />
-					: <BrowseTab onSwitch={handleSwitchByPath} />
+					{/* Tabs */}
+					<div className="flex gap-1 border-b">
+						{(["saved", "browse"] as const).map(t => (
+							<button
+								key={t}
+								type="button"
+								className={cn(
+									"px-3 py-1.5 text-sm font-medium capitalize transition-colors border-b-2 -mb-px",
+									tab === t
+										? "border-primary text-foreground"
+										: "border-transparent text-muted-foreground hover:text-foreground"
+								)}
+								onClick={() => setTab(t)}
+							>
+								{t === "saved" ? "Saved" : "Browse"}
+							</button>
+						))}
+					</div>
+
+					{tab === "saved"
+						? <SavedTab onSwitch={handleSwitchById} />
+						: <BrowseTab onSwitch={handleSwitchByPath} />
+					}
+
+					{switching && (
+						<div className="flex items-center gap-2 text-sm text-muted-foreground">
+							<Loader2 className="h-4 w-4 animate-spin" /> Switching workspace...
+						</div>
+					)}
+				</DialogContent>
+			</Dialog>
+
+			<ConfirmDialog
+				open={pendingInitPath !== null}
+				onOpenChange={(nextOpen) => {
+					if (!nextOpen && !initializing) setPendingInitPath(null);
+				}}
+				title={`Initialize Knowns in ${pendingInitPath ? extractFolderName(pendingInitPath) : "this folder"}?`}
+				description="This creates a lightweight .knowns folder locally without modifying your source code."
+				footer={
+					<>
+						<KnButton
+							size="sm"
+							variant="secondary"
+							disabled={initializing}
+							onClick={() => setPendingInitPath(null)}
+						>
+							Cancel
+						</KnButton>
+						<KnButton
+							size="sm"
+							variant="primary"
+							loading={initializing}
+							onClick={() => void handleConfirmInit()}
+							className="min-w-[144px]"
+						>
+							{initializing ? "Initializing" : "Initialize project"}
+						</KnButton>
+					</>
 				}
-
-				{switching && (
-					<div className="flex items-center gap-2 text-sm text-muted-foreground">
-						<Loader2 className="h-4 w-4 animate-spin" /> Switching workspace…
+			>
+				{pendingInitPath && (
+					<div className="rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground break-all">
+						{pendingInitPath}
 					</div>
 				)}
-			</DialogContent>
-		</Dialog>
+			</ConfirmDialog>
+		</>
 	);
 }

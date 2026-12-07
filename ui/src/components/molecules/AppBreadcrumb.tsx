@@ -21,6 +21,7 @@ const pageLabels: Record<string, string> = {
 	workspaces: "AI Workspaces",
 	audit: "Audit",
 	runtime: "Runtime",
+	integrations: "AI Connect",
 	config: "Settings",
 };
 

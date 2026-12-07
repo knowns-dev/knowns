@@ -1619,6 +1619,20 @@ export async function testEmbeddingModel(params: { apiBase: string; apiKey: stri
 	return res.json();
 }
 
+export interface HealthResponse {
+	ok: boolean;
+	status: string;
+	version: string;
+	desktopMode: boolean;
+	port: number;
+}
+
+export async function getHealth(): Promise<HealthResponse> {
+	const res = await apiFetch(`${API_BASE}/api/health`);
+	if (!res.ok) throw new Error("Failed to fetch health status");
+	return res.json();
+}
+
 export interface ProjectStatus {
 	active: boolean;
 	projectName: string;
@@ -1647,6 +1661,30 @@ export interface DirEntry {
 	hasChildren: boolean;
 }
 
+export type WorkspaceInitErrorCode =
+	| "BLOCKED_SYSTEM_DIRECTORY"
+	| "INVALID_PATH"
+	| "INVALID_DIRECTORY"
+	| "UNKNOWN";
+
+export class WorkspaceInitError extends Error {
+	readonly code: WorkspaceInitErrorCode;
+	readonly status: number;
+
+	constructor(message: string, code: WorkspaceInitErrorCode, status: number) {
+		super(message);
+		this.name = "WorkspaceInitError";
+		this.code = code;
+		this.status = status;
+	}
+}
+
+export interface WorkspaceInitResult {
+	ok: true;
+	alreadyInitialized: boolean;
+	project: WorkspaceProject;
+}
+
 export const workspaceApi = {
 	async list(): Promise<WorkspaceProject[]> {
 		const res = await apiFetch(`${API_BASE}/api/workspaces`);
@@ -1660,7 +1698,10 @@ export const workspaceApi = {
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ id }),
 		});
-		if (!res.ok) throw new Error("Failed to switch workspace");
+		if (!res.ok) {
+			const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+			throw new Error(data.message || data.error || "Failed to switch workspace");
+		}
 		return res.json();
 	},
 
@@ -1670,7 +1711,40 @@ export const workspaceApi = {
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ path }),
 		});
-		if (!res.ok) throw new Error("Failed to switch workspace");
+		if (!res.ok) {
+			const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+			throw new Error(data.message || data.error || "Failed to switch workspace");
+		}
+		return res.json();
+	},
+
+	async init(path: string, name?: string): Promise<WorkspaceInitResult> {
+		const payload: { path: string; name?: string } = { path };
+		if (name && name.trim() !== "") payload.name = name.trim();
+		const res = await apiFetch(`${API_BASE}/api/workspaces/init`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(payload),
+		});
+		if (!res.ok) {
+			const data = (await res.json().catch(() => ({}))) as {
+				error?: string;
+				code?: string;
+				message?: string;
+			};
+			const rawCode = data.code;
+			const code: WorkspaceInitErrorCode =
+				rawCode === "BLOCKED_SYSTEM_DIRECTORY" ||
+				rawCode === "INVALID_PATH" ||
+				rawCode === "INVALID_DIRECTORY"
+					? rawCode
+					: "UNKNOWN";
+			throw new WorkspaceInitError(
+				data.message || data.error || "Failed to initialize workspace",
+				code,
+				res.status,
+			);
+		}
 		return res.json();
 	},
 
@@ -2539,5 +2613,76 @@ export const tunnelApi = {
 			method: "POST",
 		});
 		if (!res.ok) throw new Error("Failed to stop tunnel");
+	},
+};
+
+// AI Integrations API (Desktop & 1-click MCP Connect)
+export type IntegrationId =
+	| "cursor"
+	| "claude-desktop"
+	| "claude-code"
+	| "codex"
+	| "antigravity"
+	| "windsurf";
+
+export type IntegrationStatus = "connected" | "ready" | "not_installed";
+
+export interface IntegrationInfo {
+	id: IntegrationId;
+	name: string;
+	description: string;
+	installed: boolean;
+	connected: boolean;
+	status: IntegrationStatus;
+	configPath: string;
+	binaryPath?: string;
+	needsRestart: boolean;
+	restartHint?: string;
+	skillsSynced?: boolean;
+}
+
+export interface ListIntegrationsResponse {
+	integrations: IntegrationInfo[];
+	syncedBinaryPath: string;
+}
+
+export interface ConnectIntegrationResponse {
+	ok: true;
+	integration: IntegrationInfo;
+	restartHint?: string;
+	warning?: string;
+}
+
+export interface DisconnectIntegrationResponse {
+	ok: true;
+	integration: IntegrationInfo;
+}
+
+async function parseIntegrationError(res: Response, fallback: string): Promise<Error> {
+	const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+	return new Error(data.message || data.error || fallback);
+}
+
+export const integrationsApi = {
+	async list(): Promise<ListIntegrationsResponse> {
+		const res = await apiFetch(`${API_BASE}/api/integrations`);
+		if (!res.ok) throw await parseIntegrationError(res, "Failed to load AI tool integrations");
+		return res.json();
+	},
+
+	async connect(id: IntegrationId): Promise<ConnectIntegrationResponse> {
+		const res = await apiFetch(`${API_BASE}/api/integrations/${encodeURIComponent(id)}/connect`, {
+			method: "POST",
+		});
+		if (!res.ok) throw await parseIntegrationError(res, `Failed to connect ${id}`);
+		return res.json();
+	},
+
+	async disconnect(id: IntegrationId): Promise<DisconnectIntegrationResponse> {
+		const res = await apiFetch(`${API_BASE}/api/integrations/${encodeURIComponent(id)}/disconnect`, {
+			method: "POST",
+		});
+		if (!res.ok) throw await parseIntegrationError(res, `Failed to disconnect ${id}`);
+		return res.json();
 	},
 };
