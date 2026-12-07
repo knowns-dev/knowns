@@ -3,7 +3,15 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import type { Task } from "./models/task";
 import { api, getProjectStatus, workspaceApi, WorkspaceInitError } from "./api/client";
 import { useSSEEvent } from "./contexts/SSEContext";
-import { HubSidebar, TaskCreateForm, SearchCommandDialog, NotificationBell, TaskDetailSheet } from "./components/organisms";
+import {
+	HubSidebar,
+	TaskCreateForm,
+	SearchCommandDialog,
+	NotificationBell,
+	TaskDetailSheet,
+	WorkerLaunchDialog,
+	WorkerOnboardingDialog,
+} from "./components/organisms";
 import { WorkspacePicker } from "./components/organisms/WorkspacePicker";
 import { WelcomePage } from "./pages/WelcomePage";
 import { ErrorBoundary } from "./components/atoms";
@@ -38,6 +46,7 @@ import {
 import { ArrowUpRight, Loader2, X } from "lucide-react";
 import { ThemeContext } from "./App";
 import { cn } from "./lib/utils";
+import { navigateTo } from "./lib/navigation";
 import { EASE, MOTION } from "@/ui/lib/knowns/motion-utils";
 
 // Retry wrapper for lazy imports — auto-reloads when chunks are stale after a deploy.
@@ -57,10 +66,12 @@ function lazyWithRetry(factory: () => Promise<{ default: React.ComponentType<any
 	);
 }
 
+const AgentsWorkPage = lazyWithRetry(() => import("./pages/AgentsWorkPage"));
 const ConfigPage = lazyWithRetry(() => import("./pages/ConfigPage"));
 const DashboardPage = lazyWithRetry(() => import("./pages/DashboardPage"));
 const DocsPage = lazyWithRetry(() => import("./pages/DocsPage"));
 const ImportsPage = lazyWithRetry(() => import("./pages/ImportsPage"));
+const InboxPage = lazyWithRetry(() => import("./pages/InboxPage"));
 const TasksPage = lazyWithRetry(() => import("./pages/TasksPage"));
 const GraphPage = lazyWithRetry(() => import("./pages/GraphPage"));
 const MemoryPage = lazyWithRetry(() => import("./pages/MemoryPage"));
@@ -82,6 +93,8 @@ function PageLoading() {
 }
 
 function getCurrentPage(pathname: string) {
+	if (pathname.startsWith("/agents")) return "agents";
+	if (pathname.startsWith("/inbox")) return "inbox";
 	if (pathname.startsWith("/dashboard")) return "dashboard";
 	if (pathname.startsWith("/tasks")) return "tasks";
 	if (pathname.startsWith("/docs")) return "docs";
@@ -95,8 +108,8 @@ function getCurrentPage(pathname: string) {
 	if (pathname.startsWith("/integrations")) return "integrations";
 	if (pathname.startsWith("/config")) return "config";
 	if (pathname.startsWith("/kanban")) return "kanban";
-	if (pathname === "/" || pathname === "") return "dashboard";
-	return "dashboard";
+	if (pathname === "/" || pathname === "") return "tasks";
+	return "tasks";
 }
 
 function getTaskIdFromLocation(pathname: string, searchStr: string, page?: string): string | null {
@@ -149,6 +162,8 @@ export default function AppShell() {
 	// Update document title based on current page
 	useEffect(() => {
 		const titles: Record<string, string> = {
+			agents: "Agents' work",
+			inbox: "Inbox",
 			dashboard: "Dashboard",
 			kanban: "Tasks",
 			tasks: "Tasks",
@@ -163,7 +178,7 @@ export default function AppShell() {
 			imports: "Imports",
 			config: "Settings",
 		};
-		const pageTitle = titles[currentPage] || "Dashboard";
+		const pageTitle = titles[currentPage] || "Tasks";
 		const projectName = config.name || "Knowns";
 		document.title = `${pageTitle} · ${projectName}`;
 	}, [currentPage, config.name]);
@@ -438,6 +453,10 @@ export default function AppShell() {
 
 	const renderPage = () => {
 		switch (currentPage) {
+			case "agents":
+				return <AgentsWorkPage />;
+			case "inbox":
+				return <InboxPage />;
 			case "dashboard":
 				return <DashboardPage />;
 			// Kanban is no longer its own page: /kanban renders the unified Tasks
@@ -484,7 +503,18 @@ export default function AppShell() {
 			case "config":
 				return <ConfigPage />;
 			default:
-				return <DashboardPage />;
+				return (
+					<TasksPage
+						onTasksUpdate={handleTaskCreated}
+						selectedTask={null}
+						detailBasePath="/tasks"
+						refreshTrigger={tasksRefreshTrigger}
+						onTaskClose={() => {
+							navigate({ to: "/tasks" });
+						}}
+						onNewTask={() => setShowCreateForm(true)}
+					/>
+				);
 		}
 	};
 
@@ -678,6 +708,14 @@ export default function AppShell() {
 						setDirectTask((cur) => (cur?.id === updatedTask.id ? updatedTask : cur));
 					}}
 					onLifecycleChange={handleTaskCreated}
+				/>
+
+				<WorkerOnboardingDialog />
+
+				<WorkerLaunchDialog
+					onLaunched={(worker) => {
+						void navigateTo(`/agents?worker=${encodeURIComponent(worker.id)}`);
+					}}
 				/>
 			</SidebarProvider>
 			)}

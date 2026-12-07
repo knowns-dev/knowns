@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
 	Activity,
 	BookOpen,
+	Bot,
 	Brain,
 	CheckSquare,
 	ChevronDown,
@@ -15,6 +16,7 @@ import {
 	Folder,
 	FolderOpen,
 	Github,
+	Inbox,
 	Layers,
 	LayoutDashboard,
 	ListTodo,
@@ -32,16 +34,33 @@ import {
 	Settings,
 	Sun,
 } from "lucide-react";
-import type { HubProjectSummary } from "@/ui/api/client";
+import {
+	hubApi,
+	type HubKnowledgeItem,
+	type HubProjectSummary,
+	type WorkerRecord,
+} from "@/ui/api/client";
 import { useSidebar } from "@/ui/components/ui/knowns/blocks/sidebar/sidebar";
 import { Menu, type MenuItem } from "@/ui/components/ui/knowns/menu";
 import { Sheet } from "@/ui/components/ui/knowns/sheet";
 import { Tooltip } from "@/ui/components/ui/knowns/tooltip";
 import { useConfig } from "@/ui/contexts/ConfigContext";
 import { useHubOptional } from "@/ui/contexts/HubContext";
+import { useSSEEvent } from "@/ui/contexts/SSEContext";
 import { useUiMode } from "@/ui/contexts/UiModeContext";
+import { useWorkersOptional } from "@/ui/contexts/WorkersContext";
 import { openExternalUrl } from "@/ui/lib/desktop";
 import { cn } from "@/ui/lib/utils";
+import {
+	buildInboxItems,
+	countUnreadInboxItems,
+	findLiveWorkerForTask,
+	getAgentShortBadge,
+	INBOX_DISMISSED_STORAGE_KEY,
+	INBOX_READ_STORAGE_KEY,
+	INBOX_STATE_CHANGED_EVENT,
+	loadInboxKeySet,
+} from "@/ui/pages/inboxHelpers";
 import { ConnectionStatus } from "../atoms";
 import {
 	countHiddenProjects,
@@ -123,6 +142,7 @@ function SectionHeading({
 interface ProjectRowProps {
 	project: HubProjectSummary;
 	mode: "work" | "knowledge";
+	workers: readonly WorkerRecord[];
 	isSelected: boolean;
 	isSwitching: boolean;
 	expanded: boolean;
@@ -136,6 +156,7 @@ interface ProjectRowProps {
 function ProjectRow({
 	project,
 	mode,
+	workers,
 	isSelected,
 	isSwitching,
 	expanded,
@@ -259,21 +280,47 @@ function ProjectRow({
 
 			{canExpand && expanded && (
 				<div className="my-0.5 ml-4 flex flex-col gap-0.5 border-l border-border/60 pl-2.5">
-					{previews.map((task) => (
-						<button
-							key={task.id}
-							type="button"
-							onClick={() => onTaskClick(task.id)}
-							title={`${task.id} (${task.statusLabel}): ${task.title}`}
-							className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[12px] text-muted-foreground outline-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-						>
-							<span
-								aria-hidden="true"
-								className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(task.status))}
-							/>
-							<span className="min-w-0 flex-1 truncate">{task.title}</span>
-						</button>
-					))}
+					{previews.map((task) => {
+						const liveWorker = findLiveWorkerForTask(workers, task.id, project.id);
+						const waitingApproval = liveWorker?.state === "waiting_approval";
+						return (
+							<button
+								key={task.id}
+								type="button"
+								onClick={() => onTaskClick(task.id)}
+								title={
+									liveWorker
+										? `${task.id} (${task.statusLabel}): ${task.title} · Live worker (${liveWorker.agent})`
+										: `${task.id} (${task.statusLabel}): ${task.title}`
+								}
+								className="flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[12px] text-muted-foreground outline-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+							>
+								<span
+									aria-hidden="true"
+									className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(task.status))}
+								/>
+								<span className="min-w-0 flex-1 truncate">{task.title}</span>
+								{liveWorker && (
+									<span
+										className={cn(
+											"inline-flex shrink-0 items-center gap-1 rounded border px-1 py-0.5 font-mono text-[9.5px] font-medium leading-none",
+											waitingApproval
+												? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:text-amber-300"
+												: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-300",
+										)}
+									>
+										<span
+											className={cn(
+												"size-1.5 rounded-full",
+												waitingApproval ? "bg-amber-500" : "bg-emerald-500",
+											)}
+										/>
+										{getAgentShortBadge(liveWorker.agent)}
+									</span>
+								)}
+							</button>
+						);
+					})}
 				</div>
 			)}
 		</div>
@@ -294,11 +341,63 @@ export function HubSidebar({
 	const { config } = useConfig();
 	const { isSimpleMode, isDesktop } = useUiMode();
 	const hub = useHubOptional();
+	const workersCtx = useWorkersOptional();
 
 	const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
 	const [showHiddenProjects, setShowHiddenProjects] = useState(false);
+	const [draftDecisions, setDraftDecisions] = useState<HubKnowledgeItem[]>([]);
+	const [inboxReadKeys, setInboxReadKeys] = useState<Set<string>>(() =>
+		loadInboxKeySet(INBOX_READ_STORAGE_KEY),
+	);
+	const [inboxDismissedKeys, setInboxDismissedKeys] = useState<Set<string>>(() =>
+		loadInboxKeySet(INBOX_DISMISSED_STORAGE_KEY),
+	);
+	const decisionsGenRef = useRef(0);
 
-	const railSection = resolveRailSection(currentPage);
+	const loadDecisionsForBadge = useCallback(async (signal?: AbortSignal) => {
+		const gen = ++decisionsGenRef.current;
+		try {
+			const res = await hubApi.getKnowledge({ kind: "decisions", signal });
+			if (decisionsGenRef.current !== gen) return;
+			setDraftDecisions(res.items ?? []);
+		} catch {
+			// Best-effort badge refresh
+		}
+	}, []);
+
+	useEffect(() => {
+		const controller = new AbortController();
+		void loadDecisionsForBadge(controller.signal);
+		return () => controller.abort();
+	}, [loadDecisionsForBadge]);
+
+	useSSEEvent("refresh", () => void loadDecisionsForBadge(), [loadDecisionsForBadge]);
+	useSSEEvent("hub:refresh", () => void loadDecisionsForBadge(), [loadDecisionsForBadge]);
+	useSSEEvent("inbox:updated", () => void loadDecisionsForBadge(), [loadDecisionsForBadge]);
+
+	useEffect(() => {
+		const syncInboxKeys = () => {
+			setInboxReadKeys(loadInboxKeySet(INBOX_READ_STORAGE_KEY));
+			setInboxDismissedKeys(loadInboxKeySet(INBOX_DISMISSED_STORAGE_KEY));
+		};
+		window.addEventListener(INBOX_STATE_CHANGED_EVENT, syncInboxKeys);
+		window.addEventListener("storage", syncInboxKeys);
+		return () => {
+			window.removeEventListener(INBOX_STATE_CHANGED_EVENT, syncInboxKeys);
+			window.removeEventListener("storage", syncInboxKeys);
+		};
+	}, []);
+
+	const workersList = workersCtx?.workers ?? [];
+	const liveAgentCount =
+		(workersCtx?.counts.running ?? 0) + (workersCtx?.counts.waitingApproval ?? 0);
+	const inboxBadgeCount = useMemo(() => {
+		const items = buildInboxItems(workersList, draftDecisions);
+		return countUnreadInboxItems(items, inboxReadKeys, inboxDismissedKeys);
+	}, [workersList, draftDecisions, inboxReadKeys, inboxDismissedKeys]);
+
+	const isInboxPage = currentPage === "inbox";
+	const railSection = isInboxPage ? "inbox" : resolveRailSection(currentPage);
 	const sidebarMode = resolveSidebarMode(currentPage);
 
 	const summary = hub?.summary ?? null;
@@ -426,7 +525,7 @@ export function HubSidebar({
 		closeMobile();
 		switch (item.id) {
 			case "dashboard":
-				navigate({ to: "/" });
+				navigate({ to: "/dashboard" });
 				break;
 			case "graph":
 				navigate({ to: "/graph" });
@@ -506,6 +605,7 @@ export function HubSidebar({
 								key={project.id}
 								project={project}
 								mode={sidebarMode}
+								workers={workersList}
 								isSelected={isSelected}
 								isSwitching={switchingProjectId === project.id}
 								expanded={expandedProjects.has(project.id)}
@@ -630,15 +730,6 @@ export function HubSidebar({
 					<>
 						<div className="flex flex-col gap-0.5">
 							<SectionHeading label="Views" />
-							<Link
-								to="/"
-								onClick={closeMobile}
-								aria-current={currentPage === "dashboard" ? "page" : undefined}
-								className={CONTEXTUAL_ROW}
-							>
-								<LayoutDashboard className="size-4 shrink-0" />
-								<span className="min-w-0 flex-1 truncate">Dashboard</span>
-							</Link>
 							<button
 								type="button"
 								onClick={() => handleSelectWorkView("mine")}
@@ -648,6 +739,21 @@ export function HubSidebar({
 								<CheckSquare className="size-4 shrink-0" />
 								<span className="min-w-0 flex-1 truncate">My tasks</span>
 							</button>
+							<Link
+								to="/agents"
+								onClick={closeMobile}
+								aria-current={currentPage === "agents" ? "page" : undefined}
+								className={CONTEXTUAL_ROW}
+							>
+								<Bot className="size-4 shrink-0" />
+								<span className="min-w-0 flex-1 truncate">Agents&apos; work</span>
+								{liveAgentCount > 0 && (
+									<span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-emerald-700 dark:bg-emerald-400/12 dark:text-emerald-300">
+										<span className="size-1.5 rounded-full bg-emerald-500" />
+										{liveAgentCount}
+									</span>
+								)}
+							</Link>
 							<button
 								type="button"
 								onClick={() => handleSelectWorkView("all")}
@@ -665,6 +771,15 @@ export function HubSidebar({
 						{!isSimpleMode && (
 							<div className="flex flex-col gap-0.5">
 								<SectionHeading label="System" />
+								<Link
+									to="/dashboard"
+									onClick={closeMobile}
+									aria-current={currentPage === "dashboard" ? "page" : undefined}
+									className={CONTEXTUAL_ROW}
+								>
+									<LayoutDashboard className="size-4 shrink-0" />
+									<span className="min-w-0 flex-1 truncate">Dashboard</span>
+								</Link>
 								<Link
 									to="/imports"
 									onClick={closeMobile}
@@ -843,8 +958,31 @@ export function HubSidebar({
 				</button>
 			</Tooltip>
 
-			{/* Primary sections */}
+			{/* Primary sections: Inbox -> Work -> Docs -> Tools -> Search */}
 			<div className="flex flex-1 flex-col items-center gap-1.5">
+				<Tooltip
+					content={inboxBadgeCount > 0 ? `Inbox (${inboxBadgeCount} unread)` : "Inbox"}
+					side="right"
+				>
+					<Link
+						to="/inbox"
+						onClick={closeMobile}
+						aria-label={inboxBadgeCount > 0 ? `Inbox, ${inboxBadgeCount} unread` : "Inbox"}
+						aria-current={railSection === "inbox" ? "page" : undefined}
+						className={cn(RAIL_BUTTON, railSection === "inbox" && RAIL_BUTTON_ACTIVE)}
+					>
+						<Inbox className="size-4" />
+						{inboxBadgeCount > 0 && (
+							<span
+								data-testid="inbox-rail-badge"
+								className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9.5px] font-semibold tabular-nums text-white shadow-xs"
+							>
+								{inboxBadgeCount > 99 ? "99+" : inboxBadgeCount}
+							</span>
+						)}
+					</Link>
+				</Tooltip>
+
 				<Tooltip content="Work" side="right">
 					<button
 						type="button"
@@ -869,6 +1007,18 @@ export function HubSidebar({
 					</button>
 				</Tooltip>
 
+				<Tooltip content="Tools" side="right">
+					<Link
+						to="/integrations"
+						onClick={closeMobile}
+						aria-label="Tools"
+						aria-current={railSection === "tools" ? "page" : undefined}
+						className={cn(RAIL_BUTTON, railSection === "tools" && RAIL_BUTTON_ACTIVE)}
+					>
+						<Plug className="size-4" />
+					</Link>
+				</Tooltip>
+
 				<Tooltip content="Search" description="⌘K" side="right">
 					<button
 						type="button"
@@ -883,21 +1033,9 @@ export function HubSidebar({
 					</button>
 				</Tooltip>
 
-				<div aria-hidden="true" className="my-1 h-px w-6 bg-border/60" />
-
 				{!isSimpleMode && (
 					<>
-						<Tooltip content="Dashboard" side="right">
-							<Link
-								to="/"
-								onClick={closeMobile}
-								aria-label="Dashboard"
-								aria-current={currentPage === "dashboard" ? "page" : undefined}
-								className={cn(RAIL_BUTTON, currentPage === "dashboard" && RAIL_BUTTON_ACTIVE)}
-							>
-								<LayoutDashboard className="size-4" />
-							</Link>
-						</Tooltip>
+						<div aria-hidden="true" className="my-1 h-px w-6 bg-border/60" />
 
 						<Tooltip content="Graph" side="right">
 							<Link
@@ -930,18 +1068,6 @@ export function HubSidebar({
 						/>
 					</>
 				)}
-
-				<Tooltip content="AI Connect" side="right">
-					<Link
-						to="/integrations"
-						onClick={closeMobile}
-						aria-label="AI Connect"
-						aria-current={railSection === "tools" ? "page" : undefined}
-						className={cn(RAIL_BUTTON, railSection === "tools" && RAIL_BUTTON_ACTIVE)}
-					>
-						<Plug className="size-4" />
-					</Link>
-				</Tooltip>
 			</div>
 
 			{/* Bottom utilities: Settings + Theme toggle */}

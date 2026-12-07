@@ -18,9 +18,27 @@ const rootRoute = createRootRoute({
 	),
 });
 
-const dashboardRoute = createRoute({
+const indexRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/",
+	component: EmptyRoute,
+});
+
+const dashboardRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/dashboard",
+	component: EmptyRoute,
+});
+
+const agentsRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/agents",
+	component: EmptyRoute,
+});
+
+const inboxRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/inbox",
 	component: EmptyRoute,
 });
 
@@ -158,7 +176,10 @@ const fallbackRoute = createRoute({
 });
 
 const routeTree = rootRoute.addChildren([
+	indexRoute,
 	dashboardRoute,
+	agentsRoute,
+	inboxRoute,
 	kanbanRoute,
 	kanbanTaskRoute,
 	tasksRoute,

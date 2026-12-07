@@ -19,6 +19,7 @@ import {
 	PanelLeftOpen,
 	PanelRightClose,
 	PanelRightOpen,
+	Play,
 	Plus,
 	ScrollText,
 	Search,
@@ -40,6 +41,7 @@ import { useGlobalTask } from "../contexts/GlobalTaskContext";
 import { useDocsOptional } from "../contexts/DocsContext";
 import { useHubOptional } from "../contexts/HubContext";
 import { useSSEEvent } from "../contexts/SSEContext";
+import { useWorkersOptional } from "../contexts/WorkersContext";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { DocsNavSidebar, buildDocsSections, type DocsNavFilter } from "../components/organisms/DocsNavSidebar";
 import { selectVisibleSidebarProjects } from "../components/organisms/hubHelpers";
@@ -187,6 +189,7 @@ function DocsPageInner() {
 	const { openTask } = useGlobalTask();
 	const docsContext = useDocsOptional();
 	const hub = useHubOptional();
+	const workers = useWorkersOptional();
 
 	if (!docsContext) {
 		return (
@@ -900,6 +903,24 @@ function DocsPageInner() {
 								</span>
 							</button>
 							<div className="flex-1" />
+							{!isEditing && isActiveSpec && workers && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => {
+										workers.openLaunchDialog({
+											projectId: activeDocProjectId ?? hub?.activeProjectId ?? undefined,
+											specPath: activeDoc.path,
+											specTitle: activeDoc.metadata.title || activeDoc.filename,
+										});
+									}}
+									className="h-8 gap-1.5 border-border/60 text-xs font-medium"
+									title="Run Spec with Worker"
+								>
+									<Play className="size-3.5" />
+									<span className="hidden sm:inline">Run Spec</span>
+								</Button>
+							)}
 							{!isEditing && isActiveSpec && (
 								<Button
 									variant="ghost"

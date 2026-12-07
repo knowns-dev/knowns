@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, type RefObject } from "react";
-import { Archive, ArchiveRestore, CheckCircle2, Link2, Maximize2, Minimize2, AtSign, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, CheckCircle2, Link2, Maximize2, Minimize2, AtSign, Play, Trash2, X } from "lucide-react";
 import { Button } from "@/ui/components/ui/knowns/button";
 import type { PageHeaderAction, PageHeaderCrumb, PageHeaderMeta } from "@/ui/components/ui/knowns/blocks/page-header";
 import { DetailSheet, TaskDetail } from "@/ui/components/ui/knowns/blocks/task-detail";
@@ -25,6 +25,8 @@ import TaskHistoryPanel from "../TaskHistoryPanel";
 import { TaskLifecycleDialog } from "../TaskLifecycleDialog";
 import { TaskHardDeleteDialog } from "../TaskHardDeleteDialog";
 import { useConfig } from "../../../contexts/ConfigContext";
+import { useHubOptional } from "../../../contexts/HubContext";
+import { useWorkersOptional } from "../../../contexts/WorkersContext";
 import { formatTracked, priorityOptions, statusTone } from "./types";
 
 interface TaskDetailSheetProps {
@@ -102,6 +104,8 @@ export function TaskDetailSheet({
 	const isMaximized = preferences.taskDetailLayout === "maximized";
 	const isMobile = useIsMobile();
 	const { config } = useConfig();
+	const hub = useHubOptional();
+	const workers = useWorkersOptional();
 	const contentRef = useRef<HTMLDivElement>(null);
 	const [lifecyclePreview, setLifecyclePreview] = useState<LifecyclePreviewState | null>(null);
 	const [lifecycleError, setLifecycleError] = useState<string | null>(null);
@@ -367,11 +371,30 @@ export function TaskDetailSheet({
 			? { id: "done", label: "Mark as Done", icon: <CheckCircle2 />, disabled: busy, onSelect: () => handleSave({ status: "done" }) }
 			: undefined;
 
+	const runWorkerAction: PageHeaderAction[] =
+		!archived && workers
+			? [
+					{
+						id: "run-worker",
+						label: "Run Worker",
+						icon: <Play />,
+						disabled: busy,
+						onSelect: () => {
+							workers.openLaunchDialog({
+								projectId: projectId ?? hub?.activeProjectId ?? undefined,
+								taskId: view.id,
+								taskTitle: view.title,
+							});
+						},
+					},
+				]
+			: [];
+
 	const archiveAction: PageHeaderAction[] = archived
 		? []
 		: [{ id: "archive", label: "Archive Task", icon: <Archive />, disabled: busy, onSelect: () => previewLifecycle("archive") }];
 	// Phones: only the primary action sits beside the title; the rest live in the overflow menu.
-	const actions = isMobile ? [] : archiveAction;
+	const actions = isMobile ? [] : [...runWorkerAction, ...archiveAction];
 
 	const copy = (text: string, done: string) => async () => {
 		try {
@@ -383,7 +406,7 @@ export function TaskDetailSheet({
 		return done;
 	};
 	const moreActions: PageHeaderAction[] = [
-		...(isMobile ? archiveAction : []),
+		...(isMobile ? [...runWorkerAction, ...archiveAction] : []),
 		{ id: "copy-link", label: "Copy link", icon: <Link2 />, onSelect: copy(`${window.location.origin}${section}/${view.id}`, "Link copied") },
 		{ id: "copy-ref", label: "Copy reference", icon: <AtSign />, onSelect: copy(`@task-${view.id}`, "Reference copied") },
 		...(canHardDelete
