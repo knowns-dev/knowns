@@ -35,18 +35,24 @@ jobs:
             bundles: dmg
             artifact_name: knowns-desktop-macos-arm64
             run_rust_tests: true
+            herdr_url_var: KNOWNS_HERDR_CORE_URL_MACOS_ARM64
+            herdr_sha256_var: KNOWNS_HERDR_CORE_SHA256_MACOS_ARM64
           - label: macOS Intel (.dmg)
             os: macos-latest
             target: x86_64-apple-darwin
             bundles: dmg
             artifact_name: knowns-desktop-macos-x64
             run_rust_tests: false
+            herdr_url_var: KNOWNS_HERDR_CORE_URL_MACOS_X64
+            herdr_sha256_var: KNOWNS_HERDR_CORE_SHA256_MACOS_X64
           - label: Windows x64 (.exe / .msi)
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
             artifact_name: knowns-desktop-windows-x64
             run_rust_tests: true
+            herdr_url_var: KNOWNS_HERDR_CORE_URL_WINDOWS_X64
+            herdr_sha256_var: KNOWNS_HERDR_CORE_SHA256_WINDOWS_X64
 
     runs-on: ${{ matrix.os }}
 
@@ -99,11 +105,15 @@ jobs:
           cargo test
           cargo clippy --all-targets -- -D warnings
 
-      - name: Prepare Knowns UI & compiled sidecar binary
+      - name: Prepare Knowns UI & compiled sidecar binaries
         shell: bash
         env:
           KNOWNS_VERSION: ${{ steps.meta.outputs.version }}
           APP_VERSION: ${{ steps.meta.outputs.version }}
+          KNOWNS_HERDR_CORE_URL: ${{ vars[matrix.herdr_url_var] }}
+          KNOWNS_HERDR_CORE_SHA256: ${{ vars[matrix.herdr_sha256_var] }}
+          KNOWNS_HERDR_CORE_VERSION: ${{ vars.KNOWNS_HERDR_CORE_VERSION }}
+          KNOWNS_REQUIRE_HERDR_CORE: ${{ vars.KNOWNS_REQUIRE_HERDR_CORE }}
         run: |
           bun scripts/prepare-desktop-sidecar.ts --target "${{ matrix.target }}" --version "${{ steps.meta.outputs.version }}"
 
@@ -130,6 +140,7 @@ jobs:
         env:
           CI: "true"
           KNOWNS_REQUIRE_SIDECAR: "1"
+          KNOWNS_REQUIRE_HERDR_CORE: ${{ vars.KNOWNS_REQUIRE_HERDR_CORE }}
           # Optional macOS code signing & notarization secrets (unsigned preview succeeds when unset)
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}

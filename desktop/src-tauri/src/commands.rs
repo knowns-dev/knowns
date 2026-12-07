@@ -1,7 +1,9 @@
+use crate::sidecar;
 use crate::tray;
 use crate::update::{self, UpdateCheckResult};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use tauri::{AppHandle, Manager, State, Url};
 use tauri_plugin_dialog::DialogExt;
@@ -14,6 +16,8 @@ pub struct DesktopInfo {
     pub synced_binary_path: String,
     pub app_version: String,
     pub platform: String,
+    pub herdr_core_available: bool,
+    pub herdr_core_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,11 +68,15 @@ pub fn get_desktop_info(state: State<'_, AppState>) -> DesktopInfo {
         .map(|g| g.clone())
         .unwrap_or_default();
 
+    let herdr_core_available = state.herdr_core_available.load(Ordering::SeqCst);
+
     DesktopInfo {
         server_url,
         synced_binary_path,
         app_version: state.app_version.clone(),
         platform: std::env::consts::OS.to_string(),
+        herdr_core_available,
+        herdr_core_version: sidecar::HERDR_CORE_VERSION.to_string(),
     }
 }
 
@@ -152,11 +160,18 @@ mod tests {
             synced_binary_path: "/Users/alice/.knowns/bin/knowns".into(),
             app_version: "0.1.0".into(),
             platform: "macos".into(),
+            herdr_core_available: true,
+            herdr_core_version: sidecar::HERDR_CORE_VERSION.into(),
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["serverUrl"], "http://127.0.0.1:54321");
         assert_eq!(value["syncedBinaryPath"], "/Users/alice/.knowns/bin/knowns");
         assert_eq!(value["appVersion"], "0.1.0");
         assert_eq!(value["platform"], "macos");
+        assert_eq!(value["herdrCoreAvailable"], true);
+        assert_eq!(value["herdrCoreVersion"], sidecar::HERDR_CORE_VERSION);
+
+        let roundtrip: DesktopInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip, info);
     }
 }

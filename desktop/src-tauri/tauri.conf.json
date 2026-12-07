@@ -31,7 +31,11 @@
     "active": true,
     "targets": "all",
     "externalBin": [
-      "binaries/knowns"
+      "binaries/knowns",
+      "binaries/herdr-core"
+    ],
+    "resources": [
+      "resources/THIRD_PARTY_NOTICES.txt"
     ],
     "icon": [
       "icons/32x32.png",
