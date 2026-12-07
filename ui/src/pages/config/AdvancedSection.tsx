@@ -64,7 +64,7 @@ export function AdvancedSection({ draft }: { draft: ConfigDraft }) {
 				<SettingsSection
 					id="settings-optional-capabilities"
 					title="Semantic Search & Code Intelligence"
-					description="Optional local integrations (Ollama, Qdrant, and LSP). Knowns works out of the box with fast local keyword search."
+					description="Optional RAG semantic search and LSP integrations. Knowns works out of the box with fast local keyword and graph search."
 					actions={
 						<Button
 							size="sm"
@@ -87,7 +87,7 @@ export function AdvancedSection({ draft }: { draft: ConfigDraft }) {
 						</div>
 					) : (
 						<p className="text-[13px] text-muted-foreground">
-							Keyword search and local .knowns/ files work immediately with no extra services required. Expand Configure if you want to connect Ollama, Qdrant, or language servers.
+							Keyword BM25 and graph search work immediately with no extra services required. Expand Configure if you want to enable optional RAG semantic search or language servers.
 						</p>
 					)}
 				</SettingsSection>

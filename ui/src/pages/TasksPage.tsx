@@ -4,6 +4,7 @@ import { Avatar as KnAvatar } from "@/ui/components/ui/knowns/avatar";
 import { Combobox, type ComboboxOption } from "@/ui/components/ui/knowns/combobox";
 import { Select as KnSelect } from "@/ui/components/ui/knowns/select";
 import type { Task } from "@/ui/models/task";
+import { cn } from "../lib/utils";
 import { navigateTo } from "../lib/navigation";
 import { Board } from "../components/organisms";
 import { TaskDetailSheet } from "../components/organisms/TaskDetail/TaskDetailSheet";
@@ -56,11 +57,11 @@ type ViewMode = "board" | "list" | "grouped";
 const VIEW_STORAGE_KEY = "knowns.tasks.view";
 
 const LIFECYCLE_OPTIONS = [
-	{ value: "current", label: "Current (active + done)" },
+	{ value: "current", label: "Current" },
 	{ value: "active", label: "Active" },
 	{ value: "done", label: "Done" },
 	{ value: "archived", label: "Archived" },
-	{ value: "all", label: "All lifecycle states" },
+	{ value: "all", label: "All states" },
 ];
 
 const VIEW_OPTIONS: { value: ViewMode; label: string; icon: typeof LayoutList }[] = [
@@ -309,7 +310,7 @@ export default function TasksPage({
 					</span>
 				}
 				actions={
-					<div className="flex flex-wrap items-center gap-2">
+					<div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap">
 						<KnSelect
 							id="task-lifecycle-filter"
 							aria-label="Show tasks"
@@ -318,7 +319,7 @@ export default function TasksPage({
 							value={lifecycleFilter}
 							onChange={(event) => setLifecycleFilter(event.target.value as typeof lifecycleFilter)}
 							options={LIFECYCLE_OPTIONS}
-							className="w-full min-w-44 sm:w-auto"
+							className="w-full sm:w-32"
 						/>
 						<Combobox
 							id="task-assignee-filter"
@@ -328,11 +329,11 @@ export default function TasksPage({
 							value={assigneeFilter}
 							onValueChange={setAssigneeFilter}
 							options={assigneeOptions}
-							className="w-full min-w-56 sm:w-auto"
+							className="w-full sm:w-44"
 						/>
 						{archivedCount > 0 && (lifecycleFilter === "archived" || lifecycleFilter === "all") && (
-							<Button variant="outline" size="sm" onClick={previewRestore} className="h-11 gap-1.5 sm:h-8">
-								<ArchiveRestore className="h-3.5 w-3.5" /> Restore archived…
+							<Button variant="outline" size="sm" onClick={previewRestore} className="h-10 gap-1.5 px-2.5 text-[13px] font-medium sm:h-8">
+								<ArchiveRestore className="h-3.5 w-3.5" /> Restore archived
 							</Button>
 						)}
 						{/* Batch Archive Dropdown */}
@@ -349,16 +350,16 @@ export default function TasksPage({
 									variant="outline"
 									size="sm"
 									aria-label="Archive completed Tasks"
-									className="h-11 gap-1.5 sm:h-8"
+									className="h-10 gap-1 px-2.5 text-[13px] font-medium text-muted-foreground hover:text-foreground sm:h-8"
 								>
-									<Archive className="w-4 h-4" />
-									<span className="hidden sm:inline text-sm">Archive</span>
-									<ChevronDown className="w-3 h-3" />
+									<Archive className="h-3.5 w-3.5" />
+									<span className="hidden sm:inline">Archive</span>
+									<ChevronDown className="h-3 w-3 opacity-70" />
 								</Button>
 							}
 						/>
 						{/* View Toggle */}
-						<div className="flex items-center rounded-md bg-muted/70 p-0.5" aria-label="Task view">
+						<div className="flex items-center rounded-lg border border-border/60 bg-muted/50 p-0.5" aria-label="Task view">
 							{VIEW_OPTIONS.map((option) => {
 								const Icon = option.icon;
 								const active = viewMode === option.value;
@@ -371,24 +372,35 @@ export default function TasksPage({
 										aria-label={`${option.label} view`}
 										aria-pressed={active}
 										onClick={() => selectView(option.value)}
-										className={active ? "h-10 bg-background px-2 shadow-sm hover:bg-background sm:h-7" : "h-10 px-2 text-muted-foreground sm:h-7"}
+										className={cn(
+											"h-9 gap-1.5 rounded-md px-2 text-[12.5px] font-medium sm:h-7",
+											active
+												? "bg-background text-foreground shadow-xs hover:bg-background"
+												: "text-muted-foreground hover:text-foreground",
+										)}
 									>
 										<Icon className="h-3.5 w-3.5" />
-										<span className="hidden sm:inline">{option.label}</span>
+										<span className="hidden md:inline">{option.label}</span>
 									</Button>
 								);
 							})}
 						</div>
 						{/* Lives in the header so every view can create a Task: the Board and
 						    Table views have no empty-state "New" affordance of their own. */}
-						<Button size="sm" onClick={onNewTask} className="h-11 gap-1.5 sm:h-8">
+						<Button size="sm" onClick={onNewTask} className="h-10 gap-1.5 px-3 text-[13px] font-medium sm:h-8">
 							<Plus className="h-3.5 w-3.5" /> New Task
 						</Button>
 					</div>
 				}
 			/>
 
-			<PageContent size="full" className="flex min-h-0 flex-1 flex-col overflow-hidden py-5">
+			<PageContent
+				size="full"
+				className={cn(
+					"flex h-full min-h-0 flex-1 flex-col overflow-hidden",
+					viewMode === "board" ? "pt-3 pb-0" : "py-5",
+				)}
+			>
 				{viewMode !== "board" && lifecycleFilter === "current" && assigneeFilter === ALL_ASSIGNEES && viewTotal === 0 ? (
 					// The board keeps its empty columns (they are drop targets); the header owns "New Task".
 					<div className="flex flex-1 items-center justify-center" data-testid="tasks-empty">
