@@ -27,7 +27,7 @@ interface TaskSidebarProps {
 /** One property: a muted label over its control. */
 function Property({ label, children, className, wide }: { label: string; children: ReactNode; className?: string; wide?: boolean }) {
 	return (
-		<div className={cn("flex min-w-0 flex-col gap-1.5", wide && "@[440px]:col-span-2", className)}>
+		<div className={cn("flex min-w-0 flex-col gap-2", wide && "@[440px]:col-span-2", className)}>
 			<span className="text-[12px] font-medium text-muted-foreground">{label}</span>
 			{children}
 		</div>
@@ -114,6 +114,7 @@ export function TaskSidebar({ task, allTasks, currentUser, onSave, onNavigateToT
 							<Button
 								size="sm"
 								variant="secondary"
+								className="min-w-24"
 								icon={paused ? <Play className="text-emerald-600 dark:text-emerald-400" /> : <Pause />}
 								onClick={run(paused ? "resume" : "pause", () => (paused ? resume(task.id) : pause(task.id)))}
 							>
@@ -271,7 +272,7 @@ export function TaskSidebar({ task, allTasks, currentUser, onSave, onNavigateToT
 				)}
 
 				<Property label="Lifecycle" wide>
-					<div className="flex flex-col items-start gap-1.5" role="group" aria-label="Task lifecycle">
+					<div className="flex flex-col items-start gap-2" role="group" aria-label="Task lifecycle">
 						<TaskLifecycleBadge state={task.lifecycleState} />
 						<TaskLifecycleTimestamps task={task} compact />
 					</div>

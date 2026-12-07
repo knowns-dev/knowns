@@ -20,7 +20,7 @@ export function FormField({ label, error, required, className, id: externalId, c
 		: children;
 
 	return (
-		<div className={cn("space-y-1.5", className)}>
+		<div className={cn("space-y-2", className)}>
 			<label htmlFor={fieldId} className="text-sm font-medium text-foreground">
 				{label}
 				{required && <span className="text-destructive ml-1">*</span>}

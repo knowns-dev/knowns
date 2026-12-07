@@ -247,7 +247,7 @@ export default function DashboardPage() {
 						{
 							id: "updated",
 							label: "Updated",
-							content: remote.refreshedAt ? formatRelativeTime(remote.refreshedAt) : "—",
+							content: remote.refreshedAt ? formatRelativeTime(remote.refreshedAt) : "-",
 						},
 					]}
 					tabs={[

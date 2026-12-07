@@ -27,6 +27,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { DiffViewer } from "../../components/ui/DiffViewer";
 import { Combobox } from "@/ui/components/ui/knowns/combobox";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 import { ReadOnlyProseDiff } from "@/ui/components/organisms/history/ReadOnlyProseDiff";
 import { snapshotChanges, textDiffMode } from "@/ui/components/organisms/history/historyDiff";
 import { ScrollArea } from "../../components/ui/ScrollArea";
@@ -114,7 +115,7 @@ function changeSize(version: DocVersion): string {
 	if (delta !== 0) return `${delta > 0 ? "+" : ""}${delta} B`;
 	const bytes = scopes.reduce((sum, scope) => sum + (scope.newBytes || 0), 0);
 	if (bytes > 0) return `${bytes} B`;
-	if (version.changes.length === 0) return "—";
+	if (version.changes.length === 0) return "-";
 	return "0 B";
 }
 
@@ -336,7 +337,7 @@ export function DocHistorySheet({
 	const handleCopy = async () => {
 		if (!changedContent) return;
 		try {
-			await navigator.clipboard.writeText(changedContent);
+			await writeClipboard(changedContent);
 			setCopied(true);
 			window.setTimeout(() => setCopied(false), 1500);
 			toast.success("Copied change");
@@ -521,7 +522,7 @@ export function DocHistorySheet({
 																size="sm"
 																onClick={() => void handleRestore("section")}
 																disabled={readOnly || !selectedSectionScope?.section || restoring !== null}
-																className="h-8 px-2.5"
+																className="h-8 min-w-36 px-2.5"
 															>
 																<RotateCcw className="mr-1 h-3.5 w-3.5" />
 																{restoring === "section" ? "Restoring..." : "Restore section"}
@@ -531,7 +532,7 @@ export function DocHistorySheet({
 																size="sm"
 																onClick={() => void handleRestore("document")}
 																disabled={readOnly || restoring !== null}
-																className="h-8 px-2.5"
+																className="h-8 min-w-32 px-2.5"
 															>
 																<RotateCcw className="mr-1 h-3.5 w-3.5" />
 																{restoring === "document" ? "Restoring..." : "Restore doc"}

@@ -691,7 +691,7 @@ function ServiceRow({ service }: { service: RuntimeService }) {
 				)}
 				{state === "attention" && installCommand && (
 					<code
-						className="mt-1.5 block truncate rounded-md bg-muted px-2 py-1 font-mono text-[10px] text-foreground/80"
+						className="mt-2 block truncate rounded-md bg-muted px-2 py-1 font-mono text-[10px] text-foreground/80"
 						title={installCommand}
 					>
 						{installCommand}

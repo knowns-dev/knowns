@@ -154,9 +154,9 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 						if (col.status === "ready" && col.items.length === 0 && n === 0) return null;
 						return (
 							<div key={group.key}>
-								<h2 className="text-lg font-semibold mb-1">
-									{group.label}
-									<span className="text-sm font-normal text-muted-foreground ml-2">{n}</span>
+								<h2 className="flex items-baseline gap-2 text-lg font-semibold mb-1">
+									<span>{group.label}</span>
+									<span className="text-sm font-normal tabular-nums text-muted-foreground">{n}</span>
 								</h2>
 								<div className="border-t border-border/40 pt-2">
 									{col.items.map((task) => {
@@ -188,14 +188,14 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 																</span>
 															)}
 															{(task.acceptanceCriteria ?? []).length > 0 && (
-																<span className="flex items-center gap-1 text-xs text-muted-foreground">
+																<span className="flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
 																	<ClipboardList className="w-3 h-3" />
 																	{(task.acceptanceCriteria ?? []).filter((ac) => ac.completed).length}/{(task.acceptanceCriteria ?? []).length}
 																</span>
 															)}
 														</div>
 														{text && (
-															<div className="text-sm text-muted-foreground mt-1.5">
+															<div className="text-sm text-muted-foreground mt-2">
 																<p className={isExpanded ? "" : "line-clamp-2"}>{text}</p>
 																{text.length > 100 && (
 																	<button
@@ -215,7 +215,7 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 															</div>
 														)}
 														{(task.labels ?? []).length > 0 && (
-															<div className="mt-1.5">
+															<div className="mt-2">
 																<LabelList labels={task.labels} maxVisible={3} />
 															</div>
 														)}

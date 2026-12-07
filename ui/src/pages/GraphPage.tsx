@@ -425,7 +425,7 @@ export default function GraphPage() {
 
 					{(projectEmpty || filteredEmpty) && (
 						<div className="absolute inset-0 z-10 flex items-center justify-center px-6">
-							<div className="flex max-w-sm flex-col items-center gap-1.5 text-center">
+							<div className="flex max-w-sm flex-col items-center gap-2 text-center">
 								<h2 className="text-[14px] font-semibold text-foreground">
 									{projectEmpty ? "Nothing to map yet" : "No entities match these filters"}
 								</h2>

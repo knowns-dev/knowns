@@ -155,9 +155,9 @@ export function SemanticSearchSettings({ draft }: { draft: ConfigDraft }) {
 			</div>
 
 			{provider === "api" && (
-				<div className="mt-1 border-t pt-4">
+				<div className="mt-4 border-t border-border/60 pt-4">
 					<div className="text-[13.5px] font-medium">API endpoint</div>
-					<p className="mt-0.5 mb-3 text-[12.5px] text-muted-foreground">An OpenAI-compatible embedding endpoint. The key is only used for the test.</p>
+					<p className="mt-1 mb-3 text-[12.5px] text-muted-foreground">An OpenAI-compatible embedding endpoint. The key is only used for the test.</p>
 					<SettingsRow label="Base URL" description="For example http://localhost:11434/v1" htmlFor="settings-api-base">
 						<Input id="settings-api-base" className="sm:w-72" value={apiBase} onChange={(e) => setApiBase(e.target.value)} placeholder="http://localhost:11434/v1" />
 					</SettingsRow>

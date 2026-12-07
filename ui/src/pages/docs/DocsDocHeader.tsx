@@ -9,6 +9,7 @@ import type { BreadcrumbItem } from "@/ui/components/ui/knowns/breadcrumb";
 import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
 import { Progress } from "@/ui/components/ui/knowns/progress";
 import { toast } from "../../components/ui/sonner";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 import { cn, getSpecStatus, isSpec, parseACProgress } from "../../lib/utils";
 
 interface DocData {
@@ -103,7 +104,9 @@ export function DocsDocHeader({
 	};
 
 	const copy = (text: string, message: string) => {
-		void navigator.clipboard.writeText(text).then(() => toast.success(message));
+		void writeClipboard(text)
+			.then(() => toast.success(message))
+			.catch(() => toast.error("Failed to copy"));
 	};
 
 	return (

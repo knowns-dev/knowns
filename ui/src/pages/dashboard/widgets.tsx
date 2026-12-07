@@ -96,7 +96,7 @@ export function SummaryStrip({ tasks, doneByDay, statusCounts }: { tasks: Task[]
 				<Link
 					key={t.label}
 					to="/kanban"
-					className="group rounded-xl bg-card p-4 shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_10%,transparent)] transition-shadow hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_22%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					className="group rounded-xl bg-card p-4 shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_10%,transparent)] transition-shadow duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_22%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				>
 					<div className="flex items-center gap-1.5 text-xs text-muted-foreground">
 						<Badge tone={t.tone} size="sm" className="h-5 w-5 justify-center p-0">
@@ -162,7 +162,7 @@ export function ContinueWorking({
 												</Badge>
 											)}
 										</div>
-										<div className="mt-1 flex items-center gap-3 text-[11px] text-muted-foreground">
+										<div className="mt-1 flex items-center gap-3 text-[11px] tabular-nums text-muted-foreground">
 											<span className="font-mono">#{task.id}</span>
 											{task.assignee && <span>{task.assignee}</span>}
 											{seconds > 0 && <span>{formatDuration(seconds)} tracked</span>}
@@ -284,7 +284,7 @@ export function ProgressChart({
 							aria-pressed={period === d}
 							onClick={() => onPeriodChange(d)}
 							className={cn(
-								"rounded px-2 py-1 tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+								"rounded px-2 py-1 tabular-nums transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
 								period === d ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
 							)}
 						>

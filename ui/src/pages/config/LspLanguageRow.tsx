@@ -5,6 +5,7 @@ import { Button } from "@/ui/components/ui/knowns/button";
 import { Input } from "@/ui/components/ui/knowns/input";
 import { Select } from "@/ui/components/ui/knowns/select";
 import { Switch } from "@/ui/components/ui/knowns/switch";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 import type { LSPLanguageInfo } from "@/ui/api/client";
 
 export type LSPLogKind = "runtime" | "trace";
@@ -215,7 +216,7 @@ export function LspLanguageRow(props: LspLanguageRowProps) {
 									Trace
 								</Button>
 								<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">{display(logPanel.path || info?.logPath)}</span>
-								<Button size="xs" variant="ghost" icon={<Copy />} aria-label="Copy log path" onClick={() => navigator.clipboard?.writeText(logPanel.path || info?.logPath || "")} />
+								<Button size="xs" variant="ghost" icon={<Copy />} aria-label="Copy log path" onClick={() => void writeClipboard(logPanel.path || info?.logPath || "").catch(() => {})} />
 								<Button size="xs" variant="ghost" icon={<RefreshCw />} aria-label="Reload log" onClick={() => props.onLogs(logPanel.kind)} disabled={logPanel.loading} loading={logPanel.loading} />
 							</div>
 							<pre className="max-h-64 overflow-auto whitespace-pre-wrap p-3 font-mono text-xs text-muted-foreground">

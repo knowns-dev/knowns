@@ -327,7 +327,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 					<Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
 						Cancel
 					</Button>
-					<Button type="submit" form={formId} loading={saving}>
+					<Button type="submit" form={formId} loading={saving} className="min-w-28">
 						{saving ? "Creating..." : "Create Task"}
 					</Button>
 				</>
@@ -375,12 +375,12 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 					<Field label="Priority" id={ids.priority}>
 						<Select id={ids.priority} options={PRIORITY_OPTIONS} value={priority} onChange={(e) => setPriority(e.target.value as TaskPriority)} disabled={saving} />
 					</Field>
-					<div className="flex flex-col gap-1.5">
+					<div className="flex flex-col gap-2">
 						<span className="text-[13px] font-medium">Assignee</span>
 						<AssigneeDropdown value={assignee} onChange={setAssignee} showGrabButton={false} currentUser={currentUser} />
 					</div>
 					<Field label="Parent task" id={ids.parent} optional>
-						<div className="flex flex-col gap-1.5">
+						<div className="flex flex-col gap-2">
 							<Input
 								size="sm"
 								type="search"
@@ -441,7 +441,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 				</Field>
 
 				<fieldset className="flex flex-col gap-2" disabled={saving}>
-					<legend className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium">
+					<legend className="mb-2 flex items-center gap-1.5 text-[13px] font-medium">
 						Acceptance criteria
 						<span className="text-[12px] font-normal text-muted-foreground">Optional</span>
 					</legend>
@@ -481,7 +481,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 
 				<div className="flex flex-col gap-3">
 					<div>
-						<Button type="button" variant="quiet" size="sm" aria-expanded={showAdvanced} aria-controls={`${uid}-advanced`} onClick={() => setShowAdvanced((v) => !v)}>
+						<Button type="button" variant="quiet" size="sm" className="min-w-28" aria-expanded={showAdvanced} aria-controls={`${uid}-advanced`} onClick={() => setShowAdvanced((v) => !v)}>
 							{showAdvanced ? "Hide advanced" : "Advanced"}
 						</Button>
 					</div>

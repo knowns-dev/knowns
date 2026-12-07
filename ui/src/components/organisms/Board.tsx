@@ -85,11 +85,61 @@ const hasFooter = (task: Task) =>
 	!!task.workedBy ||
 	!!task.description || !!task.descriptionPreview || !!task.spec || getTaskLifecycleState(task) !== "active";
 
+/**
+ * Board canvas rules (aligned with knowns-team KT-29):
+ * - Empty column (0 cards, no active drop slot): collapse the empty list height so there is no
+ *   fixed placeholder gap at the top, and render the single add button as a subtle dashed create
+ *   card right at the top of the column. Hidden at rest on hover-capable devices until hover or
+ *   keyboard focus; always visible on touch devices.
+ * - Non-empty column (>= 1 card): keep the compact ghost Add card foot button on hover or focus.
+ * - Active drag target ([data-kb-slot]): hide the add button so the drop slot stays unobstructed.
+ */
+const BOARD_CANVAS_CLASS = cn(
+	"flex min-h-0 flex-1 flex-col",
+	"[&_[data-kb-list]]:gap-2",
+	"[&_[data-kb-list]:not(:has([data-kb-card],[data-kb-slot]))]:min-h-0",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>[data-kb-list]+div]:mt-0",
+	"[@media(hover:hover)]:[&_[data-kb-cell]>button]:opacity-0",
+	"[&_[data-kb-cell]:not(:has([data-kb-slot])):hover>button]:opacity-100",
+	"[&_[data-kb-cell]:not(:has([data-kb-slot])):focus-within>button]:opacity-100",
+	"[&_[data-kb-cell]>button:focus-visible]:opacity-100",
+	"[&_[data-kb-cell]:has([data-kb-slot])>button]:pointer-events-none",
+	"[&_[data-kb-cell]:has([data-kb-slot])>button]:opacity-0",
+	"[&_[data-kb-cell]>button]:transition-[opacity,background-color,border-color,color,box-shadow,scale]",
+	"[&_[data-kb-cell]>button]:duration-(--kn-dur)",
+	"[&_[data-kb-cell]>button]:ease-(--kn-ease-out)",
+	"motion-reduce:[&_[data-kb-cell]>button]:transition-none",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:mt-0",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:h-20",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:justify-center!",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:px-3!",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:gap-1.5",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:rounded-lg",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border-dashed",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border-[color:color-mix(in_srgb,var(--foreground)_16%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:bg-[color-mix(in_srgb,var(--card)_72%,transparent)]",
+	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:bg-[color-mix(in_srgb,var(--card)_55%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:text-[13px]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:font-medium",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:text-muted-foreground",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button_svg]:size-3.5",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:bg-card",
+	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:text-foreground",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:shadow-[0_1px_2px_rgb(0_0_0/0.05)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:bg-card",
+	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:text-foreground",
+);
+
 /** What the old board showed under the title: description, spec link, and a non-active lifecycle. */
 function CardFooter({ task }: { task: Task }) {
 	const lifecycle = getTaskLifecycleState(task);
 	return (
-		<div className="flex min-w-0 flex-col gap-1.5">
+		<div className="flex min-w-0 flex-col gap-2">
 			{task.workedBy && (
 				<span
 					data-testid="worked-by"
@@ -182,7 +232,7 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 						aria-pressed={on}
 						onClick={() => toggleColumn(status)}
 						className={cn(
-							"flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+							"flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
 							on ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
 						)}
 					>
@@ -315,25 +365,27 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 	}
 
 	return (
-		<KanbanBoard
-			columns={columns}
-			people={people}
-			cards={cards}
-			columnCounts={columnCounts}
-			renderColumnFooter={renderColumnFooter}
-			onCardsChange={handleCardsChange}
-			onMove={handleMove}
-			onAddCard={handleAddCard}
-			onCardOpen={(card) => {
-				const task = tasksRef.current.find((t) => t.id === card.id);
-				if (task) onTaskClick(task);
-			}}
-			actions={columnToggles}
-			surface="none"
-			// On phones a column takes most of the screen so a card reads whole; swipe for the next one.
-			columnMinWidth={isMobile ? 280 : 216}
-			className="min-h-0 flex-1"
-			aria-label="Task board"
-		/>
+		<div data-board-canvas className={BOARD_CANVAS_CLASS}>
+			<KanbanBoard
+				columns={columns}
+				people={people}
+				cards={cards}
+				columnCounts={columnCounts}
+				renderColumnFooter={renderColumnFooter}
+				onCardsChange={handleCardsChange}
+				onMove={handleMove}
+				onAddCard={handleAddCard}
+				onCardOpen={(card) => {
+					const task = tasksRef.current.find((t) => t.id === card.id);
+					if (task) onTaskClick(task);
+				}}
+				actions={columnToggles}
+				surface="none"
+				// On phones a column takes most of the screen so a card reads whole; swipe for the next one.
+				columnMinWidth={isMobile ? 280 : 216}
+				className="min-h-0 flex-1"
+				aria-label="Task board"
+			/>
+		</div>
 	);
 }

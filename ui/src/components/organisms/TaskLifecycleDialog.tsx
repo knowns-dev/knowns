@@ -70,7 +70,7 @@ function ResultRow({ item, execute }: { item: TaskLifecycleResult; execute: bool
 					{item.reasons.map((reason, index) => (
 						<li key={`${reason.code}-${reason.relatedTaskId || index}`} className="text-xs text-amber-700 dark:text-amber-300">
 							<span className="font-medium">{TASK_LIFECYCLE_REASON_LABELS[reason.code]}</span>
-							{reason.message && reason.message !== TASK_LIFECYCLE_REASON_LABELS[reason.code] ? ` — ${reason.message}` : ""}
+							{reason.message && reason.message !== TASK_LIFECYCLE_REASON_LABELS[reason.code] ? `: ${reason.message}` : ""}
 							{reason.relatedTaskId ? ` (#${reason.relatedTaskId})` : ""}
 							{reason.deadline ? ` · ${reason.deadline.toLocaleString()}` : ""}
 						</li>
