@@ -127,4 +127,37 @@ test.describe("Kanban Board", () => {
 			await expect(boardCard(page.getByRole("group", { name: "To Do, alice" }), "Lane Task")).toBeVisible();
 		});
 	});
+
+	test("empty column shows one dashed create card at top on hover/focus", async ({ page }) => {
+		await page.goto(`${server.baseURL}/kanban`);
+		const inProgress = boardColumn(page, "in-progress").first();
+		const emptyList = inProgress.locator("[data-kb-list]");
+		const addButton = inProgress.getByRole("button", { name: "Add card" });
+
+		await test.step("At rest: empty list collapses and create card stays hidden", async () => {
+			await page.mouse.move(0, 0);
+			const listHeight = await emptyList.evaluate((el) => el.getBoundingClientRect().height);
+			expect(listHeight).toBe(0);
+			await expect.poll(() => addButton.evaluate((el) => getComputedStyle(el).opacity)).toBe("0");
+		});
+
+		await test.step("Hover reveals a single dashed create card at the top of the column", async () => {
+			await inProgress.hover();
+			await expect.poll(() => addButton.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+			const [cellBox, addBox] = await Promise.all([inProgress.boundingBox(), addButton.boundingBox()]);
+			expect(cellBox).not.toBeNull();
+			expect(addBox).not.toBeNull();
+			expect(Math.round(addBox!.y - cellBox!.y)).toBeLessThanOrEqual(12);
+			expect(addBox!.height).toBeGreaterThanOrEqual(64);
+			const borderStyle = await addButton.evaluate((el) => getComputedStyle(el).borderTopStyle);
+			expect(borderStyle).toBe("dashed");
+		});
+
+		await test.step("Keyboard focus also reveals the create card", async () => {
+			await page.mouse.move(0, 0);
+			await expect.poll(() => addButton.evaluate((el) => getComputedStyle(el).opacity)).toBe("0");
+			await addButton.focus();
+			await expect.poll(() => addButton.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+		});
+	});
 });

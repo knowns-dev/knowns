@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Geist — self-hosted, matches the Pencil design system's font-heading/font-body/font-mono */
+/* Geist: self-hosted, matches the Pencil design system's font-heading/font-body/font-mono */
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist/wght-italic.css";
 @import "@fontsource-variable/geist-mono";
@@ -32,7 +32,7 @@
 	--secondary: hsl(240 4.8% 95.9%);
 	--secondary-foreground: hsl(240 5.9% 10%);
 	--muted: hsl(240 4.8% 95.9%);
-	--muted-foreground: hsl(240 3.8% 46.1%);
+	--muted-foreground: hsl(240 4% 40%);
 	--accent: hsl(240 4.8% 95.9%);
 	--accent-foreground: hsl(240 5.9% 10%);
 	--destructive: hsl(0 84.2% 60.2%);
@@ -54,12 +54,20 @@
 	--chart-3: #0F9D7A;
 	--chart-4: #8A5CC8;
 	--chart-5: #C8365B;
-    --kn-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-    --kn-ease-in: cubic-bezier(0.4, 0, 1, 1);
-    --kn-ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
-    --kn-dur-fast: 120ms;
-    --kn-dur: 180ms;
-    --kn-dur-slow: 280ms;
+	--kn-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+	--kn-ease-in: cubic-bezier(0.4, 0, 1, 1);
+	--kn-ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
+	--kn-dur-fast: 120ms;
+	--kn-dur: 180ms;
+	--kn-dur-slow: 280ms;
+	--kn-dur-travel: 420ms;
+	--kn-dur-celebrate: 760ms;
+	--kn-ease-glide: linear(0, 0.024, 0.084, 0.165, 0.257, 0.351, 0.443, 0.529, 0.607, 0.677, 0.738, 0.79, 0.834, 0.871, 0.901, 0.926, 0.945, 0.961, 0.973, 0.982, 0.989, 0.994, 0.998, 1, 1.002, 1.003, 1.003, 1.004, 1.004, 1.003, 1.003, 1.003, 1.003, 1.002, 1);
+	--kn-dur-glide: 410ms;
+	--kn-ease-pop: linear(0, 0.033, 0.122, 0.249, 0.4, 0.56, 0.718, 0.863, 0.988, 1.09, 1.167, 1.218, 1.245, 1.251, 1.24, 1.216, 1.182, 1.144, 1.104, 1.064, 1.029, 0.998, 0.974, 0.955, 0.944, 0.938, 0.937, 0.941, 0.947, 0.956, 0.966, 0.976, 0.985, 0.994, 1.002, 1.008, 1.012, 1.014, 1.016, 1.016, 1.015, 1.013, 1.011, 1.008, 1.006, 1.003, 1.001, 0.999, 0.998, 0.997, 0.996, 0.996, 0.996, 0.996, 0.997, 0.997, 1);
+	--kn-dur-pop: 670ms;
+	--kn-accent: var(--primary);
+	--kn-accent-foreground: var(--primary-foreground);
 }
 
 html,
@@ -288,8 +296,10 @@ body {
   position: fixed !important;
   top: 0 !important;
   left: 0 !important;
-  width: 100vw !important;
-  height: 100vh !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100% !important;
+  height: 100dvh !important;
   z-index: 99999 !important;
   border-radius: 0 !important;
 }
@@ -870,7 +880,7 @@ body {
 /* MDRender headings */
 .md-render-wrapper .wmde-markdown h1 {
   font-size: 1.875rem;
-  font-weight: 700;
+  font-weight: 600;
   line-height: var(--editor-heading-line-height);
   margin-top: 1.5rem;
   margin-bottom: 0.75rem;
@@ -1054,11 +1064,11 @@ body {
 }
 
 .animate-dialog-in {
-  animation: dialog-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: dialog-in var(--kn-dur) var(--kn-ease-out) forwards;
 }
 
 .animate-dialog-out {
-  animation: dialog-out 0.18s cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: dialog-out var(--kn-dur-fast) var(--kn-ease-in) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

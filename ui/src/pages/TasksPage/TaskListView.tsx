@@ -157,7 +157,6 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 				cell: (t) => (
 					<button
 						type="button"
-						aria-label={`Open task ${t.title}`}
 						className="flex h-full w-full min-w-0 items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 						onClick={(event) => {
 							event.stopPropagation();
@@ -199,7 +198,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 					t.assignee ? (
 						<span className="text-xs">{t.assignee}</span>
 					) : (
-						<span className="text-xs text-muted-foreground/60">Unassigned</span>
+						<span className="text-xs text-muted-foreground">Unassigned</span>
 					),
 			},
 			{
@@ -210,7 +209,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 					(t.labels ?? []).length > 0 ? (
 						<LabelList labels={t.labels} maxVisible={2} />
 					) : (
-						<span className="text-xs text-muted-foreground/60">-</span>
+						<span className="text-xs text-muted-foreground">-</span>
 					),
 			},
 			{
@@ -234,7 +233,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 							{t.spec.split("/").pop()}
 						</button>
 					) : (
-						<span className="text-xs text-muted-foreground/60">-</span>
+						<span className="text-xs text-muted-foreground">-</span>
 					),
 			},
 			{
@@ -249,7 +248,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 				searchable: false,
 				cell: (t) => {
 					const { done, total } = progressOf(t);
-					if (total === 0) return <span className="text-xs text-muted-foreground/60">-</span>;
+					if (total === 0) return <span className="text-xs text-muted-foreground">-</span>;
 					return (
 						<div className="flex min-w-[88px] items-center gap-2">
 							<div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">

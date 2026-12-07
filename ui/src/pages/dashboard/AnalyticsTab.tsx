@@ -123,7 +123,7 @@ function Tile({
 	return (
 		<div className="min-w-0 rounded-xl bg-card p-4 shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_10%,transparent)]">
 			<p className="text-xs text-muted-foreground">{label}</p>
-			<div className="mt-1.5 flex items-end justify-between gap-3">
+			<div className="mt-2 flex items-end justify-between gap-3">
 				<p className="text-2xl font-semibold tabular-nums tracking-[-0.02em]">{value}</p>
 				{spark && spark.length > 1 && (
 					<Sparkline
@@ -180,7 +180,7 @@ function Meter({
 				valueLabel="none"
 				className="mt-2"
 			/>
-			<p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">{detail}</p>
+			<p className="mt-2 text-[11px] leading-4 text-muted-foreground">{detail}</p>
 		</Link>
 	);
 }

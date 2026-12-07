@@ -20,7 +20,7 @@ export function serializeAnnotations(annotations: Annotation[]): string {
 	const now = new Date().toISOString().slice(0, 16).replace("T", " ");
 	const docCount = grouped.size;
 	const header = [
-		`# Annotations (${annotations.length} total across ${docCount} doc${docCount > 1 ? "s" : ""}) — exported ${now}`,
+		`# Annotations (${annotations.length} total across ${docCount} doc${docCount > 1 ? "s" : ""}) - exported ${now}`,
 		"",
 		"**Legend:**",
 		"- **Comment**: A note/feedback about the selected text. The text should remain, but the comment provides context or suggestions.",

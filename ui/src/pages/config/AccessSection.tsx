@@ -4,6 +4,7 @@ import { Button } from "@/ui/components/ui/knowns/button";
 import { Input } from "@/ui/components/ui/knowns/input";
 import { DangerZone, SettingsRow, SettingsSection } from "@/ui/components/ui/knowns/blocks/settings/settings-layout";
 import { toast } from "@/ui/components/ui/sonner";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 import { tunnelApi } from "@/ui/api/client";
 import { useAuth } from "@/ui/contexts/AuthContext";
 
@@ -131,8 +132,9 @@ export function AccessSection() {
 								icon={<Copy />}
 								aria-label="Copy tunnel URL"
 								onClick={() => {
-									void navigator.clipboard.writeText(tunnel.url as string);
-									toast.success("URL copied");
+									void writeClipboard(tunnel.url as string)
+										.then(() => toast.success("URL copied"))
+										.catch(() => toast.error("Failed to copy URL"));
 								}}
 							/>
 						</div>

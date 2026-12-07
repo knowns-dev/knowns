@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 import { useAnnotations } from "../hooks/useAnnotations";
 import type { Annotation } from "../types/annotation";
 import { serializeAnnotations } from "../utils/annotationSerializer";
@@ -87,7 +88,7 @@ export function AnnotationProvider({ children }: { children: ReactNode }) {
 		const md = serializeAnnotations(store.annotations);
 		if (!md) return false;
 		try {
-			await navigator.clipboard.writeText(md);
+			await writeClipboard(md);
 			return true;
 		} catch {
 			return false;

@@ -181,7 +181,7 @@ export function AnnotationHighlighter({
 									className="w-full min-h-[50px] max-h-[100px] resize-y rounded-md border border-input bg-background px-2 py-1.5 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
 									rows={2}
 								/>
-								<div className="flex items-center justify-between mt-1.5">
+								<div className="flex items-center justify-between mt-2">
 									<span className="text-[10px] text-muted-foreground">⌘+Enter save · Esc cancel</span>
 									<div className="flex gap-1">
 										<button
@@ -428,13 +428,13 @@ function createMark(annotation: Annotation, index: number, confidence: "high" | 
 	// Numbered marker badge
 	const badge = document.createElement("span");
 	badge.className =
-		"absolute -top-3 -right-1 inline-flex items-center justify-center w-4 h-4 text-[9px] font-bold rounded-full bg-primary text-primary-foreground shadow-sm pointer-events-none";
+		"absolute -top-3 -right-1 inline-flex items-center justify-center w-4 h-4 text-[9px] font-semibold tabular-nums rounded-full bg-primary text-primary-foreground shadow-sm pointer-events-none";
 	badge.textContent = String(index);
 	mark.appendChild(badge);
 
 	// Low confidence indicator
 	if (confidence === "low") {
-		mark.title = "Match may be imprecise — text appears multiple times in this document";
+		mark.title = "Match may be imprecise: text appears multiple times in this document";
 	}
 
 	return mark;

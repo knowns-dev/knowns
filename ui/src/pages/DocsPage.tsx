@@ -20,6 +20,7 @@ import { useGlobalTask } from "../contexts/GlobalTaskContext";
 import { useDocsOptional } from "../contexts/DocsContext";
 import { DocsNavSidebar, buildDocsSections, type DocsNavFilter } from "../components/organisms/DocsNavSidebar";
 import { toDisplayPath, normalizePathForAPI } from "../lib/utils";
+import { cn, writeClipboard } from "@/ui/lib/knowns/utils";
 import { navigateTo } from "../lib/navigation";
 import { DocsTOC } from "../components/molecules/DocsTOC";
 import { TaskPreviewDialog } from "../components/organisms/TaskDetail/TaskPreviewDialog";
@@ -337,10 +338,12 @@ function DocsPageInner() {
 	const handleEdit = () => { if (selectedDoc) { setEditedContent(selectedDoc.content); setIsEditing(true); } };
 	const handleCopyPath = () => {
 		if (selectedDoc) {
-			navigator.clipboard.writeText(`@doc/${toDisplayPath(selectedDoc.path).replace(/\.md$/, "")}`).then(() => {
-				setPathCopied(true);
-				setTimeout(() => setPathCopied(false), 2000);
-			});
+			void writeClipboard(`@doc/${toDisplayPath(selectedDoc.path).replace(/\.md$/, "")}`)
+				.then(() => {
+					setPathCopied(true);
+					setTimeout(() => setPathCopied(false), 2000);
+				})
+				.catch(() => {});
 		}
 	};
 	const handleSave = async () => {
@@ -460,12 +463,16 @@ function DocsPageInner() {
 							<button
 								type="button"
 								onClick={handleCopyPath}
-								className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+								className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-muted-foreground outline-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
 								title="Copy reference"
 							>
 								{pathCopied ? <Check className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" /> : <Copy className="size-3.5 shrink-0" />}
-								<span className="max-w-[200px] truncate font-mono sm:max-w-[320px] lg:max-w-[420px]">{docReference}</span>
-								<span aria-live="polite" className={pathCopied ? "text-emerald-700 dark:text-emerald-400" : "sr-only"}>{pathCopied ? "Copied" : ""}</span>
+								<span className="grid max-w-[200px] sm:max-w-[320px] lg:max-w-[420px]">
+									<span className={cn("col-start-1 row-start-1 truncate font-mono", pathCopied && "invisible")}>{docReference}</span>
+									<span aria-live="polite" className={cn("col-start-1 row-start-1 text-left text-emerald-700 dark:text-emerald-400", !pathCopied && "sr-only")}>
+										{pathCopied ? "Copied" : ""}
+									</span>
+								</span>
 							</button>
 							<div className="flex-1" />
 							{!isEditing && (
@@ -495,7 +502,7 @@ function DocsPageInner() {
 									<Button size="sm" variant="outline" onClick={handleCancel} disabled={saving} className="h-8 gap-1.5">
 										<X className="size-3.5" /><span className="hidden sm:inline">Cancel</span>
 									</Button>
-									<Button size="sm" onClick={handleSave} disabled={saving} className="ml-1 h-8 gap-1.5">
+									<Button size="sm" onClick={handleSave} disabled={saving} className="ml-1 h-8 gap-1.5 sm:min-w-24">
 										<Check className="size-3.5" /><span className="hidden sm:inline">{saving ? "Saving..." : "Save"}</span>
 									</Button>
 								</>

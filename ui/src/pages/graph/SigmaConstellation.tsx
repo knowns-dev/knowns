@@ -489,7 +489,7 @@ export const SigmaConstellation = forwardRef<SigmaConstellationHandle, SigmaCons
 					className="absolute inset-0 flex items-center justify-center px-6"
 					style={{ background: palette.canvas }}
 				>
-					<div className="flex max-w-md flex-col gap-1.5 text-center">
+					<div className="flex max-w-md flex-col gap-2 text-center">
 						<p className="text-[14px] font-semibold text-foreground">
 							The graph needs WebGL, which this browser has not made available.
 						</p>

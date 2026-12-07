@@ -61,7 +61,7 @@ export function TrendChart({ buckets, onSelectDay }: { buckets: AuditDailyBucket
 			)}
 
 			{busiest.length > 0 && (
-				<div className="mt-4 border-t pt-3">
+				<div className="mt-4 border-t border-border/60 pt-4">
 					<h3 className="text-xs font-medium text-muted-foreground">Busiest days</h3>
 					<ul className="mt-2 flex flex-wrap gap-2">
 						{busiest.map((bucket) => (

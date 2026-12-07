@@ -85,8 +85,8 @@ function List({
 						}}
 						title={node.text}
 						className={cn(
-							"-ml-px flex gap-2 border-l-2 border-transparent py-1 text-[13px] leading-snug text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ring",
-							"aria-[current=location]:border-foreground aria-[current=location]:font-medium aria-[current=location]:text-foreground",
+							"-ml-px flex gap-2 border-l-2 border-transparent py-1 text-[13px] leading-snug text-muted-foreground transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:text-foreground focus-visible:rounded-sm focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+							"aria-[current=location]:border-foreground aria-[current=location]:text-foreground",
 							nested ? "pl-6" : "pl-3",
 						)}
 					>
@@ -176,7 +176,7 @@ export function DocsTOC({ markdown, scrollContainerRef, onHeadingSelect, childre
 						type="button"
 						aria-expanded={open}
 						onClick={() => setOpen((value) => !value)}
-						className="flex max-w-[60vw] items-center gap-2 rounded-full border bg-background/90 px-3.5 py-2 text-[13px] shadow-md backdrop-blur outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+						className="flex max-w-[60vw] items-center gap-2 rounded-full border bg-background/90 px-4 py-2 text-[13px] shadow-md backdrop-blur outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
 					>
 						<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" className="size-3.5 shrink-0">
 							<path d="M3 4h10M3 8h7M3 12h5" />

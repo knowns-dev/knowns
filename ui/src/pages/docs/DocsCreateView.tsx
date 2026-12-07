@@ -62,7 +62,7 @@ export function DocsCreateView({ currentFolder, onClose, onCreated, onOpenMobile
           <span className="hidden sm:inline">Back</span>
         </Button>
         <div className="flex-1" />
-        <Button size="sm" onClick={handleCreateDoc} disabled={creating || !newDocTitle.trim()} className="h-8 gap-1.5">
+        <Button size="sm" onClick={handleCreateDoc} disabled={creating || !newDocTitle.trim()} className="h-8 min-w-24 gap-1.5">
           <Check className="size-3.5" />
           <span>{creating ? "Creating..." : "Create"}</span>
         </Button>

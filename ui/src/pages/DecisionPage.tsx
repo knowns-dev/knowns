@@ -944,7 +944,7 @@ function DecisionDetail({
 								{mode === "review" ? <ReviewStatus decision={decision} /> : null}
 
 								{mode === "history" && decision.status === "superseded" && replacedBy ? (
-									<p className="flex max-w-[68ch] flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[color-mix(in_srgb,var(--foreground)_4%,transparent)] px-3.5 py-2.5 text-[13.5px] text-muted-foreground">
+									<p className="flex max-w-[68ch] flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-[color-mix(in_srgb,var(--foreground)_4%,transparent)] px-4 py-3 text-[13.5px] text-muted-foreground">
 										<GitBranch aria-hidden className="h-4 w-4 flex-none" />
 										<span>Replaced by</span>
 										<button
@@ -1189,14 +1189,14 @@ function ReviewPanels({
 					) : null}
 					<ul className="divide-y rounded-xl border">
 						{matches.map((match) => (
-							<li key={match.id} className="flex flex-col gap-3 px-3.5 py-3.5">
+							<li key={match.id} className="flex flex-col gap-3 px-4 py-3">
 								<div className="min-w-0">
 									<p className="text-[13.5px] font-medium">{match.title}</p>
-									<p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">
+									<p className="mt-0.5 font-mono text-[11.5px] tabular-nums text-muted-foreground">
 										@decision/{match.id} · {match.kind || "related"} · {Math.round(match.score * 100)}% similar
 									</p>
 									{match.snippet ? (
-										<p className="mt-1.5 line-clamp-3 max-w-[68ch] text-[13px] leading-5 text-muted-foreground">
+										<p className="mt-2 line-clamp-3 max-w-[68ch] text-[13px] leading-5 text-muted-foreground">
 											{plainText(match.snippet)}
 										</p>
 									) : null}
@@ -1246,7 +1246,7 @@ function ReviewPanels({
 		return (
 			<div data-testid="decision-ready-panel">
 				<DetailSection title="Ready for human acceptance">
-					<div className="flex flex-col items-start gap-3 rounded-xl border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+					<div className="flex flex-col items-start gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
 						<p className="max-w-[52ch] text-[13.5px] leading-6 text-muted-foreground">
 							Evidence is verified and nothing current conflicts. Accepting makes this candidate current guidance.
 						</p>
@@ -1469,7 +1469,7 @@ function Fact({ label, title, children }: { label: string; title?: string; child
 
 function FactGroup({ label, children }: { label: string; children: ReactNode }) {
 	return (
-		<div className="flex min-w-0 flex-col gap-1.5">
+		<div className="flex min-w-0 flex-col gap-2">
 			<span className="text-[12px] font-medium text-muted-foreground">{label}</span>
 			{children}
 		</div>

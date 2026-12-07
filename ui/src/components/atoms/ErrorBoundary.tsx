@@ -39,7 +39,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 <div className="flex-1 flex items-center justify-center p-8">
                     <div className="text-center max-w-md">
                         <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto mb-3" />
-                        <h2 className="text-base font-semibold mb-1.5">Something went wrong</h2>
+                        <h2 className="text-base font-semibold mb-1">Something went wrong</h2>
                         <p className="text-xs text-muted-foreground mb-3">
                             {this.state.error?.message || "An unexpected error occurred while rendering this page."}
                         </p>
@@ -49,7 +49,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
                         >
                             <RefreshCw className="w-3.5 h-3.5" />
-                            Try Again
+                            Try again
                         </button>
                     </div>
                 </div>

@@ -96,14 +96,6 @@ export default defineConfig({
             return "radix-vendor";
           }
 
-          // Animation + DnD
-          if (
-            id.includes("node_modules/framer-motion/") ||
-            id.includes("node_modules/@dnd-kit/")
-          ) {
-            return "motion-vendor";
-          }
-
           // Markdown / editor processing
           if (
             id.includes("node_modules/react-markdown/") ||
