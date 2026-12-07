@@ -12,8 +12,15 @@ import type { AuditFilter } from "../../storage/stores/audit-store.ts";
 import { AuditStore } from "../../storage/stores/audit-store.ts";
 import { goTimeJson } from "../../storage/stores/internal.ts";
 import { UserPrefsStore } from "../../storage/stores/user-prefs-store.ts";
+import { VERSION } from "../../version.ts";
 import { type App, requireStore } from "../app.ts";
+import { isDesktopMode } from "../cors.ts";
 import { emptyJson, errMessage, jsonResponse, type Router, respondError } from "../http.ts";
+import {
+  initializeWorkspaceDir,
+  resolveInitPath,
+  validateProjectInitPath,
+} from "../workspace-init.ts";
 import { atoi, goMap, goTop, type Obj, readMap, readStruct } from "./support.ts";
 import { attachAgent, parseIncludeHistorical, taskResponse } from "./tasks.ts";
 
@@ -128,6 +135,16 @@ export function registerSearch(r: Router, app: App): void {
 
 export function registerSmall(r: Router, app: App): void {
   const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+
+  r.get("/api/health", () =>
+    jsonResponse(200, {
+      ok: true,
+      status: "ok",
+      version: VERSION,
+      desktopMode: isDesktopMode(),
+      port: app.port,
+    }),
+  );
 
   r.get(
     "/api/activities",
@@ -660,6 +677,91 @@ export function registerWorkspaces(r: Router, app: App): void {
     const projects = reg.projects;
     if (projects.length === 0) return jsonResponse(200, []);
     return jsonResponse(200, projects.filter((p) => reg.isValid(p)).map(projectJson));
+  });
+
+  r.post("/api/workspaces/init", async (c) => {
+    const body = await readStruct(c, "", { path: "string", name: "string" });
+    if (!body.ok) return body.res;
+    const rawPath = ((body.v.path as string | undefined) ?? "").trim();
+    const rawName = ((body.v.name as string | undefined) ?? "").trim();
+    if (rawPath === "") {
+      return jsonResponse(400, {
+        error: "path is required",
+        code: "INVALID_PATH",
+        message: "Please choose a project folder first.",
+      });
+    }
+
+    const reg = app.registry;
+    if (!reg) return respondError(500, "registry not available");
+
+    const absPath = resolveInitPath(rawPath);
+    const checkRaw = validateProjectInitPath(absPath);
+    if (!checkRaw.ok) {
+      return jsonResponse(400, {
+        error: checkRaw.message,
+        code: checkRaw.code,
+        message: checkRaw.message,
+      });
+    }
+
+    let isDir = false;
+    try {
+      isDir = statSync(absPath).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      const msg = "The selected folder does not exist or is not a directory.";
+      return jsonResponse(400, {
+        error: msg,
+        code: "INVALID_DIRECTORY",
+        message: msg,
+      });
+    }
+
+    let resolvedPath = absPath;
+    try {
+      resolvedPath = realpathSync(absPath);
+    } catch {
+      // keep absPath
+    }
+    const checkReal = validateProjectInitPath(resolvedPath);
+    if (!checkReal.ok) {
+      return jsonResponse(400, {
+        error: checkReal.message,
+        code: checkReal.code,
+        message: checkReal.message,
+      });
+    }
+
+    let alreadyInitialized = false;
+    try {
+      ({ alreadyInitialized } = initializeWorkspaceDir(
+        absPath,
+        rawName !== "" ? rawName : undefined,
+      ));
+    } catch (e) {
+      return respondError(500, errMessage(e));
+    }
+
+    let project: RegistryProject;
+    try {
+      project = reg.add(absPath);
+      reg.setActive(project.id);
+      app.manager.switch(absPath);
+    } catch (e) {
+      return respondError(500, errMessage(e));
+    }
+
+    app.sse.broadcast({ type: "refresh", data: { reason: "workspace-switch" } });
+    const canonical = canonicalPath(absPath);
+    const found = reg.projects.find((p) => p.path === canonical) ?? project;
+    return jsonResponse(200, {
+      ok: true,
+      alreadyInitialized,
+      project: projectJson(found),
+    });
   });
 
   r.post("/api/workspaces/switch", async (c) => {
