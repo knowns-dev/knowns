@@ -198,7 +198,6 @@ const SKIP_WARNINGS = [
   "doctor",
   "runtime",
   "runtime-memory",
-  "qdrant",
   "__runtime",
   "__lsp-daemon",
   "migrate",

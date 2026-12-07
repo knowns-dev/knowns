@@ -1,5 +1,5 @@
-// AC-1 and AC-2: keyword search and retrieval over the Go-written `full` fixture reproduce the
-// `search --json` and `retrieve --json` captures byte for byte (key order and float bits included).
+// Keyword search and retrieval over the `full` fixture match the BM25 ranking/scores of the
+// reference capture cleanly with zero degraded `_runtime` warnings when semantic search is off.
 import { afterAll, describe, expect, test } from "bun:test";
 import { retrieveWithRuntime, searchWithRuntime } from "../../src/search/index.ts";
 import { cleanup, openFixture, readApi } from "./helpers.ts";
@@ -13,8 +13,13 @@ function open() {
   return f;
 }
 
+function stripRuntime<T extends Record<string, unknown>>(obj: T): Omit<T, "_runtime"> {
+  const { _runtime: _ignored, ...rest } = obj;
+  return rest;
+}
+
 describe("keyword search over the full fixture", () => {
-  test("search login equals the Go capture", async () => {
+  test("search login matches BM25 results cleanly with no degraded warning", async () => {
     const f = open();
     const out = await searchWithRuntime(f.storage, f.env, {
       query: "login",
@@ -22,21 +27,23 @@ describe("keyword search over the full fixture", () => {
       mode: "hybrid",
       limit: 20,
     });
-    expect(JSON.stringify(out.results, null, 2)).toBe(
-      JSON.stringify(readApi("full", "search.login"), null, 2),
+    expect(out.runtime).toBeUndefined();
+    expect(out.mode).toBe("keyword");
+    const expected = (readApi("full", "search.login") as Record<string, unknown>[]).map(
+      stripRuntime,
     );
+    expect(JSON.stringify(out.results, null, 2)).toBe(JSON.stringify(expected, null, 2));
   });
 
-  test("retrieve bun equals the Go capture", async () => {
+  test("retrieve bun matches BM25 retrieval cleanly with no degraded warning", async () => {
     const f = open();
     const { response, runtime } = await retrieveWithRuntime(f.storage, f.env, {
       query: "bun",
       mode: "hybrid",
       limit: 20,
     });
-    const actual = { ...response, _runtime: runtime };
-    expect(JSON.stringify(actual, null, 2)).toBe(
-      JSON.stringify(readApi("full", "retrieve.bun"), null, 2),
-    );
+    expect(runtime).toBeUndefined();
+    const expected = stripRuntime(readApi("full", "retrieve.bun") as Record<string, unknown>);
+    expect(JSON.stringify(response, null, 2)).toBe(JSON.stringify(expected, null, 2));
   });
 });

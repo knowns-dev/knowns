@@ -19,7 +19,7 @@ import { gitTrackingDefaults, type Project } from "../../models/config.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
 import { createStorage } from "../../storage/adapters.ts";
 import { Store } from "../../storage/core/index.ts";
-import { OLLAMA_GUIDANCE_DOCS_URL } from "../../storage/stores/embedding-registry-defaults.ts";
+import { SEMANTIC_GUIDANCE_DOCS_URL } from "../../storage/stores/embedding-registry-defaults.ts";
 import { EmbeddingSettingsStore } from "../../storage/stores/embedding-settings-store.ts";
 import { maximumNArgs } from "../core/args.ts";
 import { defineCommand } from "../core/define.ts";
@@ -229,7 +229,7 @@ Creates a .knowns/ directory with the required structure and a default config.js
       });
     }
     if (taskLifecycleSeed) cfg.taskLifecycle = taskLifecycleSeed;
-    if (cfg.embeddingSource === "") cfg.embeddingSource = "ollama";
+    if (cfg.embeddingSource === "") cfg.embeddingSource = "api";
 
     const steps: InitStep[] = [];
     if (!hasGitRepo && hasGit) {
@@ -299,13 +299,6 @@ Creates a .knowns/ directory with the required structure and a default config.js
       throw new Error(`init failed: ${(e as Error).message}`);
     }
 
-    // Not in Go (rewrite spec D14, qdrant-setup-wizard D3): the wizard that enabled semantic search
-    // also finds a Qdrant for it. On a managed platform this stays lazy and asks nothing.
-    if (wizardRan && cfg.enableSemantic) {
-      const { setupQdrantAfterInit } = await import("./qdrant-setup.ts");
-      await setupQdrantAfterInit(ctx);
-    }
-
     ctx.print("\n");
     ctx.print(`${StyleTitle.render("Get started:")}\n`);
     ctx.print(`${StyleDim.render('  knowns task create "My first task"')}\n`);
@@ -328,7 +321,7 @@ Creates a .knowns/ directory with the required structure and a default config.js
       if (cfg.semanticGuidance.command !== "") {
         ctx.print(`${StyleDim.render(`  ${cfg.semanticGuidance.command}`)}\n`);
       }
-      ctx.print(`${StyleDim.render(`  Read more: ${OLLAMA_GUIDANCE_DOCS_URL}`)}\n`);
+      ctx.print(`${StyleDim.render(`  Read more: ${SEMANTIC_GUIDANCE_DOCS_URL}`)}\n`);
     }
     ctx.print("\n");
 

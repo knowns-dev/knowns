@@ -131,7 +131,7 @@ function retryExplicitJobs(
     const job = byId.get(id);
     if (!job) refused.push({ jobId: id, error: "job not found" });
     else if (!q.isReleasableDeadLetter(job)) {
-      refused.push({ jobId: id, error: "not a qdrant dead letter" });
+      refused.push({ jobId: id, error: "not a dead letter" });
     } else released.push(job);
   }
   return { released, refused };
@@ -148,13 +148,8 @@ function retryError(results: RetryResult[]): Error | undefined {
 
 const retry = defineCommand({
   use: "retry [jobID...]",
-  short: "Release retained Qdrant dead-letter jobs back to the scheduler",
-  long: `Release retained Qdrant dead-letter jobs so the runtime schedules them again.
-
-A job is dead-lettered once it exhausts its 8-attempt retry budget. During an
-extended Qdrant outage every pending reconcile job can exhaust that budget at
-the same time, stranding a whole backlog: nothing else clears the flag, and
-the entity is never indexed unless it happens to be edited again.
+  short: "Release retained dead-letter jobs back to the scheduler",
+  long: `Release retained dead-letter jobs so the runtime schedules them again.
 
 Pass explicit job IDs to release specific jobs, --all to release every dead
 letter in the current project, or --all-projects to sweep every project
@@ -165,13 +160,13 @@ without acquiring the queue lock or mutating anything.`,
     {
       type: "bool",
       name: "all",
-      usage: "Release every retained Qdrant dead letter in the current project",
+      usage: "Release every retained dead letter in the current project",
       default: false,
     },
     {
       type: "bool",
       name: "all-projects",
-      usage: "Release every retained Qdrant dead letter across all registered projects",
+      usage: "Release every retained dead letter across all registered projects",
       default: false,
     },
     {

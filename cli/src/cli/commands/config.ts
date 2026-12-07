@@ -7,9 +7,9 @@ import { goQuote, parseGoBool, parseGoFloat, parseGoInt } from "../core/gofmt.ts
 import { renderSectionHeader, renderSuccess, StyleBold, StyleDim } from "../core/plainoutput.ts";
 import { scanToken } from "./memory-support.ts";
 
-/** The Go side's `normalizedSemanticProvider` (spec ollama-only-embedding D1). */
+/** Normalize omitted or legacy "local" semantic provider to "api". */
 export function normalizedSemanticProvider(provider: string): string {
-  return provider === "" || provider === "local" ? "ollama" : provider;
+  return provider === "" || provider === "local" ? "api" : provider;
 }
 
 function isRawJson(v: object): boolean {

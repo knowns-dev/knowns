@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathsForProject } from "../../src/lspdaemon/identity.ts";
 import { applyCors, corsPreflight, TAURI_ORIGINS, trustedOrigin } from "../../src/server/cors.ts";
 import { VERSION } from "../../src/version.ts";
 import { testEnv } from "./harness.ts";
@@ -233,6 +234,127 @@ describe("knowns browser --desktop-sidecar integration", () => {
       proc.kill("SIGTERM");
       const exitCode = await proc.exited;
       expect(exitCode).toBe(0);
+    } finally {
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("desktop sidecar does not auto-spawn __lsp-daemon when opening or switching workspaces", async () => {
+    const root = mkdtempSync(join(tmpdir(), "knowns-sidecar-nolsp-"));
+    const home = join(root, "home");
+    const projA = join(root, "proj-a");
+    const projB = join(root, "proj-b");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(projA, { recursive: true });
+    mkdirSync(projB, { recursive: true });
+    // Put a TypeScript file in each workspace so LSP language detection sees an active language
+    writeFileSync(join(projA, "tsconfig.json"), "{}");
+    writeFileSync(join(projA, "index.ts"), "export const a = 1;\n");
+    writeFileSync(join(projB, "tsconfig.json"), "{}");
+    writeFileSync(join(projB, "index.ts"), "export const b = 2;\n");
+
+    const env = testEnv(home);
+    // Explicitly clear KNOWNS_LSP_DAEMON_DISABLED so we prove KNOWNS_DESKTOP_MODE=1 itself prevents auto-spawn
+    delete env.KNOWNS_LSP_DAEMON_DISABLED;
+
+    const proc = Bun.spawn(["bun", MAIN, "browser", "--desktop-sidecar"], {
+      cwd: projA,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    try {
+      const serverUrl = await waitForServerUrl(proc.stdout);
+
+      // Initialize & switch between workspaces, querying /api/status, /api/runtime/services, /api/lsp/languages
+      const initA = await fetch(`${serverUrl}/api/workspaces/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: projA, name: "Proj A" }),
+      });
+      expect(initA.status).toBe(200);
+      expect((await fetch(`${serverUrl}/api/status`)).status).toBe(200);
+      expect((await fetch(`${serverUrl}/api/runtime/services`)).status).toBe(200);
+
+      const initB = await fetch(`${serverUrl}/api/workspaces/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: projB, name: "Proj B" }),
+      });
+      expect(initB.status).toBe(200);
+      expect((await fetch(`${serverUrl}/api/status`)).status).toBe(200);
+      expect((await fetch(`${serverUrl}/api/runtime/services`)).status).toBe(200);
+
+      // Neither project should have had an LSP daemon directory or socket created
+      const savedHome = process.env.HOME;
+      process.env.HOME = home;
+      try {
+        expect(existsSync(pathsForProject(projA).statePath)).toBe(false);
+        expect(existsSync(pathsForProject(projA).socketPath)).toBe(false);
+        expect(existsSync(pathsForProject(projB).statePath)).toBe(false);
+        expect(existsSync(pathsForProject(projB).socketPath)).toBe(false);
+      } finally {
+        if (savedHome === undefined) delete process.env.HOME;
+        else process.env.HOME = savedHome;
+      }
+
+      // Also verify opt-in SQLite search status & settings endpoints work with zero external deps
+      const statusRes = await fetch(`${serverUrl}/api/search/status`);
+      expect(statusRes.status).toBe(200);
+      expect(await statusRes.json()).toMatchObject({
+        enabled: false,
+        backend: "sqlite",
+        indexedCount: 0,
+        configured: false,
+      });
+
+      const putRes = await fetch(`${serverUrl}/api/search/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: true,
+          apiBase: "https://api.example.test/v1",
+          apiKey: "sk-test-1234567890",
+          model: "text-embedding-3-small",
+          dimensions: 1536,
+        }),
+      });
+      expect(putRes.status).toBe(200);
+      const putJson = (await putRes.json()) as Record<string, unknown>;
+      expect(putJson).toMatchObject({
+        enabled: true,
+        backend: "sqlite",
+        configured: true,
+        hasApiKey: true,
+        apiBase: "https://api.example.test/v1",
+        model: "text-embedding-3-small",
+        dimensions: 1536,
+      });
+      // API key is masked and never returned in plaintext
+      expect(String(putJson.apiKey)).not.toContain("1234567890");
+      expect(String(putJson.apiKey)).toContain("••••");
+
+      // Re-saving without apiKey preserves the stored key
+      const putRes2 = await fetch(`${serverUrl}/api/search/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: false,
+          apiKey: putJson.apiKey,
+        }),
+      });
+      expect(putRes2.status).toBe(200);
+      expect(await putRes2.json()).toMatchObject({
+        enabled: false,
+        hasApiKey: true,
+        configured: true,
+      });
+
+      proc.kill("SIGTERM");
+      expect(await proc.exited).toBe(0);
     } finally {
       if (proc.exitCode === null) proc.kill("SIGKILL");
       rmSync(root, { recursive: true, force: true });

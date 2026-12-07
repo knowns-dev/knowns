@@ -133,32 +133,19 @@ export function defaultRuntimeWatchSettings(): Required<RuntimeWatchSettings> {
 
 // --- Semantic search ------------------------------------------------------------------------
 
-export const SEMANTIC_VECTOR_BACKEND_QDRANT = "qdrant";
 export const SEMANTIC_VECTOR_BACKEND_SQLITE = "sqlite";
 export const SEMANTIC_VECTOR_BACKEND_NONE = "none";
-export const SEMANTIC_VECTOR_STORE_MODE_MANAGED = "managed";
-export const SEMANTIC_VECTOR_STORE_MODE_EXTERNAL = "external";
-export const SEMANTIC_VECTOR_STORE_INSTALL_LAZY = "lazy";
-export const SEMANTIC_VECTOR_STORE_INSTALL_NOW = "now";
+export const SEMANTIC_VECTOR_STORE_MODE_EMBEDDED = "embedded";
 
 export const DEFAULT_SEMANTIC_VECTOR_SCHEMA_VERSION = 1;
-export const DEFAULT_SEMANTIC_VECTOR_BACKEND = SEMANTIC_VECTOR_BACKEND_QDRANT;
-export const DEFAULT_SEMANTIC_VECTOR_MODE = SEMANTIC_VECTOR_STORE_MODE_MANAGED;
-export const DEFAULT_SEMANTIC_VECTOR_INSTALL = SEMANTIC_VECTOR_STORE_INSTALL_LAZY;
-export const DEFAULT_SEMANTIC_MANAGED_ROOT = "~/.knowns/runtime/qdrant";
-export const DEFAULT_SEMANTIC_VECTOR_RETENTION_GENERATIONS = 1;
-export const DEFAULT_SEMANTIC_VECTOR_RETENTION_TTL = "72h";
+export const DEFAULT_SEMANTIC_VECTOR_BACKEND = SEMANTIC_VECTOR_BACKEND_SQLITE;
+export const DEFAULT_SEMANTIC_VECTOR_MODE = SEMANTIC_VECTOR_STORE_MODE_EMBEDDED;
 
 export const ENV_SEMANTIC_VECTOR_ENABLED = "KNOWNS_SEMANTIC_VECTOR_ENABLED";
 export const ENV_SEMANTIC_VECTOR_BACKEND = "KNOWNS_SEMANTIC_VECTOR_BACKEND";
-export const ENV_SEMANTIC_VECTOR_MODE = "KNOWNS_SEMANTIC_VECTOR_MODE";
-export const ENV_SEMANTIC_VECTOR_INSTALL = "KNOWNS_SEMANTIC_VECTOR_INSTALL";
-export const ENV_SEMANTIC_VECTOR_MANAGED_ROOT = "KNOWNS_SEMANTIC_VECTOR_MANAGED_ROOT";
-export const ENV_QDRANT_URL = "KNOWNS_QDRANT_URL";
-export const ENV_SEMANTIC_QDRANT_URL = "KNOWNS_SEMANTIC_QDRANT_URL";
 
 export const semanticVectorStoreRetentionSettingsSchema = z.looseObject({
-  /** undefined inherits the default; an explicit 0 disables rollback retention. */
+  /** Legacy retention field; preserved for config round-trips. */
   previousGenerations: int.optional(),
   previousGenerationTTL: z.string().optional(),
 });
@@ -179,8 +166,12 @@ export type SemanticVectorStoreSettings = z.infer<typeof semanticVectorStoreSett
 export const semanticSearchSettingsSchema = z.looseObject({
   enabled: z.boolean().optional(),
   model: z.string().default(""),
-  /** "ollama" or "api"; legacy "local"/empty resolves to ollama on read. */
+  /** OpenAI-compatible embedding API provider ("api"). */
   provider: z.string().optional(),
+  /** Optional inline OpenAI-compatible embeddings API base URL. */
+  apiBase: z.string().optional(),
+  /** Optional inline API key or $ENV_VAR reference (prefer machine settings or env vars). */
+  apiKey: z.string().optional(),
   /** Legacy field from the removed local backend; kept so old configs load. */
   huggingFaceId: z.string().optional(),
   dimensions: int.optional(),
@@ -189,26 +180,16 @@ export const semanticSearchSettingsSchema = z.looseObject({
 });
 export type SemanticSearchSettings = z.infer<typeof semanticSearchSettingsSchema>;
 
-export function defaultSemanticVectorStoreRetentionSettings(): Required<SemanticVectorStoreRetentionSettings> {
-  return {
-    previousGenerations: DEFAULT_SEMANTIC_VECTOR_RETENTION_GENERATIONS,
-    previousGenerationTTL: DEFAULT_SEMANTIC_VECTOR_RETENTION_TTL,
-  };
-}
-
 export function defaultSemanticVectorStoreSettings(): SemanticVectorStoreSettings {
   return {
     backend: DEFAULT_SEMANTIC_VECTOR_BACKEND,
     mode: DEFAULT_SEMANTIC_VECTOR_MODE,
-    managedRoot: DEFAULT_SEMANTIC_MANAGED_ROOT,
-    install: DEFAULT_SEMANTIC_VECTOR_INSTALL,
-    retention: defaultSemanticVectorStoreRetentionSettings(),
   };
 }
 
-/** DeclaredSemanticVectorStoreSettingsPtr: what `knowns init` writes (backend and mode only). */
+/** What `knowns init` writes when semantic search is explicitly enabled. */
 export function declaredSemanticVectorStoreSettings(): SemanticVectorStoreSettings {
-  return { backend: DEFAULT_SEMANTIC_VECTOR_BACKEND, mode: DEFAULT_SEMANTIC_VECTOR_MODE };
+  return { backend: DEFAULT_SEMANTIC_VECTOR_BACKEND };
 }
 
 export interface SemanticVectorStoreResolution {
@@ -216,10 +197,6 @@ export interface SemanticVectorStoreResolution {
   optedOut: boolean;
   backend: string;
   mode: string;
-  externalURL: string;
-  managedRoot: string;
-  install: string;
-  retention: SemanticVectorStoreRetentionSettings;
 }
 
 /** envBool: the same truthy spellings Go accepts. */
@@ -234,25 +211,12 @@ function mergeVectorStoreSettings(
   if (!src) return;
   if (src.backend) dst.backend = src.backend;
   if (src.mode) dst.mode = src.mode;
-  if (src.externalURL) dst.externalURL = src.externalURL;
-  if (src.managedRoot) dst.managedRoot = src.managedRoot;
-  if (src.install) dst.install = src.install;
-  if (src.retention) {
-    const r: SemanticVectorStoreRetentionSettings = {
-      ...(dst.retention ?? defaultSemanticVectorStoreRetentionSettings()),
-    };
-    if (src.retention.previousGenerations !== undefined) {
-      r.previousGenerations = src.retention.previousGenerations;
-    }
-    if (src.retention.previousGenerationTTL)
-      r.previousGenerationTTL = src.retention.previousGenerationTTL;
-    dst.retention = r;
-  }
 }
 
 /**
  * ResolveSemanticVectorStore: env override > project config > global settings > defaults.
- * `lookup` defaults to process.env.
+ * Embedded SQLite (`.knowns/.search/index.db`) is the only active vector store backend; legacy
+ * `"qdrant"` entries in older config files normalize to `"sqlite"`.
  */
 export function resolveSemanticVectorStore(
   project: SemanticSearchSettings | undefined,
@@ -261,7 +225,6 @@ export function resolveSemanticVectorStore(
 ): SemanticVectorStoreResolution {
   const get = (k: string) => (lookup(k) ?? "").trim();
   const vs = defaultSemanticVectorStoreSettings();
-  vs.retention = defaultSemanticVectorStoreRetentionSettings();
 
   let enabled = false;
   let optedOut = false;
@@ -281,31 +244,16 @@ export function resolveSemanticVectorStore(
   }
   v = get(ENV_SEMANTIC_VECTOR_BACKEND);
   if (v !== "") vs.backend = v.toLowerCase();
-  v = get(ENV_SEMANTIC_VECTOR_MODE);
-  if (v !== "") vs.mode = v.toLowerCase();
-  v = get(ENV_SEMANTIC_VECTOR_INSTALL);
-  if (v !== "") vs.install = v.toLowerCase();
-  v = get(ENV_SEMANTIC_VECTOR_MANAGED_ROOT);
-  if (v !== "") vs.managedRoot = v;
-  const qdrantUrl = get(ENV_QDRANT_URL);
-  const semanticUrl = get(ENV_SEMANTIC_QDRANT_URL);
-  if (qdrantUrl !== "") {
-    vs.externalURL = qdrantUrl;
-    vs.mode = SEMANTIC_VECTOR_STORE_MODE_EXTERNAL;
-  } else if (semanticUrl !== "") {
-    vs.externalURL = semanticUrl;
-    vs.mode = SEMANTIC_VECTOR_STORE_MODE_EXTERNAL;
-  }
+
+  let backend = (vs.backend ?? DEFAULT_SEMANTIC_VECTOR_BACKEND).toLowerCase();
+  // Legacy configs pointing at removed qdrant backend normalize seamlessly to embedded sqlite.
+  if (backend === "" || backend === "qdrant") backend = SEMANTIC_VECTOR_BACKEND_SQLITE;
 
   const res: SemanticVectorStoreResolution = {
     enabled,
     optedOut,
-    backend: vs.backend ?? "",
-    mode: vs.mode ?? "",
-    externalURL: vs.externalURL ?? "",
-    managedRoot: vs.managedRoot ?? "",
-    install: vs.install ?? "",
-    retention: vs.retention ?? defaultSemanticVectorStoreRetentionSettings(),
+    backend,
+    mode: SEMANTIC_VECTOR_STORE_MODE_EMBEDDED,
   };
   if (res.backend === SEMANTIC_VECTOR_BACKEND_NONE) {
     res.optedOut = true;
@@ -318,23 +266,10 @@ export function resolveSemanticVectorStore(
 export function validateVectorStore(s: SemanticSearchSettings | undefined): void {
   const vs = s?.vectorStore;
   if (!vs) return;
-  const backend = vs.backend ?? "";
-  if (!["", "qdrant", "sqlite", "none"].includes(backend)) {
+  const backend = (vs.backend ?? "").toLowerCase();
+  if (!["", "sqlite", "none", "qdrant"].includes(backend)) {
     throw new Error(
-      `settings.semanticSearch.vectorStore.backend: unsupported backend "${backend}"`,
-    );
-  }
-  const mode = vs.mode ?? "";
-  if (!["", "managed", "external"].includes(mode)) {
-    throw new Error(`settings.semanticSearch.vectorStore.mode: unsupported mode "${mode}"`);
-  }
-  if (mode === "external" && (vs.externalURL ?? "").trim() === "") {
-    throw new Error('settings.semanticSearch.vectorStore: mode "external" requires externalURL');
-  }
-  const install = vs.install ?? "";
-  if (!["", "lazy", "now"].includes(install)) {
-    throw new Error(
-      `settings.semanticSearch.vectorStore.install: unsupported install policy "${install}"`,
+      `settings.semanticSearch.vectorStore.backend: unsupported backend "${vs.backend}"`,
     );
   }
   if (vs.retention) {

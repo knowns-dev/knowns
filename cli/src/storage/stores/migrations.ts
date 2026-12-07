@@ -1,8 +1,8 @@
 // Port of internal/storage/migrations.go: versioned, idempotent project-config schema migrations
 // (spec ollama-only-embedding D10/FR-18). `knowns migrate` runs these.
 import type { Project } from "../../models/config.ts";
+import { SEMANTIC_VECTOR_BACKEND_SQLITE } from "../../models/config.ts";
 import { SCHEMA_VERSIONS } from "../../models/schema-version.ts";
-import { resolveSemanticSearch } from "./embedding-registry-defaults.ts";
 
 export interface Migration {
   /** The schema version this migration upgrades a project TO. */
@@ -14,53 +14,28 @@ export interface Migration {
 
 const q = (s: string) => JSON.stringify(s);
 
-/** Migration v1: persist the FR-3/D1 resolution of `provider: local` to the Ollama D2 default. */
-export function migrateLocalProviderToOllama(project: Project | undefined): string[] {
+/** Migration v1: normalize legacy local semantic provider fields and drop huggingFaceId. */
+export function migrateLegacySemanticConfig(project: Project | undefined): string[] {
   const ss = project?.settings.semanticSearch;
   if (!ss) return [];
-  const resolved = resolveSemanticSearch(ss);
-  if (!resolved) return [];
-
-  const same =
-    (resolved.enabled ?? false) === (ss.enabled ?? false) &&
-    resolved.model === ss.model &&
-    (resolved.provider ?? "") === (ss.provider ?? "") &&
-    (resolved.huggingFaceId ?? "") === (ss.huggingFaceId ?? "") &&
-    (resolved.dimensions ?? 0) === (ss.dimensions ?? 0) &&
-    (resolved.maxTokens ?? 0) === (ss.maxTokens ?? 0);
-  if (same) return [];
 
   const changes: string[] = [];
-  if ((resolved.provider ?? "") !== (ss.provider ?? "")) {
-    const from = ss.provider ?? "";
-    changes.push(
-      `settings.semanticSearch.provider: ${q(from === "" ? "(empty)" : from)} -> ${q(resolved.provider ?? "")}`,
-    );
+  if (ss.provider === "local") {
+    changes.push(`settings.semanticSearch.provider: ${q("local")} -> ${q("api")}`);
+    ss.provider = "api";
   }
-  if (resolved.model !== ss.model) {
-    changes.push(`settings.semanticSearch.model: ${q(ss.model)} -> ${q(resolved.model)}`);
-  }
-  if ((resolved.dimensions ?? 0) !== (ss.dimensions ?? 0)) {
-    changes.push(
-      `settings.semanticSearch.dimensions: ${ss.dimensions ?? 0} -> ${resolved.dimensions ?? 0}`,
-    );
-  }
-  if ((resolved.maxTokens ?? 0) !== (ss.maxTokens ?? 0)) {
-    changes.push(
-      `settings.semanticSearch.maxTokens: ${ss.maxTokens ?? 0} -> ${resolved.maxTokens ?? 0}`,
-    );
-  }
-  if ((resolved.huggingFaceId ?? "") !== (ss.huggingFaceId ?? "")) {
+  if ((ss.huggingFaceId ?? "") !== "") {
     changes.push(
       `settings.semanticSearch.huggingFaceId: ${q(ss.huggingFaceId ?? "")} -> (removed)`,
     );
+    delete ss.huggingFaceId;
   }
-
-  ss.provider = resolved.provider;
-  ss.model = resolved.model;
-  if (resolved.dimensions !== undefined) ss.dimensions = resolved.dimensions;
-  if (resolved.maxTokens !== undefined) ss.maxTokens = resolved.maxTokens;
-  delete ss.huggingFaceId;
+  if (ss.vectorStore?.backend === "qdrant") {
+    changes.push(
+      `settings.semanticSearch.vectorStore.backend: ${q("qdrant")} -> ${q(SEMANTIC_VECTOR_BACKEND_SQLITE)}`,
+    );
+    ss.vectorStore.backend = SEMANTIC_VECTOR_BACKEND_SQLITE;
+  }
   return changes;
 }
 
@@ -68,8 +43,8 @@ export function migrateLocalProviderToOllama(project: Project | undefined): stri
 export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
-    description: "resolve provider: local to the Ollama D2 default model and drop huggingFaceId",
-    apply: migrateLocalProviderToOllama,
+    description: "clean up legacy local/qdrant semantic search config fields",
+    apply: migrateLegacySemanticConfig,
   },
 ];
 

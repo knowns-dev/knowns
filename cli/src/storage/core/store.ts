@@ -11,7 +11,6 @@ import {
   decisionLifecycleLockPath,
   decisionMemoryMigrationLockPath,
   type LockOptions,
-  qdrantWatermarkLockPath,
   taskLifecycleLockPath,
   withDecisionLifecycleLock,
   withDecisionMemoryMigrationLock,
@@ -20,7 +19,6 @@ import {
   withHistoryEntityLock,
   withMemoryMutationLock,
   withMemoryMutationLocks,
-  withQdrantWatermarkLock,
   withSyncLocks,
   withTaskLifecycleLock,
 } from "./locks.ts";
@@ -122,7 +120,6 @@ export class Store {
     taskLifecycle: () => taskLifecycleLockPath(this.root),
     decisionLifecycle: () => decisionLifecycleLockPath(this.root),
     decisionMemoryMigration: () => decisionMemoryMigrationLockPath(this.root),
-    qdrantWatermark: () => qdrantWatermarkLockPath(this.root),
   } as const;
 
   /** WithTaskLifecycleTransaction: serialize a lifecycle mutation across processes. */
@@ -137,10 +134,6 @@ export class Store {
   /** WithDecisionMemoryMigrationLock. */
   withDecisionMemoryMigrationLock<T>(fn: () => T | Promise<T>, opts?: LockOptions) {
     return withDecisionMemoryMigrationLock(this.root, fn, opts);
-  }
-
-  withQdrantWatermarkLock<T>(fn: () => T | Promise<T>, opts?: LockOptions) {
-    return withQdrantWatermarkLock(this.root, fn, opts);
   }
 
   /** Memory mutations use the machine-level root so global memories serialize across projects. */

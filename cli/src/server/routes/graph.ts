@@ -198,17 +198,7 @@ export function registerEmbeddingModels(r: Router, app: App): void {
       } catch (e) {
         return respondError(500, errMessage(e));
       }
-      let api: Obj[] = [];
-      try {
-        const { OllamaDetector } = await import("../../search/ollama.ts");
-        const models = await new OllamaDetector("").listEmbeddingModels();
-        api = models
-          .map((m) => ({ name: m.name, dimensions: m.dimensions, source: "ollama" }))
-          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      } catch {
-        api = [];
-      }
-      return jsonResponse(200, { api, configured });
+      return jsonResponse(200, { api: [], configured });
     }),
   );
 
@@ -227,7 +217,8 @@ export function registerEmbeddingModels(r: Router, app: App): void {
       const apiKey = (body.v.apiKey as string | undefined) ?? "";
       if (apiBase === "" || model === "")
         return respondError(400, "apiBase and model are required");
-      const url = `${apiBase.endsWith("/") ? apiBase : `${apiBase}/`}embeddings`;
+      const trimmedBase = apiBase.replace(/\/+$/, "");
+      const url = trimmedBase.endsWith("/embeddings") ? trimmedBase : `${trimmedBase}/embeddings`;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (apiKey !== "") headers.Authorization = `Bearer ${apiKey}`;
       let resp: Response;

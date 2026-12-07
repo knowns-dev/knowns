@@ -12,7 +12,7 @@
 import { docHooks } from "../cli/commands/doc-hooks.ts";
 import { setSearchIndexer } from "../cli/commands/memory-support.ts";
 import { taskLifecycleSeams } from "../cli/commands/task-lifecycle.ts";
-import { buildSearchEnvironment, searchRuntimeHooks } from "../domain/searchenv/index.ts";
+import { buildSearchEnvironment } from "../domain/searchenv/index.ts";
 import {
   bestEffortIndexDecision,
   bestEffortIndexDoc,
@@ -25,7 +25,7 @@ import {
   configureBestEffort,
 } from "../runtime/index/best-effort.ts";
 import { runSqliteIndexAction } from "../runtime/index/entity.ts";
-import { enqueueReindex, goLogf } from "../runtime/queue.ts";
+import { goLogf } from "../runtime/queue.ts";
 import type { SearchEnvironment } from "../search/config.ts";
 import { SemanticNotConfiguredError } from "../search/errors.ts";
 import type { Storage } from "../storage/adapters.ts";
@@ -85,10 +85,6 @@ export function installRuntime(): void {
     env: getEnv,
     fallback: (storage, action, target) => scheduleBestEffort(storage, action, target, getEnv()),
   });
-
-  searchRuntimeHooks.enqueueReindex = (storeRoot) => {
-    enqueueReindex(storeRoot);
-  };
 
   docHooks.indexDoc = (storage, docPath) => bestEffortIndexDoc(storage, docPath);
   docHooks.removeDocID = (storage, docId, docPath) =>

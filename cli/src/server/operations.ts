@@ -81,7 +81,7 @@ interface Entry {
 
 /**
  * The daemon jobs a person asked for or would wait for: a full reindex and a full file index. The
- * rest (one task, doc or file re-indexed, Qdrant and knowledge reconciles) is queued by every edit,
+ * rest (one task, doc or file re-indexed, knowledge reconciles) is queued by every edit,
  * dozens at a time during a batch, so it is shown only when it failed.
  */
 const VISIBLE_JOB_KINDS = new Set(["reindex-search", "index-all-files"]);

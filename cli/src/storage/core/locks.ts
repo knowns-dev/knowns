@@ -4,7 +4,6 @@
 //   <root>/.search/locks/tasks.lock                      task lifecycle transactions
 //   <root>/.search/locks/decisions.lock                  decision lifecycle transitions
 //   <root>/.search/locks/decision-memory-migration.lock  decision/memory migration
-//   <root>/.search/locks/qdrant-watermarks.lock          qdrant watermark read-modify-write
 //   <globalRoot>/.search/locks/memories/<id>.lock        one memory mutation (global root!)
 //   <root>/history/locks/<type>-<id>.lock                history stream append / doc mutation
 //   <root>/history/state/lifecycle-intents.lock          lifecycle reconciler intents
@@ -29,8 +28,6 @@ export const decisionLifecycleLockPath = (root: string) =>
   join(searchLocksDir(root), "decisions.lock");
 export const decisionMemoryMigrationLockPath = (root: string) =>
   join(searchLocksDir(root), "decision-memory-migration.lock");
-export const qdrantWatermarkLockPath = (root: string) =>
-  join(searchLocksDir(root), "qdrant-watermarks.lock");
 
 /**
  * safeHistoryID: ids made only of [A-Za-z0-9_.-] are used as file names verbatim; anything else
@@ -84,14 +81,6 @@ export function withDecisionMemoryMigrationLock<T>(
   opts?: LockOptions,
 ) {
   return withFileLock(decisionMemoryMigrationLockPath(root), fn, opts);
-}
-
-export function withQdrantWatermarkLock<T>(
-  root: string,
-  fn: () => T | Promise<T>,
-  opts?: LockOptions,
-) {
-  return withFileLock(qdrantWatermarkLockPath(root), fn, opts);
 }
 
 /** One memory's mutation lock. `lockRoot` defaults to the machine-level root (~/.knowns). */

@@ -170,18 +170,18 @@ describe("a failure a later success answered (real queue)", () => {
     ({
       id,
       key,
-      kind: "reconcile-qdrant",
+      kind: "reconcile-knowledge",
       target: "x",
       requestedAt: new Date(Date.now() - 48 * HOUR).toISOString(),
       runAfter: new Date(Date.now() + 24 * HOUR - runAfterAgo).toISOString(),
       startedAt: null,
-      lastError: "ownership mismatch",
+      lastError: "transient error",
       deadLetter: true,
     }) as q.Job;
 
   test("a dead letter is listed with its failure time; a later success of the same key hides it", () => {
     q.updateQueue(root, (s) => {
-      s.jobs = [dead("d1", "reconcile-qdrant:x", HOUR)];
+      s.jobs = [dead("d1", "reconcile-knowledge:x", HOUR)];
       s.recent = [];
     });
     const [listed] = real.listJobOperations([root]);
@@ -194,8 +194,8 @@ describe("a failure a later success answered (real queue)", () => {
       s.recent = [
         {
           jobId: "later",
-          key: "reconcile-qdrant:x",
-          kind: "reconcile-qdrant",
+          key: "reconcile-knowledge:x",
+          kind: "reconcile-knowledge",
           success: true,
           completedAt: new Date().toISOString(),
           requestedAt: new Date().toISOString(),
@@ -210,8 +210,8 @@ describe("a failure a later success answered (real queue)", () => {
       s.recent = [
         {
           jobId: "other",
-          key: "reconcile-qdrant:other",
-          kind: "reconcile-qdrant",
+          key: "reconcile-knowledge:other",
+          kind: "reconcile-knowledge",
           success: true,
           completedAt: new Date().toISOString(),
           requestedAt: new Date().toISOString(),

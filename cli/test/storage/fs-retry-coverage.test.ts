@@ -12,10 +12,8 @@ const ROOTS = [
   "domain/reconcile",
   "domain/evaluation",
   "runtime/index",
-  "search/qdrant",
   "mcp/log.ts",
   "runtime/queue.ts",
-  "runtime/qdrant-endpoint.ts",
 ];
 /** The helper itself, and nothing else: new exceptions need a reason here. */
 const ALLOWED = new Set(["storage/core/fs-retry.ts"]);

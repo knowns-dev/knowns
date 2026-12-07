@@ -1,7 +1,7 @@
 // internal/server/server.go: the HTTP server behind `knowns browser`. REST routes live in
 // ./routes, SSE in ./sse.ts, the embedded UI in ./static.ts. Nothing here is imported until a
 // command that serves HTTP runs, so `--version` startup is unaffected.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadRuntimeReadiness } from "../domain/readiness/index.ts";
 import { partialOf } from "../domain/tasklifecycle/errors.ts";
@@ -15,7 +15,7 @@ import { Registry } from "../storage/stores/registry.ts";
 import { VERSION } from "../version.ts";
 import { type App, type ServerOptions, storageFor } from "./app.ts";
 import { AuthManager, authRoutes } from "./auth.ts";
-import { applyCors, corsPreflight, trustedOrigin } from "./cors.ts";
+import { applyCors, corsPreflight, isDesktopMode, trustedOrigin } from "./cors.ts";
 import { fileDismissals } from "./dismissed-operations.ts";
 import { finishApiResponse } from "./encoding.ts";
 import { goEncode } from "./gojson.ts";
@@ -286,7 +286,7 @@ export class Server {
     const { collectProjectRuntimeStatuses, lspStatusFromRuntime } = await import(
       "../lsp/project.ts"
     );
-    let statuses = await lspRuntimeStatuses(this.app, this.lspManager, storage, true);
+    let statuses = await lspRuntimeStatuses(this.app, this.lspManager, storage, !isDesktopMode());
     if (!statuses) statuses = await collectProjectRuntimeStatuses(store.projectRoot);
     const payload = buildReadiness(storage, buildSearchEnvironment(), {
       lsp: statuses.map((s) => lspStatusFromRuntime(s) as never),
@@ -491,10 +491,11 @@ export class Server {
     if (this.projectRoot) roots.add(this.projectRoot);
     const active = this.manager.getStore();
     if (active?.root) roots.add(active.projectRoot);
-    const { newClient, disabledByEnv } = await import("../lspdaemon/index.ts");
+    const { newClient, disabledByEnv, pathsForProject } = await import("../lspdaemon/index.ts");
     if (disabledByEnv()) return;
     for (const root of roots) {
       try {
+        if (isDesktopMode() && !existsSync(pathsForProject(root).tokenPath)) continue;
         const signal = AbortSignal.timeout(2000);
         await newClient(root).tryReleaseLease(signal, "webui");
       } catch {

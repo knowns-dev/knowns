@@ -27,7 +27,6 @@ import {
 
 const TITLES: Record<string, string> = {
   "reindex-search": "Rebuilding the search index",
-  "reconcile-qdrant": "Syncing the Qdrant index",
   "reconcile-knowledge": "Checking edited knowledge files",
   "semantic-search": "Running a semantic search",
   "index-task": "Indexing a task",
@@ -332,7 +331,7 @@ export async function cancelJobOperation(
   return "cancelled";
 }
 
-/** Re-runs a failed or cancelled job: a dead-lettered Qdrant job is released, a reindex is queued again. */
+/** Re-runs a failed or cancelled job: a dead-lettered job is released, a reindex is queued again. */
 export async function retryJobOperation(projectRoot: string, jobId: string): Promise<boolean> {
   try {
     const job = loadQueueCached(projectRoot).jobs.find((j) => j.id === jobId);

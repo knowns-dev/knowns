@@ -6,16 +6,11 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { LanguageRuntimeStatus } from "../../lsp/types.ts";
 import { type Project, resolveSkillsScope } from "../../models/config.ts";
-import {
-  OllamaState,
-  ollamaStateGuidance,
-} from "../../storage/stores/embedding-registry-defaults.ts";
 import type { Payload } from "../readiness/index.ts";
 import { lookPath as lookPathEnv } from "../setup/env.ts";
 import type { Status as RuntimeHookStatus } from "../setup/runtimeinstall.ts";
 import { type DoctorProject, skippedForMissingProject } from "./foundation.ts";
 import type { Checker, CheckOutcome, Evidence } from "./model.ts";
-import { type QdrantSnapshot, qdrantCheckers } from "./qdrant-checks.ts";
 
 /** The slice of a service status the search.model check reads. */
 export interface ServiceStatusLike {
@@ -40,7 +35,6 @@ export interface LocalDeps {
   exists: (path: string) => boolean;
   lookPath: (name: string) => string | undefined;
   readFile: (path: string) => string;
-  qdrant: (signal: AbortSignal) => Promise<QdrantSnapshot>;
   /** Overrides $HOME for the "~" rewrite of global skill paths. */
   home?: () => string;
 }
@@ -72,7 +66,6 @@ export interface LocalState {
   readiness: () => Payload;
   embedding: () => ServiceStatusLike[];
   runtimeHooks: () => RuntimeHookStatus[];
-  qdrant: (signal: AbortSignal) => Promise<QdrantSnapshot>;
 }
 
 export function newLocalState(deps: LocalDeps): LocalState {
@@ -83,17 +76,12 @@ export function newLocalState(deps: LocalDeps): LocalState {
   const readiness = new Memo(deps.readiness);
   const embedding = new Memo(deps.embedding);
   const hooks = new Memo(deps.runtimeHooks);
-  let qdrant: Promise<QdrantSnapshot> | undefined;
   return {
     deps,
     config: () => config.get(),
     readiness: () => readiness.get(),
     embedding: () => embedding.get(),
     runtimeHooks: () => hooks.get(),
-    qdrant: (signal) => {
-      qdrant ??= deps.qdrant(signal);
-      return qdrant;
-    },
   };
 }
 
@@ -103,7 +91,7 @@ const subsystemDisabled = (summary: string, reason: string): CheckOutcome => ({
   skipReason: reason,
 });
 
-const providerName = (p: string | undefined): string => (p === undefined || p === "" ? "local" : p);
+const providerName = (p: string | undefined): string => (p === undefined || p === "" ? "api" : p);
 
 function semanticSettings(state: LocalState) {
   return state.config().settings.semanticSearch;
@@ -226,20 +214,6 @@ function searchCheckers(state: LocalState): Checker[] {
           };
         }
         const provider = providerName(s.provider);
-        if (provider === "ollama" && state.deps.lookPath("ollama") === undefined) {
-          const guidance = ollamaStateGuidance(OllamaState.NotInstalled, s.model);
-          return {
-            status: "warn",
-            summary: "Ollama is configured but is not installed",
-            evidence: {
-              model: s.model,
-              provider,
-              installed: false,
-              errorCode: "provider_binary_missing",
-            },
-            remediation: { description: guidance.description, command: guidance.command },
-          };
-        }
         const embedding = state.embedding().find((x) => x.type === "embedding");
         if (!embedding) {
           return {
@@ -273,10 +247,7 @@ function searchCheckers(state: LocalState): Checker[] {
         }
         return {
           status: "pass",
-          summary:
-            provider === "ollama"
-              ? "Configured semantic model is registered"
-              : "Configured semantic model is available",
+          summary: "Configured semantic model is available",
           evidence,
         };
       },
@@ -371,7 +342,7 @@ function searchCheckers(state: LocalState): Checker[] {
       },
     },
   ];
-  return [...checkers, ...qdrantCheckers(state)];
+  return checkers;
 }
 
 // --- runtime and LSP ------------------------------------------------------------------------------

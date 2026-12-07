@@ -43,6 +43,7 @@ const SEMANTIC_SEARCH: Spec = [
   ["enabled", "bool"],
   ["model", { req: "" }],
   ["provider", "str"],
+  ["apiBase", "str"],
   ["huggingFaceId", "str"],
   ["dimensions", "int"],
   ["maxTokens", "int"],
