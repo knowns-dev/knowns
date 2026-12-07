@@ -36,7 +36,7 @@ function PriorityBars({ priority }: { priority: string }) {
 }
 
 /**
- * Crisp 3-row Multica/kn-visual Board task card:
+ * Crisp 3-row Board task card:
  * - Row 1: subtle priority bars + monospace task ID (left), tabular AC progress (right)
  * - Row 2: 2-line clamped title (full description stays in TaskDetailSheet)
  * - Row 3: assignee or at most 1 clean context tag/spec slug (left), quiet relative time (right)

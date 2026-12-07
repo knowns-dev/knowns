@@ -1,5 +1,5 @@
 // The Tasks board, on Knowns UI's KanbanBoard: keyboard and touch drag that saves status and order,
-// swimlanes per assignee that reassign, quick add, canonical 5-status columns, and Multica-style cards.
+// swimlanes per assignee that reassign, quick add, canonical 5-status columns, and compact 3-row cards.
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Columns3 } from "lucide-react";
 import type { Task, TaskStatus } from "@/ui/models/task";

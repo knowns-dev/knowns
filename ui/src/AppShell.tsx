@@ -27,6 +27,7 @@ import {
 import { buildTrayRecentProjects } from "./lib/onboardingFlow";
 import { ArrowUpRight, Loader2, X } from "lucide-react";
 import { ThemeContext } from "./App";
+import { cn } from "./lib/utils";
 import { EASE, MOTION } from "@/ui/lib/knowns/motion-utils";
 
 // Retry wrapper for lazy imports — auto-reloads when chunks are stale after a deploy.
@@ -100,6 +101,8 @@ export default function AppShell() {
 	const { config, refetch: refetchConfig } = useConfig();
 	const { currentTaskId, closeTask } = useGlobalTask();
 	const { isDesktop } = useUiMode();
+	const isMacDesktop =
+		isDesktop && typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
 	const navigate = useNavigate();
 	const location = useRouterState({ select: (state) => state.location });
 	const [directTask, setDirectTask] = useState<Task | null>(null);
@@ -446,7 +449,33 @@ export default function AppShell() {
 				</div>
 			)}
 			{projectActive === true && (
-			<SidebarProvider storageKey={SIDEBAR_STORAGE_KEY} defaultCollapsed={sidebarStartsCollapsed} className="h-dvh overflow-hidden">
+			<SidebarProvider
+				storageKey={SIDEBAR_STORAGE_KEY}
+				defaultCollapsed={sidebarStartsCollapsed}
+				className={cn("h-dvh overflow-hidden", isMacDesktop && "flex-col")}
+			>
+				{isMacDesktop && (
+					<header
+						data-tauri-drag-region=""
+						className="flex h-10 w-full shrink-0 items-center gap-2 border-b border-border/50 bg-background pl-[78px] pr-3 select-none"
+					>
+						<SidebarTrigger labels={{ collapse: "Collapse sidebar", expand: "Expand sidebar" }} />
+						<Separator orientation="vertical" className="mr-1 h-4" />
+						<AppBreadcrumb
+							currentPage={currentPage}
+							projectName={config.name || "Knowns"}
+						/>
+						<div data-tauri-drag-region="" className="flex-1 self-stretch" />
+						<HeaderTimeTracker
+							onTaskClick={(taskId) => {
+								navigate({ to: `/tasks/${taskId}` });
+							}}
+						/>
+						<ActivityTray />
+						<NotificationBell />
+					</header>
+				)}
+				<div className={cn("flex min-h-0 flex-1 overflow-hidden", !isMacDesktop && "w-full")}>
 				<AppSidebar
 					currentPage={currentPage}
 					onSearchClick={() => setShowCommandDialog(true)}
@@ -458,13 +487,18 @@ export default function AppShell() {
 					<SidebarInset className="overflow-hidden bg-background">
 					<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
 						{updateBanner}
-						<header className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border/50 bg-background px-2 sm:gap-2 sm:px-4">
+						{!isMacDesktop && (
+						<header
+							data-tauri-drag-region={isDesktop ? "" : undefined}
+							className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border/50 bg-background px-2 sm:gap-2 sm:px-4 select-none"
+						>
 							<SidebarTrigger className="-ml-1" labels={{ collapse: "Collapse sidebar", expand: "Expand sidebar" }} />
 							<Separator orientation="vertical" className="mr-1 h-4 sm:mr-2" />
 							<AppBreadcrumb
 								currentPage={currentPage}
 								projectName={config.name || "Knowns"}
 							/>
+							<div data-tauri-drag-region={isDesktop ? "" : undefined} className="flex-1 self-stretch" />
 							<HeaderTimeTracker
 								onTaskClick={(taskId) => {
 									navigate({ to: `/tasks/${taskId}` });
@@ -473,6 +507,7 @@ export default function AppShell() {
 							<ActivityTray />
 							<NotificationBell />
 						</header>
+						)}
 
 						<div className="flex-1 w-full overflow-x-hidden flex flex-col overflow-y-auto">
 							<ErrorBoundary>
@@ -488,6 +523,7 @@ export default function AppShell() {
 					</div>
 					</main>
 					</SidebarInset>
+				</div>
 
 					<TaskCreateForm
 					isOpen={showCreateForm}

@@ -61,7 +61,7 @@ const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps>(
       ref={ref}
       kind="dialog"
       className={cn(
-        "fixed left-[50%] top-[50%] grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 bg-background p-6 text-foreground outline-none shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_12%,transparent),0_24px_64px_-16px_rgb(0_0_0/0.35)] sm:rounded-2xl",
+        "fixed left-[50%] top-[50%] grid w-full max-w-lg grid-cols-[minmax(0,1fr)] translate-x-[-50%] translate-y-[-50%] gap-4 overflow-hidden bg-background p-6 text-foreground outline-none shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_12%,transparent),0_24px_64px_-16px_rgb(0_0_0/0.35)] sm:rounded-2xl",
         className
       )}
       {...props}
