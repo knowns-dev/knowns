@@ -1,28 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, Copy, Info, Plug, RefreshCw, Sparkles, Unplug } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, Copy, RefreshCw, X } from "lucide-react";
 import {
 	integrationsApi,
 	type IntegrationId,
 	type IntegrationInfo,
 	type IntegrationStatus,
 } from "@/ui/api/client";
-import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
+import { IntegrationIcon } from "@/ui/components/atoms/IntegrationIcon";
 import { PageHeader } from "@/ui/components/ui/knowns/blocks/page-header";
 import { Button } from "@/ui/components/ui/knowns/button";
-import { Card } from "@/ui/components/ui/knowns/card";
 import { toast } from "@/ui/components/ui/sonner";
 import { writeClipboard } from "@/ui/lib/knowns/utils";
 import { formatFriendlyIntegrationError, sortIntegrations } from "@/ui/lib/onboardingFlow";
+import { cn } from "@/ui/lib/utils";
 
 interface ToolNotice {
 	kind: "restart" | "warning" | "error";
 	message: string;
 }
 
-const STATUS_BADGE: Record<IntegrationStatus, { label: string; tone: BadgeTone; dot: boolean }> = {
-	connected: { label: "Connected", tone: "success", dot: true },
-	ready: { label: "Ready to connect", tone: "info", dot: true },
-	not_installed: { label: "Not installed", tone: "neutral", dot: false },
+const STATUS_COPY: Record<IntegrationStatus, { label: string; className: string }> = {
+	connected: {
+		label: "Connected",
+		className: "text-emerald-700 dark:text-emerald-400",
+	},
+	ready: {
+		label: "Detected",
+		className: "text-muted-foreground",
+	},
+	not_installed: {
+		label: "Not installed",
+		className: "text-muted-foreground/70",
+	},
 };
 
 export default function IntegrationsPage() {
@@ -33,6 +42,7 @@ export default function IntegrationsPage() {
 	const [busyId, setBusyId] = useState<IntegrationId | null>(null);
 	const [notices, setNotices] = useState<Partial<Record<IntegrationId, ToolNotice>>>({});
 	const [copiedKey, setCopiedKey] = useState<string | null>(null);
+	const [showDetails, setShowDetails] = useState(false);
 
 	const loadIntegrations = useCallback(async () => {
 		setLoading(true);
@@ -54,7 +64,6 @@ export default function IntegrationsPage() {
 
 	const sorted = useMemo(() => sortIntegrations(integrations), [integrations]);
 	const connectedCount = useMemo(() => sorted.filter((i) => i.connected).length, [sorted]);
-	const detectedCount = useMemo(() => sorted.filter((i) => i.installed).length, [sorted]);
 
 	const handleCopy = async (key: string, text: string, label: string) => {
 		try {
@@ -69,13 +78,17 @@ export default function IntegrationsPage() {
 		}
 	};
 
-	const handleToggle = async (tool: IntegrationInfo) => {
-		setBusyId(tool.id);
+	const dismissNotice = (id: IntegrationId) => {
 		setNotices((prev) => {
 			const next = { ...prev };
-			delete next[tool.id];
+			delete next[id];
 			return next;
 		});
+	};
+
+	const handleToggle = async (tool: IntegrationInfo) => {
+		setBusyId(tool.id);
+		dismissNotice(tool.id);
 
 		try {
 			if (tool.connected) {
@@ -99,7 +112,10 @@ export default function IntegrationsPage() {
 						...prev,
 						[tool.id]: {
 							kind: "restart",
-							message: res.restartHint || res.integration.restartHint || `Restart ${tool.name} to activate Knowns.`,
+							message:
+								res.restartHint ||
+								res.integration.restartHint ||
+								`Restart ${tool.name} to activate Knowns.`,
 						},
 					}));
 				}
@@ -118,24 +134,15 @@ export default function IntegrationsPage() {
 
 	return (
 		<div className="h-full overflow-auto bg-[var(--analysis-canvas)] text-foreground">
-			<div className="mx-auto w-full max-w-4xl px-4 py-5 sm:px-6">
+			<div className="mx-auto w-full max-w-3xl px-4 py-5 sm:px-6">
 				<PageHeader
 					title="AI Connect"
-					status={{
-						label: loading
-							? "Checking tools"
-							: connectedCount > 0
-								? `${connectedCount} connected`
-								: `${detectedCount} ready`,
-						tone: connectedCount > 0 ? "success" : "info",
-						dot: true,
-					}}
-					description="Connect your AI coding tools to Knowns with one click. Existing tool settings and other MCP servers are always preserved."
+					description="Connect your AI coding tools to Knowns in one click. Existing tool settings and other MCP servers stay untouched."
 					actions={[
 						{
 							id: "refresh",
 							label: "Refresh",
-							icon: <RefreshCw className="h-4 w-4" />,
+							icon: <RefreshCw className="h-3.5 w-3.5" />,
 							disabled: loading,
 							onSelect: () => {
 								void loadIntegrations();
@@ -147,52 +154,10 @@ export default function IntegrationsPage() {
 					className="bg-transparent"
 				>
 					<div className="pt-5 space-y-4">
-						{/* Summary bar */}
-						<Card className="px-5 py-4">
-							<div className="flex flex-wrap items-baseline justify-between gap-4">
-								<div className="flex flex-wrap items-baseline gap-6">
-									<div className="flex items-baseline gap-2">
-										<span className="text-2xl font-semibold tracking-tight tabular-nums">
-											{loading ? "-" : connectedCount}
-										</span>
-										<span className="text-xs text-muted-foreground">Connected</span>
-									</div>
-									<div className="flex items-baseline gap-2">
-										<span className="text-2xl font-semibold tracking-tight tabular-nums">
-											{loading ? "-" : detectedCount}
-										</span>
-										<span className="text-xs text-muted-foreground">Detected on this computer</span>
-									</div>
-									<div className="flex items-baseline gap-2">
-										<span className="text-2xl font-semibold tracking-tight tabular-nums">
-											{loading ? "-" : sorted.length}
-										</span>
-										<span className="text-xs text-muted-foreground">Supported tools</span>
-									</div>
-								</div>
-
-								{syncedBinaryPath && (
-									<div className="flex items-center gap-2 text-xs text-muted-foreground">
-										<span className="hidden sm:inline">MCP executable:</span>
-										<code className="max-w-[240px] truncate rounded bg-muted px-2 py-0.5 font-mono text-[11px] text-foreground" title={syncedBinaryPath}>
-											{syncedBinaryPath}
-										</code>
-										<Button
-											size="xs"
-											variant="ghost"
-											aria-label="Copy MCP executable path"
-											icon={copiedKey === "binary" ? <Check className="text-emerald-600 dark:text-emerald-400" /> : <Copy />}
-											onClick={() => void handleCopy("binary", syncedBinaryPath, "MCP path")}
-										/>
-									</div>
-								)}
-							</div>
-						</Card>
-
 						{loadError && (
 							<div
 								role="alert"
-								className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
+								className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-900 dark:text-amber-200"
 							>
 								<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
 								<div className="min-w-0 flex-1">
@@ -205,126 +170,182 @@ export default function IntegrationsPage() {
 							</div>
 						)}
 
-						{/* Tool cards */}
-						{loading && sorted.length === 0 ? (
-							<div className="grid gap-3">
-								{[0, 1, 2, 3].map((idx) => (
-									<Card key={idx} className="px-5 py-4">
-										<div className="flex items-center justify-between gap-4">
-											<div className="space-y-2 flex-1">
-												<div className="h-4 w-32 rounded bg-muted animate-pulse" />
-												<div className="h-3 w-64 rounded bg-muted/70 animate-pulse" />
-											</div>
-											<div className="h-8 w-[116px] rounded-lg bg-muted animate-pulse" />
-										</div>
-									</Card>
-								))}
+						{/* Single quiet hairline-divided settings list */}
+						<section aria-label="AI coding tools" className="rounded-2xl border border-border bg-card overflow-hidden">
+							<div className="flex items-baseline justify-between border-b border-border/60 px-5 py-3">
+								<h2 className="text-[13px] font-medium text-foreground">Supported tools</h2>
+								<span className="text-xs text-muted-foreground tabular-nums">
+									{loading ? "Checking..." : `${connectedCount} of ${sorted.length} connected`}
+								</span>
 							</div>
-						) : (
-							<ul className="space-y-3" aria-label="AI coding tools">
-								{sorted.map((tool) => {
-									const statusMeta = STATUS_BADGE[tool.status];
-									const isBusy = busyId === tool.id;
-									const notice = notices[tool.id];
-									const showSteadyRestart =
-										!notice && tool.connected && tool.needsRestart && tool.restartHint;
 
-									return (
-										<li key={tool.id}>
-											<Card className="px-5 py-4 transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)">
-												<div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-													<div className="min-w-0 flex-1">
-														<div className="flex flex-wrap items-center gap-2">
-															<h2 className="text-[15px] font-semibold tracking-tight text-foreground">
-																{tool.name}
-															</h2>
-															<Badge tone={statusMeta.tone} dot={statusMeta.dot} size="sm">
-																{statusMeta.label}
-															</Badge>
-															{tool.connected && tool.skillsSynced && (
-																<Badge tone="accent" size="sm" icon={<Sparkles />}>
-																	Skills synced
-																</Badge>
+							{loading && sorted.length === 0 ? (
+								<div className="divide-y divide-border/60">
+									{[0, 1, 2, 3].map((idx) => (
+										<div key={idx} className="flex items-center justify-between gap-4 px-5 py-3.5">
+											<div className="flex items-center gap-3 flex-1 min-w-0">
+												<div className="size-7 rounded-[7px] bg-muted animate-pulse shrink-0" />
+												<div className="space-y-1.5 flex-1">
+													<div className="h-3.5 w-28 rounded bg-muted animate-pulse" />
+													<div className="h-3 w-56 rounded bg-muted/70 animate-pulse" />
+												</div>
+											</div>
+											<div className="h-8 w-[100px] rounded-[8px] bg-muted animate-pulse" />
+										</div>
+									))}
+								</div>
+							) : (
+								<ul className="divide-y divide-border/60">
+									{sorted.map((tool) => {
+										const statusMeta = STATUS_COPY[tool.status];
+										const isBusy = busyId === tool.id;
+										const notice = notices[tool.id];
+
+										return (
+											<li key={tool.id} className="px-5 py-3.5">
+												<div className="flex items-center justify-between gap-4">
+													<div className="flex min-w-0 flex-1 items-center gap-3">
+														<span
+															aria-hidden="true"
+															className={cn(
+																"inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border select-none",
+																tool.connected
+																	? "border-border bg-muted/60 text-foreground"
+																	: "border-border/70 bg-muted/30 text-foreground/85",
 															)}
-														</div>
-														<p className="mt-1 text-[13px] text-muted-foreground">
-															{tool.description}
-														</p>
-														{tool.configPath && (
-															<div className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-																<span className="shrink-0">Config:</span>
-																<code className="truncate font-mono text-[11px]" title={tool.configPath}>
-																	{tool.configPath}
-																</code>
-																<button
-																	type="button"
-																	onClick={() => void handleCopy(`cfg:${tool.id}`, tool.configPath, `${tool.name} config path`)}
-																	aria-label={`Copy ${tool.name} config path`}
-																	className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted hover:text-foreground"
-																>
-																	{copiedKey === `cfg:${tool.id}` ? (
-																		<Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-																	) : (
-																		<Copy className="h-3 w-3" />
-																	)}
-																</button>
+														>
+															<IntegrationIcon id={tool.id} className="size-4" />
+														</span>
+														<div className="min-w-0 flex-1">
+															<div className="flex items-baseline gap-2">
+																<span className="truncate text-[13.5px] font-medium text-foreground">
+																	{tool.name}
+																</span>
+																<span className={cn("shrink-0 text-xs", statusMeta.className)}>
+																	{statusMeta.label}
+																</span>
 															</div>
-														)}
+															<p className="mt-0.5 truncate text-xs text-muted-foreground">
+																{tool.description}
+															</p>
+														</div>
 													</div>
 
-													<div className="flex shrink-0 items-center sm:pl-4">
-														<Button
-															size="sm"
-															variant={tool.connected ? "secondary" : tool.installed ? "primary" : "secondary"}
-															loading={isBusy}
-															disabled={busyId !== null && !isBusy}
-															icon={tool.connected ? <Unplug /> : <Plug />}
-															onClick={() => void handleToggle(tool)}
-															className="min-w-[120px]"
-														>
-															{isBusy
-																? tool.connected
-																	? "Disconnecting"
-																	: "Connecting"
-																: tool.connected
-																	? "Disconnect"
-																	: "Connect"}
-														</Button>
-													</div>
+													<Button
+														size="sm"
+														variant={tool.connected ? "secondary" : tool.installed ? "primary" : "secondary"}
+														loading={isBusy}
+														disabled={busyId !== null && !isBusy}
+														onClick={() => void handleToggle(tool)}
+														className="min-w-[100px] shrink-0"
+													>
+														{isBusy
+															? tool.connected
+																? "Disconnecting"
+																: "Connecting"
+															: tool.connected
+																? "Disconnect"
+																: "Connect"}
+													</Button>
 												</div>
 
 												{notice && (
 													<div
 														role={notice.kind === "error" ? "alert" : "status"}
-														className={
-															notice.kind === "error"
-																? "mt-4 flex items-start gap-2.5 border-t border-border/60 pt-4 text-xs text-amber-800 dark:text-amber-300"
-																: notice.kind === "warning"
-																	? "mt-4 flex items-start gap-2.5 border-t border-border/60 pt-4 text-xs text-amber-800 dark:text-amber-300"
-																	: "mt-4 flex items-start gap-2.5 border-t border-border/60 pt-4 text-xs text-sky-700 dark:text-sky-300"
-														}
-													>
-														{notice.kind === "restart" ? (
-															<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-														) : (
-															<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+														className={cn(
+															"mt-2 flex items-start justify-between gap-2 pl-10 text-xs",
+															notice.kind === "restart"
+																? "text-muted-foreground"
+																: "text-amber-800 dark:text-amber-300",
 														)}
+													>
 														<span className="leading-relaxed">{notice.message}</span>
+														<button
+															type="button"
+															onClick={() => dismissNotice(tool.id)}
+															aria-label="Dismiss notice"
+															className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+														>
+															<X className="h-3 w-3" />
+														</button>
 													</div>
 												)}
+											</li>
+										);
+									})}
+								</ul>
+							)}
+						</section>
 
-												{showSteadyRestart && (
-													<div className="mt-4 flex items-start gap-2 border-t border-border/60 pt-4 text-xs text-muted-foreground">
-														<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-														<span>{tool.restartHint}</span>
-													</div>
-												)}
-											</Card>
-										</li>
-									);
-								})}
-							</ul>
-						)}
+						{/* Collapsed technical details disclosure for power users */}
+						<div className="rounded-2xl border border-border/70 bg-card/60 overflow-hidden">
+							<button
+								type="button"
+								onClick={() => setShowDetails((open) => !open)}
+								aria-expanded={showDetails}
+								className="flex w-full cursor-pointer items-center justify-between px-5 py-3 text-left text-xs font-medium text-muted-foreground transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:text-foreground"
+							>
+								<span>Technical details (MCP binary & config paths)</span>
+								<ChevronRight
+									className={cn(
+										"h-3.5 w-3.5 transition-transform duration-(--kn-dur-fast) ease-(--kn-ease-inout)",
+										showDetails && "rotate-90",
+									)}
+								/>
+							</button>
+
+							{showDetails && (
+								<div className="border-t border-border/60 px-5 py-4 space-y-3 text-xs">
+									{syncedBinaryPath && (
+										<div className="flex items-center justify-between gap-3">
+											<span className="shrink-0 text-muted-foreground">MCP binary</span>
+											<div className="flex min-w-0 items-center gap-1.5">
+												<code className="truncate font-mono text-[11px] text-foreground" title={syncedBinaryPath}>
+													{syncedBinaryPath}
+												</code>
+												<button
+													type="button"
+													onClick={() => void handleCopy("binary", syncedBinaryPath, "MCP path")}
+													aria-label="Copy MCP binary path"
+													className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+												>
+													{copiedKey === "binary" ? (
+														<Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+													) : (
+														<Copy className="h-3 w-3" />
+													)}
+												</button>
+											</div>
+										</div>
+									)}
+
+									<div className="border-t border-border/60 pt-3 space-y-2">
+										{sorted.map((tool) => (
+											<div key={tool.id} className="flex items-center justify-between gap-3">
+												<span className="shrink-0 text-muted-foreground">{tool.name}</span>
+												<div className="flex min-w-0 items-center gap-1.5">
+													<code className="truncate font-mono text-[11px] text-muted-foreground" title={tool.configPath}>
+														{tool.configPath}
+													</code>
+													<button
+														type="button"
+														onClick={() => void handleCopy(`cfg:${tool.id}`, tool.configPath, `${tool.name} config path`)}
+														aria-label={`Copy ${tool.name} config path`}
+														className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+													>
+														{copiedKey === `cfg:${tool.id}` ? (
+															<Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+														) : (
+															<Copy className="h-3 w-3" />
+														)}
+													</button>
+												</div>
+											</div>
+										))}
+									</div>
+								</div>
+							)}
+						</div>
 					</div>
 				</PageHeader>
 			</div>

@@ -2,19 +2,14 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import {
 	AlertTriangle,
 	ArrowRight,
-	Check,
-	CheckCircle2,
 	ChevronRight,
 	Folder,
 	FolderOpen,
 	FolderPlus,
 	Github,
-	Info,
 	Loader2,
-	Plug,
 	Plus,
 	RefreshCw,
-	Unplug,
 } from "lucide-react";
 import {
 	API_BASE,
@@ -28,10 +23,9 @@ import {
 	type IntegrationStatus,
 	type WorkspaceProject,
 } from "@/ui/api/client";
+import { IntegrationIcon } from "@/ui/components/atoms/IntegrationIcon";
 import { ThemeToggle } from "@/ui/components/atoms/ThemeToggle";
-import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
 import { Button } from "@/ui/components/ui/knowns/button";
-import { Card } from "@/ui/components/ui/knowns/card";
 import { Dialog } from "@/ui/components/ui/knowns/dialog";
 import { useUiMode } from "@/ui/contexts/UiModeContext";
 import { hasTauriIpc, openExternalUrl, pickProjectFolder } from "@/ui/lib/desktop";
@@ -49,10 +43,10 @@ interface WelcomePageProps {
 	onProjectSelected: () => void;
 }
 
-const STATUS_BADGE: Record<IntegrationStatus, { label: string; tone: BadgeTone; dot: boolean }> = {
-	connected: { label: "Connected", tone: "success", dot: true },
-	ready: { label: "Ready to connect", tone: "info", dot: true },
-	not_installed: { label: "Not installed", tone: "neutral", dot: false },
+const STATUS_TEXT: Record<IntegrationStatus, { label: string; className: string }> = {
+	connected: { label: "Connected", className: "text-emerald-700 dark:text-emerald-400" },
+	ready: { label: "Detected", className: "text-muted-foreground" },
+	not_installed: { label: "Not installed", className: "text-muted-foreground/70" },
 };
 
 // ─── Browser Folder Tree (preserved for CLI `knowns browser`) ─────────────────
@@ -454,104 +448,75 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 	const version = import.meta.env.APP_VERSION;
 
 	return (
-		<div className="relative flex min-h-screen flex-col items-center justify-center bg-background px-6 py-12">
-			{/* Top-right controls */}
-			<div className="absolute top-4 right-4 flex items-center gap-2">
-				<button
-					type="button"
-					onClick={() => void openExternalUrl("https://github.com/knowns-dev/knowns")}
-					className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-				>
-					<Github className="h-4 w-4" />
-					GitHub
-				</button>
-				{version && (
-					<button
-						type="button"
-						onClick={() => void openExternalUrl("https://knowns.sh/changelog")}
-						className="cursor-pointer text-xs font-mono text-muted-foreground transition-colors hover:text-foreground"
-					>
-						{version}
-					</button>
+		<div className="relative flex min-h-screen flex-col items-center justify-center bg-[var(--analysis-canvas)] px-6 py-12">
+			{/* Native draggable titlebar strip in Desktop mode; web links only in CLI browser */}
+			<div
+				data-tauri-drag-region={isDesktop ? "" : undefined}
+				className="absolute inset-x-0 top-0 flex h-11 items-center justify-end gap-2 px-4 select-none"
+			>
+				{!isDesktop && (
+					<>
+						<button
+							type="button"
+							onClick={() => void openExternalUrl("https://github.com/knowns-dev/knowns")}
+							className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+						>
+							<Github className="h-4 w-4" />
+							GitHub
+						</button>
+						{version && (
+							<button
+								type="button"
+								onClick={() => void openExternalUrl("https://knowns.sh/changelog")}
+								className="cursor-pointer text-xs font-mono text-muted-foreground transition-colors hover:text-foreground"
+							>
+								{version}
+							</button>
+						)}
+					</>
 				)}
 				<ThemeToggle isDark={isDark} onToggle={() => setIsDark((d) => !d)} size="sm" />
 			</div>
 
-			<div className={cn("w-full space-y-6", isDesktop ? "max-w-xl" : "max-w-lg")}>
-				{/* Header */}
-				<div className="text-center space-y-3">
-					<img
-						src={logoImage}
-						alt="Knowns"
-						className="mx-auto h-14 w-14 rounded-2xl object-contain"
-					/>
-					<div className="space-y-1">
-						<h1 className="text-2xl font-semibold tracking-tight">Knowns</h1>
-						<p className="text-sm text-muted-foreground">
-							{isDesktop
-								? "Your local project memory, ready in two quick steps."
-								: "Your project memory, always within reach."}
-						</p>
-					</div>
-				</div>
-
-				{/* Desktop 2-step onboarding */}
+			<div className="w-full max-w-[520px] space-y-5">
+				{/* Desktop: quiet native macOS/Windows launcher */}
 				{isDesktop ? (
-					<div className="space-y-6">
-						{/* Step indicator */}
-						<ol
-							aria-label="Onboarding steps"
-							className="flex items-center justify-center gap-3 text-xs"
-						>
-							<li className="flex items-center gap-2">
-								<span
-									className={cn(
-										"inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-medium tabular-nums transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)",
-										step === 1
-											? "bg-primary text-primary-foreground"
-											: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-									)}
-								>
-									{step > 1 ? <Check className="h-3 w-3" /> : "1"}
-								</span>
-								<span className={step === 1 ? "font-medium text-foreground" : "text-muted-foreground"}>
-									Pick project folder
-								</span>
-							</li>
-							<ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60" aria-hidden />
-							<li className="flex items-center gap-2">
-								<span
-									className={cn(
-										"inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-medium tabular-nums transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)",
-										step === 2
-											? "bg-primary text-primary-foreground"
-											: "bg-muted text-muted-foreground",
-									)}
-								>
-									2
-								</span>
-								<span className={step === 2 ? "font-medium text-foreground" : "text-muted-foreground"}>
-									Connect your AI tool
-								</span>
-							</li>
-						</ol>
-
+					<div className="space-y-4">
 						{step === 1 && (
-							<Card className="p-5 space-y-4">
-								<div className="space-y-1">
-									<h2 className="text-base font-semibold tracking-tight">
-										Pick your project folder
-									</h2>
-									<p className="text-[13px] text-muted-foreground">
-										Open an existing Knowns project or choose any project folder to set it up in one click.
-									</p>
+							<>
+								<div className="flex items-center justify-between gap-4">
+									<div className="flex items-center gap-3 min-w-0">
+										<img
+											src={logoImage}
+											alt="Knowns"
+											className="h-9 w-9 shrink-0 rounded-[9px] object-contain"
+										/>
+										<div className="min-w-0">
+											<h1 className="text-[19px] font-semibold tracking-tight text-foreground leading-tight">
+												Knowns
+											</h1>
+											<p className="text-xs text-muted-foreground">
+												Open a project folder to begin.
+											</p>
+										</div>
+									</div>
+									<Button
+										size="sm"
+										variant="primary"
+										icon={<FolderPlus />}
+										loading={pickingFolder || loadingIntegrations}
+										onClick={() => void handleNativePickFolder()}
+										className="shrink-0"
+									>
+										Open folder
+									</Button>
 								</div>
 
 								{folderWarning && (
 									<div
 										role="alert"
 										data-testid="blocked-folder-warning"
-										className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 text-[13px] text-amber-900 dark:text-amber-200"
+										className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-900 dark:text-amber-200"
 									>
 										<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
 										<div className="min-w-0 flex-1 space-y-1">
@@ -561,37 +526,15 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 									</div>
 								)}
 
-								<div className="flex flex-wrap items-center gap-2">
-									<Button
-										size="md"
-										variant="primary"
-										icon={<FolderPlus />}
-										loading={pickingFolder || loadingIntegrations}
-										onClick={() => void handleNativePickFolder()}
-										className="flex-1 sm:flex-none min-w-[200px]"
-									>
-										Choose project folder
-									</Button>
-									{!hasTauriIpc() && (
-										<Button
-											size="md"
-											variant="secondary"
-											onClick={() => setShowBrowserFallback((open) => !open)}
-										>
-											{showBrowserFallback ? "Hide folder browser" : "Browse folders"}
-										</Button>
-									)}
-								</div>
-
-								{showBrowserFallback && !hasTauriIpc() && (
-									<div className="rounded-xl border overflow-hidden max-h-64 overflow-y-auto">
+								{!hasTauriIpc() && showBrowserFallback && (
+									<div className="rounded-2xl border border-border bg-card overflow-hidden max-h-64 overflow-y-auto">
 										<FolderTree onSelect={handleOpenSelectedPath} />
 									</div>
 								)}
 
-								{/* Recent projects */}
-								<div className="mt-4 border-t border-border/60 pt-4 space-y-2">
-									<div className="flex items-center justify-between">
+								{/* Single flat hairline surface for recent projects (no box-in-box) */}
+								<section className="rounded-2xl border border-border bg-card overflow-hidden">
+									<div className="flex items-center justify-between border-b border-border/60 px-4 py-2.5">
 										<span className="text-xs font-medium text-muted-foreground">
 											Recent projects
 										</span>
@@ -615,30 +558,33 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 									</div>
 
 									{scanning ? (
-										<div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
-											<Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking recent projects...
+										<div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+											<Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking projects...
 										</div>
 									) : projects.length === 0 ? (
-										<p className="py-3 text-xs text-muted-foreground">
-											No recent projects yet. Click Choose project folder above to get started.
-										</p>
+										<div className="px-4 py-8 text-center">
+											<p className="text-[13px] font-medium text-foreground">No projects yet</p>
+											<p className="mt-1 text-xs text-muted-foreground">
+												Click Open folder above to add an existing repo or initialize a new folder.
+											</p>
+										</div>
 									) : (
-										<ul className="divide-y divide-border/60 rounded-xl border overflow-hidden">
-											{projects.slice(0, 5).map((p) => (
+										<ul className="divide-y divide-border/60">
+											{projects.slice(0, 6).map((p) => (
 												<li key={p.id}>
 													<button
 														type="button"
-														className="flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50 disabled:opacity-50"
+														className="flex w-full cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50 disabled:opacity-50"
 														onClick={() => void handleSwitchById(p)}
 														disabled={switching === p.id || loadingIntegrations}
 													>
 														{switching === p.id ? (
 															<Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
 														) : (
-															<FolderOpen className="h-4 w-4 shrink-0 text-primary" />
+															<FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
 														)}
 														<div className="min-w-0 flex-1">
-															<div className="truncate text-sm font-medium">{p.name}</div>
+															<div className="truncate text-[13.5px] font-medium text-foreground">{p.name}</div>
 															<div
 																className="truncate font-mono text-[11px] text-muted-foreground"
 																title={p.path}
@@ -646,119 +592,133 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 																{p.path}
 															</div>
 														</div>
-														<ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+														<ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/70" />
 													</button>
 												</li>
 											))}
 										</ul>
 									)}
-								</div>
-							</Card>
+								</section>
+							</>
 						)}
 
 						{step === 2 && (
-							<Card className="p-5 space-y-4">
-								<div className="flex flex-wrap items-start justify-between gap-2">
-									<div className="space-y-1">
-										<h2 className="text-base font-semibold tracking-tight">
+							<>
+								<div className="flex items-center justify-between gap-4">
+									<div className="min-w-0">
+										<h1 className="text-[19px] font-semibold tracking-tight text-foreground leading-tight">
 											Connect your AI tool
-										</h2>
-										<p className="text-[13px] text-muted-foreground">
-											Give your AI coding tool access to this project's tasks, docs, and memory.
+										</h1>
+										<p className="mt-1 text-xs text-muted-foreground">
+											{readyProject
+												? `Project ready: ${readyProject.name}. Connect an AI coding tool in one click.`
+												: "Connect an AI coding tool so it can read your project context."}
 										</p>
 									</div>
-									{readyProject && (
-										<Badge tone="success" size="sm" icon={<CheckCircle2 />}>
-											{readyProject.name}
-										</Badge>
-									)}
 								</div>
 
-								<ul className="divide-y divide-border/60 rounded-xl border overflow-hidden">
-									{integrations.map((tool) => {
-										const statusMeta = STATUS_BADGE[tool.status];
-										const isBusy = busyIntegrationId === tool.id;
-										const notice = integrationNotices[tool.id];
-										return (
-											<li key={tool.id} className="px-4 py-3">
-												<div className="flex items-center justify-between gap-3">
-													<div className="min-w-0 flex-1">
-														<div className="flex flex-wrap items-center gap-2">
-															<span className="text-sm font-medium text-foreground">
-																{tool.name}
+								<section className="rounded-2xl border border-border bg-card overflow-hidden">
+									<ul className="divide-y divide-border/60">
+										{integrations.map((tool) => {
+											const statusMeta = STATUS_TEXT[tool.status];
+											const isBusy = busyIntegrationId === tool.id;
+											const notice = integrationNotices[tool.id];
+											return (
+												<li key={tool.id} className="px-4 py-3">
+													<div className="flex items-center justify-between gap-3">
+														<div className="flex min-w-0 flex-1 items-center gap-3">
+															<span
+																aria-hidden="true"
+																className="inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border/70 bg-muted/30 text-foreground/85 select-none"
+															>
+																<IntegrationIcon id={tool.id} className="size-4" />
 															</span>
-															<Badge tone={statusMeta.tone} dot={statusMeta.dot} size="sm">
-																{statusMeta.label}
-															</Badge>
+															<div className="min-w-0 flex-1">
+																<div className="flex items-baseline gap-2">
+																	<span className="truncate text-[13.5px] font-medium text-foreground">
+																		{tool.name}
+																	</span>
+																	<span className={cn("shrink-0 text-xs", statusMeta.className)}>
+																		{statusMeta.label}
+																	</span>
+																</div>
+																<p className="mt-0.5 truncate text-xs text-muted-foreground">
+																	{tool.description}
+																</p>
+															</div>
 														</div>
-														<p className="mt-0.5 truncate text-xs text-muted-foreground">
-															{tool.description}
-														</p>
+														<Button
+															size="sm"
+															variant={tool.connected ? "secondary" : tool.installed ? "primary" : "secondary"}
+															loading={isBusy}
+															disabled={busyIntegrationId !== null && !isBusy}
+															onClick={() => void handleToggleIntegration(tool)}
+															className="min-w-[100px] shrink-0"
+														>
+															{isBusy
+																? tool.connected
+																	? "Disconnecting"
+																	: "Connecting"
+																: tool.connected
+																	? "Disconnect"
+																	: "Connect"}
+														</Button>
 													</div>
-													<Button
-														size="sm"
-														variant={tool.connected ? "secondary" : tool.installed ? "primary" : "secondary"}
-														loading={isBusy}
-														disabled={busyIntegrationId !== null && !isBusy}
-														icon={tool.connected ? <Unplug /> : <Plug />}
-														onClick={() => void handleToggleIntegration(tool)}
-														className="min-w-[116px]"
-													>
-														{isBusy
-															? tool.connected
-																? "Disconnecting"
-																: "Connecting"
-															: tool.connected
-																? "Disconnect"
-																: "Connect"}
-													</Button>
-												</div>
 
-												{notice && (
-													<div
-														role={notice.kind === "error" ? "alert" : "status"}
-														className={cn(
-															"mt-2 flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs",
-															notice.kind === "restart"
-																? "bg-sky-500/10 text-sky-700 dark:text-sky-300"
-																: "bg-amber-500/10 text-amber-800 dark:text-amber-300",
-														)}
-													>
-														{notice.kind === "restart" ? (
-															<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-														) : (
-															<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-														)}
-														<span>{notice.message}</span>
-													</div>
-												)}
-											</li>
-										);
-									})}
-								</ul>
+													{notice && (
+														<div
+															role={notice.kind === "error" ? "alert" : "status"}
+															className={cn(
+																"mt-2 pl-10 text-xs",
+																notice.kind === "restart"
+																	? "text-muted-foreground"
+																	: "text-amber-800 dark:text-amber-300",
+															)}
+														>
+															{notice.message}
+														</div>
+													)}
+												</li>
+											);
+										})}
+									</ul>
+								</section>
 
-								<div className="mt-4 flex items-center justify-between gap-3 border-t border-border/60 pt-4">
+								<div className="flex items-center justify-between gap-3 pt-1">
 									<span className="text-xs text-muted-foreground">
 										{connectedCount > 0
-											? `${connectedCount} tool${connectedCount === 1 ? "" : "s"} connected. You can manage tools anytime in AI Connect.`
-											: "You can connect an AI tool later from the AI Connect sidebar."}
+											? `${connectedCount} connected. Manage anytime in AI Connect.`
+											: "You can connect tools later in AI Connect."}
 									</span>
 									<Button
 										size="sm"
 										variant={connectedCount > 0 ? "primary" : "secondary"}
 										iconRight={<ArrowRight />}
 										onClick={onProjectSelected}
-										className="min-w-[148px]"
+										className="min-w-[136px]"
 									>
-										{connectedCount > 0 ? "Continue to workspace" : "Skip for now"}
+										{connectedCount > 0 ? "Open workspace" : "Skip for now"}
 									</Button>
 								</div>
-							</Card>
+							</>
 						)}
 					</div>
 				) : (
 					/* Browser mode (CLI `knowns browser`) */
 					<>
+						<div className="text-center space-y-3">
+							<img
+								src={logoImage}
+								alt="Knowns"
+								className="mx-auto h-14 w-14 rounded-2xl object-contain"
+							/>
+							<div className="space-y-1">
+								<h1 className="text-2xl font-semibold tracking-tight">Knowns</h1>
+								<p className="text-sm text-muted-foreground">
+									Your project memory, always within reach.
+								</p>
+							</div>
+						</div>
 						<div className="flex gap-1 border-b">
 							{(["saved", "browse"] as const).map((t) => (
 								<button

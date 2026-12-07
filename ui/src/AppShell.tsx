@@ -1,32 +1,43 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, lazy, Suspense } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import type { Task } from "./models/task";
-import { api, getProjectStatus, workspaceApi } from "./api/client";
+import { api, getProjectStatus, workspaceApi, WorkspaceInitError } from "./api/client";
 import { useSSEEvent } from "./contexts/SSEContext";
-import { AppSidebar, TaskCreateForm, SearchCommandDialog, NotificationBell, TaskDetailSheet } from "./components/organisms";
+import { HubSidebar, TaskCreateForm, SearchCommandDialog, NotificationBell, TaskDetailSheet } from "./components/organisms";
 import { WorkspacePicker } from "./components/organisms/WorkspacePicker";
 import { WelcomePage } from "./pages/WelcomePage";
 import { ErrorBoundary } from "./components/atoms";
 import { HeaderTimeTracker } from "./components/molecules";
 import { AppBreadcrumb } from "./components/molecules/AppBreadcrumb";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "./components/ui/knowns/blocks/sidebar/sidebar";
+import { Dialog as ConfirmDialog } from "./components/ui/knowns/dialog";
+import { Button as KnButton } from "./components/ui/knowns/button";
 import { SIDEBAR_STORAGE_KEY, rememberedSidebarCollapsed } from "./components/organisms/sidebarStorage";
 import { Separator } from "./components/ui/separator";
-import { Toaster } from "./components/ui/sonner";
+import { Toaster, toast } from "./components/ui/sonner";
 import { ActivityTray } from "./components/organisms/activityTray/ActivityTray";
 import { useConfig } from "./contexts/ConfigContext";
 import { useGlobalTask } from "./contexts/GlobalTaskContext";
+import { useHub } from "./contexts/HubContext";
 import { useUiMode } from "./contexts/UiModeContext";
 import {
 	checkForUpdates,
+	hasTauriIpc,
 	listenSwitchProject,
 	openExternalUrl,
+	pickProjectFolder,
 	updateRecentProjects,
 	type UpdateCheckResult,
 } from "./lib/desktop";
-import { buildTrayRecentProjects } from "./lib/onboardingFlow";
+import {
+	buildTrayRecentProjects,
+	checkBlockedSystemFolder,
+	extractFolderName,
+	isNotInitializedSwitchError,
+} from "./lib/onboardingFlow";
 import { ArrowUpRight, Loader2, X } from "lucide-react";
 import { ThemeContext } from "./App";
+import { cn } from "./lib/utils";
 import { EASE, MOTION } from "@/ui/lib/knowns/motion-utils";
 
 // Retry wrapper for lazy imports — auto-reloads when chunks are stale after a deploy.
@@ -99,7 +110,10 @@ function getTaskIdFromLocation(pathname: string, searchStr: string, page?: strin
 export default function AppShell() {
 	const { config, refetch: refetchConfig } = useConfig();
 	const { currentTaskId, closeTask } = useGlobalTask();
+	const { activeProjectId, switchProject, refreshSummary } = useHub();
 	const { isDesktop } = useUiMode();
+	const isMacDesktop =
+		isDesktop && typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
 	const navigate = useNavigate();
 	const location = useRouterState({ select: (state) => state.location });
 	const [directTask, setDirectTask] = useState<Task | null>(null);
@@ -112,6 +126,8 @@ export default function AppShell() {
 	const [showCreateForm, setShowCreateForm] = useState(false);
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
 	const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
+	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
+	const [initializingProject, setInitializingProject] = useState(false);
 	// Read once, so the sidebar mounts as the remembered rail instead of animating to it.
 	const [sidebarStartsCollapsed] = useState(rememberedSidebarCollapsed);
 	const [isDark, setIsDark] = useState(() => {
@@ -191,6 +207,22 @@ export default function AppShell() {
 		void syncTrayRecentProjects();
 	}, [isDesktop, projectActive, config.name, syncTrayRecentProjects]);
 
+	const refreshProjectStatus = useCallback(async () => {
+		try {
+			const status = await getProjectStatus();
+			setProjectActive(status.active);
+			if (status.projectPath) setActiveProjectPath(status.projectPath);
+			if (status.version) setServerVersion(status.version);
+		} catch {
+			// Keep existing active state on transient refresh failure.
+		}
+	}, []);
+
+	const refreshAfterWorkspaceSwitch = useCallback(async () => {
+		closeTask();
+		await Promise.all([refreshProjectStatus(), refetchConfig(), refreshSummary()]);
+	}, [closeTask, refetchConfig, refreshProjectStatus, refreshSummary]);
+
 	// Listen for Recent Project clicks from the macOS Menu Bar / Windows System Tray.
 	useEffect(() => {
 		if (!isDesktop) return;
@@ -200,18 +232,19 @@ export default function AppShell() {
 		void listenSwitchProject(async ({ id, path }) => {
 			try {
 				if (id) {
-					await workspaceApi.switchProject(id);
-				} else if (path) {
-					await workspaceApi.switchByPath(path);
-				} else {
+					await switchProject(id);
+					await refreshProjectStatus();
 					return;
 				}
-				window.location.reload();
+				if (path) {
+					await workspaceApi.switchByPath(path);
+					await refreshAfterWorkspaceSwitch();
+				}
 			} catch {
 				if (path) {
 					try {
 						await workspaceApi.switchByPath(path);
-						window.location.reload();
+						await refreshAfterWorkspaceSwitch();
 					} catch {
 						// Ignore invalid tray target
 					}
@@ -229,7 +262,7 @@ export default function AppShell() {
 			active = false;
 			unsubscribe?.();
 		};
-	}, [isDesktop]);
+	}, [isDesktop, switchProject, refreshProjectStatus, refreshAfterWorkspaceSwitch]);
 
 	// Non-blocking startup update check in Desktop mode (silent on offline or error).
 	useEffect(() => {
@@ -258,7 +291,10 @@ export default function AppShell() {
 		}
 		const controller = new AbortController();
 		directRequestRef.current = { generation, controller };
-		api.getTask(requestedDirectTaskId, { signal: controller.signal })
+		api.getTask(requestedDirectTaskId, {
+			signal: controller.signal,
+			...(activeProjectId ? { projectId: activeProjectId } : {}),
+		})
 			.then((task) => {
 				if (directRequestRef.current.generation === generation) setDirectTask(task);
 			})
@@ -266,25 +302,74 @@ export default function AppShell() {
 				if (!(error instanceof DOMException && error.name === "AbortError")) setDirectTask(null);
 			});
 		return () => controller.abort();
-	}, [requestedDirectTaskId]);
+	}, [requestedDirectTaskId, activeProjectId]);
 
 	// After the sheet or a form changed a task, reload the open one next to the list.
 	const refreshDirectTask = useCallback(() => {
 		if (!requestedDirectTaskId) return;
-		api.getTask(requestedDirectTaskId).then((task) => setDirectTask((cur) => (cur?.id === task.id ? task : cur))).catch(() => {});
-	}, [requestedDirectTaskId]);
+		api
+			.getTask(requestedDirectTaskId, activeProjectId ? { projectId: activeProjectId } : undefined)
+			.then((task) => setDirectTask((cur) => (cur?.id === task.id ? task : cur)))
+			.catch(() => {});
+	}, [requestedDirectTaskId, activeProjectId]);
 
 	useSSEEvent("tasks:updated", ({ task }) => {
 		setDirectTask((current) => (current?.id === task.id ? task : current));
 	});
 
-	// Handle workspace switch — full page reload for clean state.
-	// Skip auto-reload while WelcomePage onboarding is open so Step 2 (AI Connect) can finish.
+	// Handle workspace switch in-place without a full browser reload.
+	// Skip while WelcomePage onboarding is open so Step 2 (AI Connect) can finish.
 	useSSEEvent("refresh", (data) => {
 		if (data?.reason === "workspace-switch" && projectActive === true) {
-			window.location.reload();
+			void refreshProjectStatus();
 		}
-	}, [projectActive]);
+	}, [projectActive, refreshProjectStatus]);
+
+	const handleAddProject = useCallback(async () => {
+		if (isDesktop && hasTauriIpc()) {
+			const picked = await pickProjectFolder();
+			if (!picked) return;
+			const precheck = checkBlockedSystemFolder(picked);
+			if (precheck.blocked) {
+				toast.error(
+					precheck.message ||
+						"System and top-level personal folders cannot be initialized as Knowns projects.",
+				);
+				return;
+			}
+			try {
+				await workspaceApi.switchByPath(picked);
+				await refreshAfterWorkspaceSwitch();
+			} catch (err) {
+				if (isNotInitializedSwitchError(err)) {
+					setPendingInitPath(picked);
+				} else {
+					toast.error(err instanceof Error ? err.message : "Could not open folder.");
+				}
+			}
+			return;
+		}
+		setShowWorkspacePicker(true);
+	}, [isDesktop, refreshAfterWorkspaceSwitch]);
+
+	const handleConfirmInitProject = useCallback(async () => {
+		if (!pendingInitPath) return;
+		setInitializingProject(true);
+		try {
+			await workspaceApi.init(pendingInitPath);
+			setPendingInitPath(null);
+			await refreshAfterWorkspaceSwitch();
+		} catch (err) {
+			setPendingInitPath(null);
+			if (err instanceof WorkspaceInitError) {
+				toast.error(err.message);
+			} else {
+				toast.error(err instanceof Error ? err.message : "Could not initialize this folder.");
+			}
+		} finally {
+			setInitializingProject(false);
+		}
+	}, [pendingInitPath, refreshAfterWorkspaceSwitch]);
 
 	const handleTaskCreated = () => {
 		refreshDirectTask();
@@ -446,11 +531,38 @@ export default function AppShell() {
 				</div>
 			)}
 			{projectActive === true && (
-			<SidebarProvider storageKey={SIDEBAR_STORAGE_KEY} defaultCollapsed={sidebarStartsCollapsed} className="h-dvh overflow-hidden">
-				<AppSidebar
+			<SidebarProvider
+				storageKey={SIDEBAR_STORAGE_KEY}
+				defaultCollapsed={sidebarStartsCollapsed}
+				className={cn("h-dvh overflow-hidden", isMacDesktop && "flex-col")}
+			>
+				{isMacDesktop && (
+					<header
+						data-tauri-drag-region=""
+						className="flex h-10 w-full shrink-0 items-center gap-2 border-b border-border/50 bg-background pl-[78px] pr-3 select-none"
+					>
+						<SidebarTrigger labels={{ collapse: "Collapse sidebar", expand: "Expand sidebar" }} />
+						<Separator orientation="vertical" className="mr-1 h-4" />
+						<AppBreadcrumb
+							currentPage={currentPage}
+							projectName={config.name || "Knowns"}
+						/>
+						<div data-tauri-drag-region="" className="flex-1 self-stretch" />
+						<HeaderTimeTracker
+							onTaskClick={(taskId) => {
+								navigate({ to: `/tasks/${taskId}` });
+							}}
+						/>
+						<ActivityTray />
+						<NotificationBell />
+					</header>
+				)}
+				<div className={cn("flex min-h-0 flex-1 overflow-hidden", !isMacDesktop && "w-full")}>
+				<HubSidebar
 					currentPage={currentPage}
 					onSearchClick={() => setShowCommandDialog(true)}
 					onWorkspacePickerClick={() => setShowWorkspacePicker(true)}
+					onAddProjectClick={() => void handleAddProject()}
 					isDark={isDark}
 					onThemeToggle={toggleTheme}
 					serverVersion={serverVersion}
@@ -458,13 +570,18 @@ export default function AppShell() {
 					<SidebarInset className="overflow-hidden bg-background">
 					<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
 						{updateBanner}
-						<header className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border/50 bg-background px-2 sm:gap-2 sm:px-4">
+						{!isMacDesktop && (
+						<header
+							data-tauri-drag-region={isDesktop ? "" : undefined}
+							className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border/50 bg-background px-2 sm:gap-2 sm:px-4 select-none"
+						>
 							<SidebarTrigger className="-ml-1" labels={{ collapse: "Collapse sidebar", expand: "Expand sidebar" }} />
 							<Separator orientation="vertical" className="mr-1 h-4 sm:mr-2" />
 							<AppBreadcrumb
 								currentPage={currentPage}
 								projectName={config.name || "Knowns"}
 							/>
+							<div data-tauri-drag-region={isDesktop ? "" : undefined} className="flex-1 self-stretch" />
 							<HeaderTimeTracker
 								onTaskClick={(taskId) => {
 									navigate({ to: `/tasks/${taskId}` });
@@ -473,12 +590,13 @@ export default function AppShell() {
 							<ActivityTray />
 							<NotificationBell />
 						</header>
+						)}
 
 						<div className="flex-1 w-full overflow-x-hidden flex flex-col overflow-y-auto">
 							<ErrorBoundary>
 								<Suspense fallback={<PageLoading />}>
 									<div
-										key={currentPage}
+										key={`${currentPage}:${activeProjectId ?? ""}`}
 										className="animate-kn-page-in flex-1 flex flex-col min-h-0"
 									>
 										{renderPage()}
@@ -488,6 +606,7 @@ export default function AppShell() {
 					</div>
 					</main>
 					</SidebarInset>
+				</div>
 
 					<TaskCreateForm
 					isOpen={showCreateForm}
@@ -509,8 +628,44 @@ export default function AppShell() {
 				<WorkspacePicker
 					open={showWorkspacePicker}
 					onOpenChange={setShowWorkspacePicker}
-					onSwitched={() => window.location.reload()}
+					onSwitched={() => void refreshAfterWorkspaceSwitch()}
 				/>
+
+				<ConfirmDialog
+					open={pendingInitPath !== null}
+					onOpenChange={(nextOpen) => {
+						if (!nextOpen && !initializingProject) setPendingInitPath(null);
+					}}
+					title={`Initialize Knowns in ${pendingInitPath ? extractFolderName(pendingInitPath) : "this folder"}?`}
+					description="This creates a lightweight .knowns folder locally without modifying your source code."
+					footer={
+						<>
+							<KnButton
+								size="sm"
+								variant="secondary"
+								disabled={initializingProject}
+								onClick={() => setPendingInitPath(null)}
+							>
+								Cancel
+							</KnButton>
+							<KnButton
+								size="sm"
+								variant="primary"
+								loading={initializingProject}
+								onClick={() => void handleConfirmInitProject()}
+								className="min-w-[144px]"
+							>
+								{initializingProject ? "Initializing" : "Initialize project"}
+							</KnButton>
+						</>
+					}
+				>
+					{pendingInitPath && (
+						<div className="rounded-lg border border-border/60 bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground break-all">
+							{pendingInitPath}
+						</div>
+					)}
+				</ConfirmDialog>
 
 				<TaskDetailSheet
 					task={currentTaskId && directTask?.id === currentTaskId ? directTask : null}

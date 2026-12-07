@@ -31,6 +31,7 @@ export type SSEEventType =
 	| "time:refresh"
 	| "docs:updated"
 	| "docs:refresh"
+	| "hub:refresh"
 	| "refresh"
 	| "runtime:status"
 	| "service:status"
@@ -53,6 +54,7 @@ export interface SSEEventPayloads {
 	"time:refresh": Record<string, never>;
 	"docs:updated": { docPath: string };
 	"docs:refresh": Record<string, never>;
+	"hub:refresh": { reason?: string };
 	"refresh": { full?: boolean; reason?: string };
 	"runtime:status": Record<string, never>;
 	"service:status": unknown;
@@ -355,7 +357,24 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 				emit("docs:refresh", data);
 			});
 
-			addHandler(eventSource, "refresh", () => {
+			addHandler(eventSource, "hub:refresh", (e) => {
+				let data: { reason?: string } = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("hub:refresh", data);
+			});
+
+			addHandler(eventSource, "refresh", (e) => {
+				let data: { full?: boolean; reason?: string } = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("refresh", data);
 				emit("tasks:refresh", {});
 				emit("time:refresh", {});
 				emit("docs:refresh", {});

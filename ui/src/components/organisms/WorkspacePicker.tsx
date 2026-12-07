@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { AlertTriangle, FolderOpen, Folder, FolderPlus, Trash2, ChevronRight, ArrowRightLeft, Clock, Loader2 } from "lucide-react";
+import { AlertTriangle, FolderOpen, Folder, FolderPlus, Trash2, ChevronRight, Clock, Loader2 } from "lucide-react";
 import {
 	Dialog,
 	DialogContent,
@@ -89,50 +89,58 @@ function SavedTab({ onSwitch }: { onSwitch: (id: string) => Promise<void> }) {
 	};
 
 	return (
-		<div className="flex flex-col gap-3">
-			{error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
+		<div className="flex min-w-0 flex-col gap-3">
+			{error && <div className="rounded-xl bg-destructive/10 px-3 py-2 text-[13px] text-destructive">{error}</div>}
 			{scanning && (
 				<div className="flex items-center gap-2 text-xs text-muted-foreground">
 					<Loader2 className="h-3 w-3 animate-spin" /> Scanning common directories…
 				</div>
 			)}
-			<div className="max-h-72 overflow-y-auto space-y-1">
+			<div className="max-h-72 overflow-y-auto rounded-xl border border-border/70 bg-card/50">
 				{loading ? (
-					<div className="py-8 text-center text-sm text-muted-foreground">Loading…</div>
+					<div className="py-8 text-center text-[13px] text-muted-foreground">Loading…</div>
 				) : projects.length === 0 ? (
-					<div className="py-8 text-center text-sm text-muted-foreground">
-						No saved projects. Use Browse to find one.
+					<div className="py-8 text-center text-[13px] text-muted-foreground">
+						No saved projects yet. Open a folder to get started.
 					</div>
-				) : projects.map(p => (
-					<div
-						key={p.id}
-						className="group flex items-center gap-3 rounded-lg border px-3 py-2.5 hover:bg-accent/50 transition-colors cursor-pointer"
-						onClick={() => handleSwitch(p.id)}
-						onKeyDown={e => e.key === "Enter" && handleSwitch(p.id)}
-						role="button"
-						tabIndex={0}
-					>
-						<FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
-						<div className="min-w-0 flex-1 overflow-hidden">
-							<div className="truncate text-sm font-medium">{p.name}</div>
-							<div className="truncate text-xs text-muted-foreground" title={p.path}>{p.path}</div>
-						</div>
-						<div className="flex items-center gap-1.5 shrink-0 ml-2">
-							<span className="flex items-center gap-1 text-xs text-muted-foreground">
-								<Clock className="h-3 w-3" />{formatRelativeTime(p.lastUsed)}
-							</span>
-							{switching === p.id && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
-							<button
-								type="button"
-								className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-destructive/10 hover:text-destructive transition-[opacity,color,background-color] duration-(--kn-dur-fast) ease-(--kn-ease-out)"
-								onClick={e => { e.stopPropagation(); handleRemove(p.id); }}
-								aria-label={`Remove ${p.name}`}
+				) : (
+					<div className="divide-y divide-border/60">
+						{projects.map((p) => (
+							<div
+								key={p.id}
+								className="group flex min-w-0 items-center gap-3 px-3.5 py-2.5 transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50 cursor-pointer"
+								onClick={() => handleSwitch(p.id)}
+								onKeyDown={(e) => e.key === "Enter" && handleSwitch(p.id)}
+								role="button"
+								tabIndex={0}
 							>
-								<Trash2 className="h-3.5 w-3.5" />
-							</button>
-						</div>
+								<FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+								<div className="min-w-0 flex-1">
+									<div className="truncate text-[13.5px] font-medium text-foreground">{p.name}</div>
+									<div className="truncate font-mono text-[11px] text-muted-foreground">{p.path}</div>
+								</div>
+								<div className="flex shrink-0 items-center gap-1.5 pl-2">
+									<span className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+										<Clock className="h-3 w-3" />
+										{formatRelativeTime(p.lastUsed)}
+									</span>
+									{switching === p.id && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
+									<button
+										type="button"
+										className="rounded p-1 text-muted-foreground opacity-0 transition-[opacity,color,background-color] duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
+										onClick={(e) => {
+											e.stopPropagation();
+											handleRemove(p.id);
+										}}
+										aria-label={`Remove ${p.name}`}
+									>
+										<Trash2 className="h-3.5 w-3.5" />
+									</button>
+								</div>
+							</div>
+						))}
 					</div>
-				))}
+				)}
 			</div>
 		</div>
 	);
@@ -410,62 +418,57 @@ export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePic
 			<Dialog open={open} onOpenChange={onOpenChange}>
 				<DialogContent className="sm:max-w-lg">
 					<DialogHeader>
-						<DialogTitle className="flex items-center gap-2">
-							<ArrowRightLeft className="h-5 w-5" />
-							Switch Workspace
+						<DialogTitle className="text-[16px] font-semibold tracking-tight">
+							Switch workspace
 						</DialogTitle>
-						<DialogDescription>
+						<DialogDescription className="text-[13px]">
 							{isDesktop
 								? "Select a recent project or open a folder from your computer."
 								: "Select a saved project or browse your filesystem."}
 						</DialogDescription>
 					</DialogHeader>
 
-					{isDesktop && hasTauriIpc() && (
-						<div className="flex items-center justify-between gap-3 rounded-xl border bg-muted/30 px-3.5 py-2.5">
-							<span className="text-xs text-muted-foreground">
-								Open an existing or new project folder
-							</span>
-							<KnButton
-								size="sm"
-								variant="primary"
-								icon={<FolderPlus />}
-								loading={pickingFolder}
-								onClick={() => void handleNativePickFolder()}
-								className="min-w-[136px]"
-							>
-								Choose folder
-							</KnButton>
-						</div>
-					)}
-
 					{folderWarning && (
 						<div
 							role="alert"
-							className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+							className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
 						>
 							<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
 							<span>{folderWarning}</span>
 						</div>
 					)}
 
-					{/* Tabs */}
-					<div className="flex gap-1 border-b">
-						{(["saved", "browse"] as const).map(t => (
-							<button
-								key={t}
-								type="button"
-								className={cn(
-									"px-3 py-1.5 text-sm font-medium capitalize transition-colors border-b-2 -mb-px",
-									tab === t
-										? "border-primary text-foreground"
-										: "border-transparent text-muted-foreground hover:text-foreground"
-								)}
-								onClick={() => setTab(t)}
+					{/* Tabs + inline native folder picker */}
+					<div className="flex items-center justify-between gap-2 border-b border-border/60">
+						<div className="flex gap-1">
+							{(["saved", "browse"] as const).map((t) => (
+								<button
+									key={t}
+									type="button"
+									className={cn(
+										"cursor-pointer px-3 py-2 text-[13px] font-medium capitalize transition-colors border-b-2 -mb-px",
+										tab === t
+											? "border-primary text-foreground"
+											: "border-transparent text-muted-foreground hover:text-foreground",
+									)}
+									onClick={() => setTab(t)}
+								>
+									{t === "saved" ? "Saved" : "Browse"}
+								</button>
+							))}
+						</div>
+						{isDesktop && hasTauriIpc() && (
+							<KnButton
+								size="xs"
+								variant="secondary"
+								icon={<FolderPlus />}
+								loading={pickingFolder}
+								onClick={() => void handleNativePickFolder()}
+								className="mb-1.5 shrink-0"
 							>
-								{t === "saved" ? "Saved" : "Browse"}
-							</button>
-						))}
+								Open folder
+							</KnButton>
+						)}
 					</div>
 
 					{tab === "saved"

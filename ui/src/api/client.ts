@@ -21,6 +21,13 @@ export function apiFetch(input: string, init?: RequestInit): Promise<Response> {
 	return fetch(input, { ...init, credentials: "include" });
 }
 
+function projectRequestInit(projectId?: string, init?: RequestInit): RequestInit | undefined {
+	if (!projectId) return init;
+	const headers = new Headers(init?.headers);
+	headers.set("X-Knowns-Project", projectId);
+	return { ...init, headers };
+}
+
 interface TaskDTO {
 	id: string;
 	title: string;
@@ -355,12 +362,18 @@ function taskQueryParams(f: TaskFilters): URLSearchParams {
 
 export const api = {
 	/** summary drops description, notes, plan and time entries; open a task with getTask for those. */
-	async getTasks(options?: { includeHistorical?: boolean; summary?: boolean; signal?: AbortSignal }): Promise<Task[]> {
+	async getTasks(
+		options?:
+			| string
+			| { includeHistorical?: boolean; summary?: boolean; signal?: AbortSignal; projectId?: string },
+	): Promise<Task[]> {
+		const opts = typeof options === "string" ? { projectId: options } : options;
 		const params = new URLSearchParams();
-		if (options?.includeHistorical) params.set("includeHistorical", "true");
-		if (options?.summary) params.set("summary", "true");
+		if (opts?.includeHistorical) params.set("includeHistorical", "true");
+		if (opts?.summary) params.set("summary", "true");
 		const query = params.size ? `?${params.toString()}` : "";
-		const res = await apiFetch(`${API_BASE}/api/tasks${query}`, { signal: options?.signal });
+		const init = projectRequestInit(opts?.projectId, opts?.signal ? { signal: opts.signal } : undefined);
+		const res = await apiFetch(`${API_BASE}/api/tasks${query}`, init);
 		if (!res.ok) {
 			throw new Error("Failed to fetch tasks");
 		}
@@ -369,28 +382,32 @@ export const api = {
 	},
 
 	/** One page of the paged task list (keyset cursor). Summaries only: no description, notes or plan. */
-	async getTasksPage(options: TaskPageQuery & { signal?: AbortSignal }): Promise<TaskPage> {
+	async getTasksPage(options: TaskPageQuery & { signal?: AbortSignal; projectId?: string }): Promise<TaskPage> {
 		const params = taskQueryParams(options);
 		params.set("summary", "true");
 		params.set("limit", String(options.limit ?? 50));
 		params.set("sort", options.sort ?? "updated-desc");
 		if (options.cursor) params.set("cursor", options.cursor);
-		const res = await apiFetch(`${API_BASE}/api/tasks?${params.toString()}`, { signal: options.signal });
+		const init = projectRequestInit(options.projectId, { signal: options.signal });
+		const res = await apiFetch(`${API_BASE}/api/tasks?${params.toString()}`, init);
 		if (!res.ok) throw new Error(`Failed to fetch tasks (${res.status})`);
 		const body = (await res.json()) as { tasks: TaskDTO[] | null; total: number; limit: number; nextCursor?: string };
 		return { tasks: (body.tasks ?? []).map(parseTaskDTO), total: body.total, limit: body.limit, nextCursor: body.nextCursor };
 	},
 
 	/** Counts per status under the same filters (status itself is ignored), without a page. */
-	async getTaskCounts(options?: TaskFilters & { signal?: AbortSignal }): Promise<TaskCounts> {
+	async getTaskCounts(options?: TaskFilters & { signal?: AbortSignal; projectId?: string }): Promise<TaskCounts> {
 		const params = taskQueryParams(options ?? {});
-		const res = await apiFetch(`${API_BASE}/api/tasks/counts${params.size ? `?${params.toString()}` : ""}`, { signal: options?.signal });
+		const init = projectRequestInit(options?.projectId, { signal: options?.signal });
+		const res = await apiFetch(`${API_BASE}/api/tasks/counts${params.size ? `?${params.toString()}` : ""}`, init);
 		if (!res.ok) throw new Error(`Failed to fetch task counts (${res.status})`);
 		return (await res.json()) as TaskCounts;
 	},
 
-	async getTask(id: string, options?: { signal?: AbortSignal }): Promise<Task> {
-		const res = await apiFetch(`${API_BASE}/api/tasks/${id}`, { signal: options?.signal });
+	async getTask(id: string, options?: string | { signal?: AbortSignal; projectId?: string }): Promise<Task> {
+		const opts = typeof options === "string" ? { projectId: options } : options;
+		const init = projectRequestInit(opts?.projectId, opts?.signal ? { signal: opts.signal } : undefined);
+		const res = await apiFetch(`${API_BASE}/api/tasks/${id}`, init);
 		if (!res.ok) {
 			throw new Error(`Failed to fetch task ${id}`);
 		}
@@ -398,12 +415,13 @@ export const api = {
 		return parseTaskDTO(dto);
 	},
 
-	async updateTask(id: string, updates: Partial<Task>): Promise<Task> {
-		const res = await apiFetch(`${API_BASE}/api/tasks/${id}`, {
+	async updateTask(id: string, updates: Partial<Task>, projectId?: string): Promise<Task> {
+		const init = projectRequestInit(projectId, {
 			method: "PUT",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(updates),
 		});
+		const res = await apiFetch(`${API_BASE}/api/tasks/${id}`, init);
 		if (!res.ok) {
 			const text = await res.text();
 			throw new Error(`Failed to update task ${id}: ${text}`);
@@ -412,12 +430,13 @@ export const api = {
 		return parseTaskDTO(dto);
 	},
 
-	async createTask(data: CreateTaskInput): Promise<Task> {
-		const res = await apiFetch(`${API_BASE}/api/tasks`, {
+	async createTask(data: CreateTaskInput, projectId?: string): Promise<Task> {
+		const init = projectRequestInit(projectId, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify(data),
 		});
+		const res = await apiFetch(`${API_BASE}/api/tasks`, init);
 		if (!res.ok) {
 			const text = await res.text();
 			throw new Error(`Failed to create task: ${text}`);
@@ -517,6 +536,40 @@ export const api = {
 		}
 		const data = (await res.json()) as { activities: ActivityDTO[] | null };
 		return (data.activities ?? []).map(parseActivityDTO);
+	},
+
+	getDocs(options?: string | { summary?: boolean; projectId?: string }): Promise<Doc[]> {
+		return getDocs(options);
+	},
+
+	getDoc(path: string, projectId?: string): Promise<Doc | null> {
+		return getDoc(path, projectId);
+	},
+
+	createDoc(data: Record<string, unknown>, projectId?: string): Promise<unknown> {
+		return createDoc(data, projectId);
+	},
+
+	updateDoc(
+		path: string,
+		data: { content?: string; title?: string; description?: string; tags?: string[]; expectedHash?: string },
+		projectId?: string,
+	): Promise<Doc> {
+		return updateDoc(path, data, projectId);
+	},
+
+	getDecisions(
+		options?: string | { status?: DecisionStatus; includeAll?: boolean; tag?: string; projectId?: string },
+	): Promise<DecisionEntry[]> {
+		return decisionApi.list(options);
+	},
+
+	getMemories(layer?: PersistentMemoryLayer, projectId?: string): Promise<MemoryEntry[]> {
+		return memoryApi.list(layer, projectId);
+	},
+
+	getConfig(projectId?: string): Promise<Record<string, unknown>> {
+		return getConfig(projectId);
 	},
 };
 
@@ -706,8 +759,8 @@ export const lspApi = {
 	},
 };
 
-export async function getConfig(): Promise<Record<string, unknown>> {
-	const res = await apiFetch(`${API_BASE}/api/config`);
+export async function getConfig(projectId?: string): Promise<Record<string, unknown>> {
+	const res = await apiFetch(`${API_BASE}/api/config`, projectRequestInit(projectId));
 	if (!res.ok) {
 		throw new Error("Failed to fetch config");
 	}
@@ -715,12 +768,15 @@ export async function getConfig(): Promise<Record<string, unknown>> {
 	return data.config || {};
 }
 
-export async function patchConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
-	const res = await apiFetch(`${API_BASE}/api/config`, {
-		method: "PATCH",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(patch),
-	});
+export async function patchConfig(patch: Record<string, unknown>, projectId?: string): Promise<Record<string, unknown>> {
+	const res = await apiFetch(
+		`${API_BASE}/api/config`,
+		projectRequestInit(projectId, {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(patch),
+		}),
+	);
 	if (!res.ok) {
 		let message = "Failed to save config";
 		try {
@@ -878,8 +934,12 @@ function encodeDocPath(path: string): string {
 }
 
 /** summary=true: metadata only, no bodies (a server that predates it ignores it and sends them). */
-export async function getDocs(options?: { summary?: boolean }): Promise<Doc[]> {
-	const res = await apiFetch(`${API_BASE}/api/docs${options?.summary ? "?summary=true" : ""}`);
+export async function getDocs(options?: string | { summary?: boolean; projectId?: string }): Promise<Doc[]> {
+	const opts = typeof options === "string" ? { projectId: options } : options;
+	const res = await apiFetch(
+		`${API_BASE}/api/docs${opts?.summary ? "?summary=true" : ""}`,
+		projectRequestInit(opts?.projectId),
+	);
 	if (!res.ok) {
 		throw new Error("Failed to fetch docs");
 	}
@@ -894,19 +954,27 @@ export interface DocPage {
 }
 
 /** One page of the docs summary list, most recently updated first (limit/cursor/sort are server-side). */
-export async function getDocsPage(options: { limit: number; cursor?: string; signal?: AbortSignal }): Promise<DocPage> {
+export async function getDocsPage(options: {
+	limit: number;
+	cursor?: string;
+	signal?: AbortSignal;
+	projectId?: string;
+}): Promise<DocPage> {
 	const params = new URLSearchParams({ summary: "true", sort: "updated-desc", limit: String(options.limit) });
 	if (options.cursor) params.set("cursor", options.cursor);
-	const res = await apiFetch(`${API_BASE}/api/docs?${params}`, { signal: options.signal });
+	const res = await apiFetch(
+		`${API_BASE}/api/docs?${params}`,
+		projectRequestInit(options.projectId, { signal: options.signal }),
+	);
 	if (!res.ok) throw new Error("Failed to fetch docs");
 	const data = await res.json();
 	return { docs: data.docs || [], total: data.total ?? 0, nextCursor: data.nextCursor };
 }
 
-export async function getDoc(path: string): Promise<Doc | null> {
+export async function getDoc(path: string, projectId?: string): Promise<Doc | null> {
 	// Encode each path segment separately to preserve '/' for the wildcard route.
 	const encodedPath = encodeDocPath(path);
-	const res = await apiFetch(`${API_BASE}/api/docs/${encodedPath}`);
+	const res = await apiFetch(`${API_BASE}/api/docs/${encodedPath}`, projectRequestInit(projectId));
 	if (!res.ok) {
 		if (res.status === 404) return null;
 		throw new Error(`Failed to fetch doc ${path}`);
@@ -921,12 +989,15 @@ export async function getDoc(path: string): Promise<Doc | null> {
 	return data;
 }
 
-export async function createDoc(data: Record<string, unknown>): Promise<unknown> {
-	const res = await apiFetch(`${API_BASE}/api/docs`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(data),
-	});
+export async function createDoc(data: Record<string, unknown>, projectId?: string): Promise<unknown> {
+	const res = await apiFetch(
+		`${API_BASE}/api/docs`,
+		projectRequestInit(projectId, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(data),
+		}),
+	);
 	if (!res.ok) {
 		throw new Error("Failed to create doc");
 	}
@@ -936,13 +1007,17 @@ export async function createDoc(data: Record<string, unknown>): Promise<unknown>
 export async function updateDoc(
 	path: string,
 	data: { content?: string; title?: string; description?: string; tags?: string[]; expectedHash?: string },
+	projectId?: string,
 ): Promise<Doc> {
 	const encodedPath = encodeDocPath(path);
-	const res = await apiFetch(`${API_BASE}/api/docs/${encodedPath}`, {
-		method: "PUT",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(data),
-	});
+	const res = await apiFetch(
+		`${API_BASE}/api/docs/${encodedPath}`,
+		projectRequestInit(projectId, {
+			method: "PUT",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(data),
+		}),
+	);
 	if (!res.ok) {
 		const error = await res.json().catch(() => ({ error: "Failed to update doc" }));
 		throw new Error(error.error || "Failed to update doc");
@@ -1058,6 +1133,7 @@ export interface KnownsSearchOptions {
 	mode?: "keyword" | "semantic" | "hybrid";
 	limit?: number;
 	includeHistorical?: boolean;
+	projectId?: string;
 }
 
 // Search API
@@ -1070,7 +1146,7 @@ export async function search(
 	if (options.mode) params.set("mode", options.mode);
 	if (options.limit) params.set("limit", String(options.limit));
 	if (options.includeHistorical) params.set("includeHistorical", "true");
-	const res = await apiFetch(`${API_BASE}/api/search?${params.toString()}`);
+	const res = await apiFetch(`${API_BASE}/api/search?${params.toString()}`, projectRequestInit(options.projectId));
 	if (!res.ok) {
 		throw new Error("Failed to search");
 	}
@@ -1988,35 +2064,47 @@ export class DecisionReviewRequiredError extends Error {
 }
 
 export const decisionApi = {
-	async list(options?: { status?: DecisionStatus; includeAll?: boolean; tag?: string }): Promise<DecisionEntry[]> {
+	async list(
+		options?: string | { status?: DecisionStatus; includeAll?: boolean; tag?: string; projectId?: string },
+	): Promise<DecisionEntry[]> {
+		const opts = typeof options === "string" ? { projectId: options } : options;
 		const params = new URLSearchParams();
-		if (options?.status) params.set("status", options.status);
-		if (options?.includeAll) params.set("includeAll", "true");
-		if (options?.tag) params.set("tag", options.tag);
+		if (opts?.status) params.set("status", opts.status);
+		if (opts?.includeAll) params.set("includeAll", "true");
+		if (opts?.tag) params.set("tag", opts.tag);
 		const query = params.toString();
-		const res = await apiFetch(`${API_BASE}/api/decisions${query ? `?${query}` : ""}`);
+		const res = await apiFetch(
+			`${API_BASE}/api/decisions${query ? `?${query}` : ""}`,
+			projectRequestInit(opts?.projectId),
+		);
 		if (!res.ok) throw new Error("Failed to fetch decisions");
 		return res.json();
 	},
 
-	async get(id: string): Promise<DecisionEntry> {
-		const res = await apiFetch(`${API_BASE}/api/decisions/${encodeURIComponent(id)}`);
+	async get(id: string, projectId?: string): Promise<DecisionEntry> {
+		const res = await apiFetch(
+			`${API_BASE}/api/decisions/${encodeURIComponent(id)}`,
+			projectRequestInit(projectId),
+		);
 		if (!res.ok) throw new Error(`Failed to fetch decision ${id}`);
 		return res.json();
 	},
 
-	async reviewInbox(): Promise<DecisionEntry[]> {
-		const res = await apiFetch(`${API_BASE}/api/decisions/review/inbox`);
+	async reviewInbox(projectId?: string): Promise<DecisionEntry[]> {
+		const res = await apiFetch(`${API_BASE}/api/decisions/review/inbox`, projectRequestInit(projectId));
 		if (!res.ok) throw new Error("Failed to fetch Decision review inbox");
 		return res.json();
 	},
 
-	async create(data: Partial<DecisionEntry>): Promise<DecisionEntry> {
-		const res = await apiFetch(`${API_BASE}/api/decisions`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(data),
-		});
+	async create(data: Partial<DecisionEntry>, projectId?: string): Promise<DecisionEntry> {
+		const res = await apiFetch(
+			`${API_BASE}/api/decisions`,
+			projectRequestInit(projectId, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(data),
+			}),
+		);
 		if (res.status === 409) {
 			const result = (await res.json()) as DecisionReviewResult;
 			throw new DecisionReviewRequiredError(result);
@@ -2297,26 +2385,32 @@ export class MemoryReviewRequiredError extends Error {
 }
 
 export const memoryApi = {
-	async list(layer?: PersistentMemoryLayer): Promise<MemoryEntry[]> {
+	async list(layer?: PersistentMemoryLayer, projectId?: string): Promise<MemoryEntry[]> {
 		const params = new URLSearchParams();
 		if (layer) params.set("layer", layer);
-		const res = await apiFetch(`${API_BASE}/api/memories?${params.toString()}`);
+		const res = await apiFetch(`${API_BASE}/api/memories?${params.toString()}`, projectRequestInit(projectId));
 		if (!res.ok) throw new Error("Failed to fetch memories");
 		return res.json();
 	},
 
-	async get(id: string): Promise<MemoryEntry> {
-		const res = await apiFetch(`${API_BASE}/api/memories/${encodeURIComponent(id)}`);
+	async get(id: string, projectId?: string): Promise<MemoryEntry> {
+		const res = await apiFetch(
+			`${API_BASE}/api/memories/${encodeURIComponent(id)}`,
+			projectRequestInit(projectId),
+		);
 		if (!res.ok) throw new Error(`Failed to fetch memory ${id}`);
 		return res.json();
 	},
 
-	async create(data: Partial<MemoryEntry> & { skipReview?: boolean }): Promise<MemoryEntry> {
-		const res = await apiFetch(`${API_BASE}/api/memories`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(data),
-		});
+	async create(data: Partial<MemoryEntry> & { skipReview?: boolean }, projectId?: string): Promise<MemoryEntry> {
+		const res = await apiFetch(
+			`${API_BASE}/api/memories`,
+			projectRequestInit(projectId, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(data),
+			}),
+		);
 		if (res.status === 409) {
 			const result = (await res.json()) as MemoryReviewResult;
 			throw new MemoryReviewRequiredError(result);
@@ -2707,5 +2801,200 @@ export const integrationsApi = {
 		});
 		if (!res.ok) throw await parseIntegrationError(res, `Failed to disconnect ${id}`);
 		return res.json();
+	},
+};
+
+// --- Multi-Project Hub API ---
+
+export interface HubPreferences {
+	pinnedProjectIds: string[];
+	hiddenProjectIds: string[];
+}
+
+export interface HubProjectCounts {
+	openTasks: number;
+	inProgressTasks: number;
+	totalTasks: number;
+	docs: number;
+	specs: number;
+	decisions: number;
+	memories: number;
+}
+
+export interface HubTaskPreview {
+	id: string;
+	title: string;
+	status: string;
+	priority: string;
+	assignee?: string;
+}
+
+export interface HubProjectSummary {
+	id: string;
+	name: string;
+	path: string;
+	lastUsed: string;
+	isActive: boolean;
+	pinned: boolean;
+	hidden: boolean;
+	counts: HubProjectCounts;
+	activeTasksPreview: HubTaskPreview[];
+}
+
+export interface HubTotals {
+	projects: number;
+	visibleProjects: number;
+	openTasks: number;
+	inProgressTasks: number;
+	totalTasks: number;
+	docs: number;
+	specs: number;
+	decisions: number;
+	memories: number;
+}
+
+export interface HubSummaryResponse {
+	activeProjectId: string | null;
+	preferences: HubPreferences;
+	totals: HubTotals;
+	projects: HubProjectSummary[];
+}
+
+export type HubTask = Task & {
+	projectId: string;
+	projectName: string;
+};
+
+interface HubTaskDTO extends TaskDTO {
+	projectId: string;
+	projectName: string;
+}
+
+export interface HubTasksParams {
+	view?: "all" | "mine";
+	project?: string;
+	status?: string;
+	priority?: string;
+	q?: string;
+	assignee?: string;
+	includeArchived?: boolean;
+	includeHidden?: boolean;
+	signal?: AbortSignal;
+}
+
+export interface HubTasksResponse {
+	tasks: HubTask[];
+	total: number;
+	projects: Array<{ id: string; name: string }>;
+}
+
+export type HubKnowledgeKind = "all" | "docs" | "specs" | "decisions" | "memory";
+
+export interface HubKnowledgeItem {
+	kind: "doc" | "spec" | "decision" | "memory";
+	id: string;
+	path?: string;
+	title: string;
+	description?: string;
+	status?: string;
+	tags: string[];
+	updatedAt: string;
+	projectId: string;
+	projectName: string;
+}
+
+export interface HubKnowledgeParams {
+	kind?: HubKnowledgeKind;
+	project?: string;
+	q?: string;
+	includeHidden?: boolean;
+	signal?: AbortSignal;
+}
+
+export interface HubKnowledgeResponse {
+	items: HubKnowledgeItem[];
+	total: number;
+	counts: {
+		all: number;
+		docs: number;
+		specs: number;
+		decisions: number;
+		memory: number;
+	};
+}
+
+export interface HubPreferencesPatch {
+	pinProjectId?: string;
+	unpinProjectId?: string;
+	hideProjectId?: string;
+	unhideProjectId?: string;
+	pinnedProjectIds?: string[];
+	hiddenProjectIds?: string[];
+}
+
+async function parseHubError(res: Response, fallback: string): Promise<Error> {
+	const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+	return new Error(data.message || data.error || `${fallback} (${res.status})`);
+}
+
+export const hubApi = {
+	async getSummary(options?: { signal?: AbortSignal }): Promise<HubSummaryResponse> {
+		const res = await apiFetch(`${API_BASE}/api/hub/summary`, options?.signal ? { signal: options.signal } : undefined);
+		if (!res.ok) throw await parseHubError(res, "Failed to load hub summary");
+		return (await res.json()) as HubSummaryResponse;
+	},
+
+	async getTasks(params?: HubTasksParams): Promise<HubTasksResponse> {
+		const qs = new URLSearchParams();
+		if (params?.view) qs.set("view", params.view);
+		if (params?.project) qs.set("project", params.project);
+		if (params?.status) qs.set("status", params.status);
+		if (params?.priority) qs.set("priority", params.priority);
+		if (params?.q) qs.set("q", params.q);
+		if (params?.assignee) qs.set("assignee", params.assignee);
+		if (params?.includeArchived) qs.set("includeArchived", "true");
+		if (params?.includeHidden) qs.set("includeHidden", "true");
+		const query = qs.size ? `?${qs.toString()}` : "";
+		const res = await apiFetch(`${API_BASE}/api/hub/tasks${query}`, params?.signal ? { signal: params.signal } : undefined);
+		if (!res.ok) throw await parseHubError(res, "Failed to load hub tasks");
+		const body = (await res.json()) as {
+			tasks: HubTaskDTO[] | null;
+			total: number;
+			projects: Array<{ id: string; name: string }>;
+		};
+		return {
+			tasks: (body.tasks ?? []).map((dto) => ({
+				...parseTaskDTO(dto),
+				projectId: dto.projectId,
+				projectName: dto.projectName,
+			})),
+			total: body.total ?? 0,
+			projects: body.projects ?? [],
+		};
+	},
+
+	async getKnowledge(params?: HubKnowledgeParams): Promise<HubKnowledgeResponse> {
+		const qs = new URLSearchParams();
+		if (params?.kind) qs.set("kind", params.kind);
+		if (params?.project) qs.set("project", params.project);
+		if (params?.q) qs.set("q", params.q);
+		if (params?.includeHidden) qs.set("includeHidden", "true");
+		const query = qs.size ? `?${qs.toString()}` : "";
+		const res = await apiFetch(
+			`${API_BASE}/api/hub/knowledge${query}`,
+			params?.signal ? { signal: params.signal } : undefined,
+		);
+		if (!res.ok) throw await parseHubError(res, "Failed to load hub knowledge");
+		return (await res.json()) as HubKnowledgeResponse;
+	},
+
+	async updatePreferences(patch: HubPreferencesPatch): Promise<HubPreferences> {
+		const res = await apiFetch(`${API_BASE}/api/hub/preferences`, {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(patch),
+		});
+		if (!res.ok) throw await parseHubError(res, "Failed to update hub preferences");
+		return (await res.json()) as HubPreferences;
 	},
 };
