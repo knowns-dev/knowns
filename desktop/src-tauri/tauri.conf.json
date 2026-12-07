@@ -12,6 +12,8 @@
       {
         "label": "main",
         "title": "Knowns",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
         "width": 1280,
         "height": 840,
         "minWidth": 900,
@@ -29,7 +31,11 @@
     "active": true,
     "targets": "all",
     "externalBin": [
-      "binaries/knowns"
+      "binaries/knowns",
+      "binaries/herdr-core"
+    ],
+    "resources": [
+      "resources/THIRD_PARTY_NOTICES.txt"
     ],
     "icon": [
       "icons/32x32.png",

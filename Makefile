@@ -9,7 +9,8 @@ HOST_TARGET ?= bun-$(HOST_OS)-$(HOST_ARCH)
 HOST_BIN := cli/dist/$(HOST_OS)-$(HOST_ARCH)/knowns$(if $(filter windows,$(HOST_OS)),.exe,)
 
 .PHONY: all build ui test test-e2e test-e2e-semantic test-e2e-ui test-ui-report lint cli-docs cli-docs-check \
-	dev-ui dev-ts dev-all-ts go-oracle clean ts-build ts-release ts-test-dist
+	dev-ui dev-ts dev-all-ts go-oracle clean ts-build ts-release ts-test-dist \
+	desktop-sidecar desktop-test desktop-dev desktop-build
 
 all: ui build
 
@@ -91,3 +92,21 @@ ts-release: ts-build
 # Install script, packaging and version tests (KNOWNS_NETWORK_TESTS=1 adds the 0.34.x rollback check).
 ts-test-dist:
 	cd cli && bun test --timeout 30000 test/distribution
+
+# ---- Knowns Desktop (Tauri v2) ------------------------------------------------------------------
+
+# Build ui/, compile cli/ for host (or DESKTOP_TARGET=<rust-triple>), and stage Tauri sidecar binary.
+desktop-sidecar:
+	bun scripts/prepare-desktop-sidecar.ts $(if $(DESKTOP_TARGET),--target $(DESKTOP_TARGET),)
+
+# Run Rust unit tests and clippy lints for the Tauri v2 desktop shell.
+desktop-test:
+	cd desktop/src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
+
+# Launch Knowns Desktop in dev mode (rebuilds sidecar first so embedded UI & API match HEAD).
+desktop-dev: desktop-sidecar
+	cd desktop && bun install && KNOWNS_REQUIRE_SIDECAR=1 bun run dev
+
+# Build distributable Knowns Desktop app bundle (.dmg on macOS, .exe/.msi on Windows).
+desktop-build: desktop-sidecar
+	cd desktop && bun install && CI=true KNOWNS_REQUIRE_SIDECAR=1 bun run build

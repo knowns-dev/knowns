@@ -16,6 +16,7 @@ pub struct AppState {
     pub sidecar: Mutex<Option<SidecarManager>>,
     pub server_url: Mutex<String>,
     pub synced_binary_path: Mutex<String>,
+    pub herdr_core_available: AtomicBool,
     pub app_version: String,
     pub is_quitting: AtomicBool,
     pub recent_projects: Mutex<Vec<RecentProject>>,
@@ -27,6 +28,7 @@ impl AppState {
             sidecar: Mutex::new(None),
             server_url: Mutex::new(String::new()),
             synced_binary_path: Mutex::new(String::new()),
+            herdr_core_available: AtomicBool::new(false),
             app_version,
             is_quitting: AtomicBool::new(false),
             recent_projects: Mutex::new(Vec::new()),
@@ -95,6 +97,7 @@ fn spawn_sidecar_bootstrap(app: AppHandle) {
             Ok(manager) => {
                 let server_url = manager.server_url().to_string();
                 let synced_path = manager.synced_binary_path().to_string_lossy().into_owned();
+                let herdr_core_available = manager.herdr_core_bin().is_some();
 
                 let state = app.state::<AppState>();
                 if state.is_quitting.load(Ordering::SeqCst) {
@@ -108,6 +111,9 @@ fn spawn_sidecar_bootstrap(app: AppHandle) {
                 if let Ok(mut guard) = state.synced_binary_path.lock() {
                     *guard = synced_path;
                 }
+                state
+                    .herdr_core_available
+                    .store(herdr_core_available, Ordering::SeqCst);
                 if let Ok(mut guard) = state.sidecar.lock() {
                     *guard = Some(manager);
                 }

@@ -1,5 +1,6 @@
 use crate::sync;
 use std::fmt;
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+pub const HERDR_CORE_VERSION: &str = "0.1.20";
+pub const HERDR_CORE_SESSION: &str = "knowns-v0.1.20";
+
+const HERDR_CORE_MIN_BINARY_BYTES: u64 = 1024;
+const HERDR_CORE_STUB_MARKER: &[u8] = b"KNOWNS_HERDR_CORE_PLACEHOLDER_STUB";
+const HERDR_CORE_STUB_PROBE_BYTES: usize = 512;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -70,12 +78,16 @@ pub struct SidecarManager {
     inner: Mutex<Option<RunningSidecar>>,
     server_url: String,
     synced_binary_path: PathBuf,
+    herdr_core_bin: Option<PathBuf>,
 }
 
 impl SidecarManager {
     /// Resolves the sidecar binary, syncs it to the stable per-user bin directory, spawns
     /// `<sidecar> browser --desktop-sidecar`, waits for `KNOWNS_SERVER_URL=http://127.0.0.1:<port>`,
     /// and verifies `GET <url>/api/health` returns HTTP 200.
+    ///
+    /// Note: `herdr-core` is NEVER spawned here — its bundled path (when present and valid) is
+    /// passed to the `knowns` sidecar via environment variables so workers start lazily on demand.
     pub fn start(
         exe_dir: Option<&Path>,
         resource_dir: Option<&Path>,
@@ -84,13 +96,30 @@ impl SidecarManager {
         let sidecar_bin = locate_sidecar_binary(exe_dir, resource_dir)?;
         let sync_outcome =
             sync::sync_binary(&sidecar_bin, app_version).map_err(SidecarError::SyncFailed)?;
-        Self::spawn_and_wait(&sidecar_bin, sync_outcome.path, STARTUP_TIMEOUT)
+        let herdr_core_bin = resolve_herdr_core_binary(exe_dir, resource_dir);
+        Self::spawn_and_wait_with_herdr_core(
+            &sidecar_bin,
+            sync_outcome.path,
+            herdr_core_bin,
+            STARTUP_TIMEOUT,
+        )
     }
 
-    /// Lower-level startup entry point used by `start` and tests.
+    /// Lower-level startup entry point used by tests (without bundled `herdr-core`).
     pub fn spawn_and_wait(
         sidecar_bin: &Path,
         synced_binary_path: PathBuf,
+        timeout: Duration,
+    ) -> Result<Self, SidecarError> {
+        Self::spawn_and_wait_with_herdr_core(sidecar_bin, synced_binary_path, None, timeout)
+    }
+
+    /// Lower-level startup entry point injecting optional bundled `herdr-core` environment metadata
+    /// into the `knowns` server sidecar without eagerly spawning `herdr-core`.
+    pub fn spawn_and_wait_with_herdr_core(
+        sidecar_bin: &Path,
+        synced_binary_path: PathBuf,
+        herdr_core_bin: Option<PathBuf>,
         timeout: Duration,
     ) -> Result<Self, SidecarError> {
         let mut cmd = Command::new(sidecar_bin);
@@ -100,6 +129,8 @@ impl SidecarManager {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        apply_herdr_core_env(&mut cmd, herdr_core_bin.as_deref());
 
         if let Ok(dev_url) = std::env::var("KNOWNS_DEV_UI_URL") {
             let trimmed = dev_url.trim();
@@ -175,6 +206,7 @@ impl SidecarManager {
             })),
             server_url,
             synced_binary_path,
+            herdr_core_bin,
         })
     }
 
@@ -184,6 +216,10 @@ impl SidecarManager {
 
     pub fn synced_binary_path(&self) -> &Path {
         &self.synced_binary_path
+    }
+
+    pub fn herdr_core_bin(&self) -> Option<&Path> {
+        self.herdr_core_bin.as_deref()
     }
 
     /// Idempotent clean shutdown: attempts graceful `POST /api/shutdown`, waits briefly for clean
@@ -227,6 +263,123 @@ impl Drop for SidecarManager {
 fn terminate_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Injects pinned `herdr-core` metadata into the `knowns` server sidecar environment.
+/// Never spawns `herdr-core`; the `knowns` server starts it lazily only on worker use.
+pub fn apply_herdr_core_env(cmd: &mut Command, herdr_core_bin: Option<&Path>) {
+    cmd.env("KNOWNS_HERDR_CORE_VERSION", HERDR_CORE_VERSION)
+        .env("KNOWNS_HERDR_CORE_SESSION", HERDR_CORE_SESSION);
+    if let Some(bin) = herdr_core_bin {
+        cmd.env("KNOWNS_HERDR_CORE_BIN", bin);
+    } else {
+        cmd.env_remove("KNOWNS_HERDR_CORE_BIN");
+    }
+}
+
+fn herdr_core_plain_filename() -> &'static str {
+    if cfg!(windows) {
+        "herdr-core.exe"
+    } else {
+        "herdr-core"
+    }
+}
+
+fn herdr_core_triple_filename() -> Option<String> {
+    let target_triple = option_env!("KNOWNS_TARGET_TRIPLE").unwrap_or("");
+    if target_triple.is_empty() {
+        return None;
+    }
+    if cfg!(windows) {
+        Some(format!("herdr-core-{target_triple}.exe"))
+    } else {
+        Some(format!("herdr-core-{target_triple}"))
+    }
+}
+
+/// Returns true iff `path` is a real `herdr-core` executable rather than a dev/CI placeholder stub.
+/// Rejects files smaller than `HERDR_CORE_MIN_BINARY_BYTES` (1024 bytes) or containing the stub marker.
+pub fn is_valid_herdr_core_binary(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < HERDR_CORE_MIN_BINARY_BYTES {
+        return false;
+    }
+
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; HERDR_CORE_STUB_PROBE_BYTES];
+    let Ok(n) = file.read(&mut header) else {
+        return false;
+    };
+    !header[..n]
+        .windows(HERDR_CORE_STUB_MARKER.len())
+        .any(|w| w == HERDR_CORE_STUB_MARKER)
+}
+
+/// Pure helper resolving a bundled `herdr-core` binary relative to `exe_dir`:
+/// - macOS bundle: `<exe_dir>/herdr-core` (`Contents/MacOS/herdr-core`)
+/// - Windows bundle: `<exe_dir>/herdr-core.exe`
+/// - Dev/triple layouts: `<exe_dir>/herdr-core-<triple>[.exe]`, `<exe_dir>/binaries/herdr-core[.exe]`,
+///   and `<exe_dir>/binaries/herdr-core-<triple>[.exe]`
+///
+/// Rejects tiny placeholder stubs so dev stubs are never passed to the `knowns` sidecar.
+pub fn resolve_bundled_herdr_core_path(exe_dir: &Path) -> Option<PathBuf> {
+    let plain = herdr_core_plain_filename();
+    let triple = herdr_core_triple_filename();
+
+    let mut candidates = Vec::with_capacity(4);
+    candidates.push(exe_dir.join(plain));
+    if let Some(ref tname) = triple {
+        candidates.push(exe_dir.join(tname));
+    }
+    let binaries_dir = exe_dir.join("binaries");
+    candidates.push(binaries_dir.join(plain));
+    if let Some(ref tname) = triple {
+        candidates.push(binaries_dir.join(tname));
+    }
+
+    candidates
+        .into_iter()
+        .find(|candidate| is_valid_herdr_core_binary(candidate))
+}
+
+/// Resolves the `herdr-core` executable path across explicit override, app bundle, resources,
+/// and local dev manifest `binaries/`, rejecting placeholder stubs.
+pub fn resolve_herdr_core_binary(
+    exe_dir: Option<&Path>,
+    resource_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(env_bin) = std::env::var_os("KNOWNS_HERDR_CORE_BIN") {
+        if !env_bin.is_empty() {
+            let p = PathBuf::from(env_bin);
+            if is_valid_herdr_core_binary(&p) {
+                return Some(p);
+            }
+        }
+    }
+
+    if let Some(dir) = exe_dir {
+        if let Some(found) = resolve_bundled_herdr_core_path(dir) {
+            return Some(found);
+        }
+    }
+
+    if let Some(dir) = resource_dir {
+        if let Some(found) = resolve_bundled_herdr_core_path(dir) {
+            return Some(found);
+        }
+    }
+
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        if let Some(found) = resolve_bundled_herdr_core_path(Path::new(manifest_dir)) {
+            return Some(found);
+        }
+    }
+
+    None
 }
 
 /// Resolves the sidecar executable path:
@@ -539,5 +692,213 @@ mod tests {
         manager.shutdown();
         server_thread.join().unwrap();
         assert!(shutdown_called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resolves_bundled_herdr_core_adjacent_and_in_dev_binaries_dir() {
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let real_bytes = vec![0x7fu8; 2048];
+
+        // 1. Adjacent binary (`Contents/MacOS/herdr-core` on macOS, `herdr-core.exe` on Windows)
+        let adjacent = tmp.path().join(herdr_core_plain_filename());
+        fs::write(&adjacent, &real_bytes).unwrap();
+        assert_eq!(
+            resolve_bundled_herdr_core_path(tmp.path()),
+            Some(adjacent.clone())
+        );
+
+        // 2. Dev `binaries/herdr-core-<triple>` layout when adjacent binary is absent
+        fs::remove_file(&adjacent).unwrap();
+        let binaries_dir = tmp.path().join("binaries");
+        fs::create_dir_all(&binaries_dir).unwrap();
+        let dev_name = herdr_core_triple_filename()
+            .unwrap_or_else(|| herdr_core_plain_filename().to_string());
+        let dev_bin = binaries_dir.join(dev_name);
+        fs::write(&dev_bin, &real_bytes).unwrap();
+        assert_eq!(
+            resolve_bundled_herdr_core_path(tmp.path()),
+            Some(dev_bin)
+        );
+    }
+
+    #[test]
+    fn rejects_tiny_and_marker_placeholder_herdr_core_stubs() {
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let adjacent = tmp.path().join(herdr_core_plain_filename());
+
+        // Tiny shell stub (< 1024 bytes) must be rejected.
+        fs::write(&adjacent, b"#!/bin/sh\necho stub\nexit 1\n").unwrap();
+        assert!(!is_valid_herdr_core_binary(&adjacent));
+        assert_eq!(resolve_bundled_herdr_core_path(tmp.path()), None);
+
+        // Empty stub (Windows dev placeholder) must be rejected.
+        fs::write(&adjacent, b"").unwrap();
+        assert!(!is_valid_herdr_core_binary(&adjacent));
+        assert_eq!(resolve_bundled_herdr_core_path(tmp.path()), None);
+
+        // Even a padded >= 1024-byte stub carrying the placeholder marker must be rejected.
+        let mut padded_stub = b"#!/bin/sh\n# KNOWNS_HERDR_CORE_PLACEHOLDER_STUB\n".to_vec();
+        padded_stub.resize(2048, b' ');
+        fs::write(&adjacent, &padded_stub).unwrap();
+        assert!(!is_valid_herdr_core_binary(&adjacent));
+        assert_eq!(resolve_bundled_herdr_core_path(tmp.path()), None);
+
+        // A valid binary in `binaries/` is still discovered when adjacent file is a stub.
+        let binaries_dir = tmp.path().join("binaries");
+        fs::create_dir_all(&binaries_dir).unwrap();
+        let real_bin = binaries_dir.join(herdr_core_plain_filename());
+        fs::write(&real_bin, vec![0xabu8; 2048]).unwrap();
+        assert_eq!(
+            resolve_bundled_herdr_core_path(tmp.path()),
+            Some(real_bin)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn injects_herdr_core_env_lazily_without_spawning_herdr_core() {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server_thread = thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("POST /api/shutdown") {
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                        break;
+                    } else if req.starts_with("GET /api/health") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}",
+                        );
+                    }
+                }
+            }
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let env_dump = tmp.path().join("herdr-env.txt");
+        let herdr_invoked_marker = tmp.path().join("herdr-was-spawned");
+
+        // Fake `herdr-core` binary >= 1024 bytes that would create a marker file if ever executed.
+        let fake_herdr = tmp.path().join("herdr-core");
+        let mut fake_herdr_script = format!(
+            "#!/bin/sh\ntouch \"{}\"\n",
+            herdr_invoked_marker.display()
+        );
+        while fake_herdr_script.len() < 1200 {
+            fake_herdr_script.push_str("# padding\n");
+        }
+        fs::write(&fake_herdr, fake_herdr_script).unwrap();
+        fs::set_permissions(&fake_herdr, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_valid_herdr_core_binary(&fake_herdr));
+
+        let script = tmp.path().join("mock-knowns");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$KNOWNS_HERDR_CORE_BIN\" \"$KNOWNS_HERDR_CORE_VERSION\" \"$KNOWNS_HERDR_CORE_SESSION\" > \"{}\"\necho \"KNOWNS_SERVER_URL=http://127.0.0.1:{port}\"\nsleep 30\n",
+                env_dump.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_synced = tmp.path().join("synced-knowns");
+        let manager = SidecarManager::spawn_and_wait_with_herdr_core(
+            &script,
+            fake_synced,
+            Some(fake_herdr.clone()),
+            Duration::from_secs(5),
+        )
+        .expect("mock sidecar should boot with herdr-core env");
+
+        assert_eq!(manager.herdr_core_bin(), Some(fake_herdr.as_path()));
+        let captured = fs::read_to_string(&env_dump).unwrap();
+        assert_eq!(
+            captured.trim(),
+            format!(
+                "{}|{}|{}",
+                fake_herdr.display(),
+                HERDR_CORE_VERSION,
+                HERDR_CORE_SESSION
+            )
+        );
+        // Critical D1 invariant: desktop shell must NEVER spawn herdr-core eagerly at startup.
+        assert!(
+            !herdr_invoked_marker.exists(),
+            "herdr-core must never be spawned during desktop sidecar startup"
+        );
+
+        manager.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn omits_herdr_core_bin_env_when_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server_thread = thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("POST /api/shutdown") {
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                        break;
+                    } else if req.starts_with("GET /api/health") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}",
+                        );
+                    }
+                }
+            }
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let env_dump = tmp.path().join("herdr-env-none.txt");
+        let script = tmp.path().join("mock-knowns");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s|%s|%s\\n' \"${{KNOWNS_HERDR_CORE_BIN:-UNSET}}\" \"$KNOWNS_HERDR_CORE_VERSION\" \"$KNOWNS_HERDR_CORE_SESSION\" > \"{}\"\necho \"KNOWNS_SERVER_URL=http://127.0.0.1:{port}\"\nsleep 30\n",
+                env_dump.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manager = SidecarManager::spawn_and_wait_with_herdr_core(
+            &script,
+            tmp.path().join("synced-knowns"),
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("mock sidecar should boot without herdr-core");
+
+        assert_eq!(manager.herdr_core_bin(), None);
+        let captured = fs::read_to_string(&env_dump).unwrap();
+        assert_eq!(
+            captured.trim(),
+            format!("UNSET|{HERDR_CORE_VERSION}|{HERDR_CORE_SESSION}")
+        );
+
+        manager.shutdown();
+        server_thread.join().unwrap();
     }
 }
