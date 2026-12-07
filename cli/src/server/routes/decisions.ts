@@ -19,7 +19,8 @@ import {
   decisionCurrentForDefaultRetrieval,
   validDecisionStatus,
 } from "../../models/decision.ts";
-import { type App, requireStore } from "../app.ts";
+import type { Storage } from "../../storage/adapters.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { type FieldType, jsonKind } from "../gojson.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { type Obj, readStruct } from "./support.ts";
@@ -68,21 +69,18 @@ function entryFrom(v: Obj, withId: boolean): DecisionEntry {
 }
 
 export function registerDecisions(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
   const broadcast = (type: string, data: unknown) => app.sse.broadcast({ type, data });
-  const service = async () => {
+  const service = async (s: Storage) => {
     const { buildSearchEnvironment } = await import("../../domain/searchenv/index.ts");
-    return new DecisionReviewService(app.need(), { searchEnv: buildSearchEnvironment() });
+    return new DecisionReviewService(s, { searchEnv: buildSearchEnvironment() });
   };
 
   r.get(
     "/api/decisions/migration/preview",
-    guard(() => {
+    guard((_c, s) => {
       try {
-        return jsonResponse(
-          200,
-          previewReportJson(new DecisionMigrationService(app.need()).preview()),
-        );
+        return jsonResponse(200, previewReportJson(new DecisionMigrationService(s).preview()));
       } catch (e) {
         return respondError(409, errMessage(e));
       }
@@ -91,8 +89,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/migration/apply",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "decisionMigrationApplyRequest",
@@ -122,8 +119,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/migration/{memoryID}/rollback",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       try {
         const result = await new DecisionMigrationService(s).rollback(c.params.memoryID as string);
         if (result.decisionId) await bestEffortIndexDecision(s, result.decisionId);
@@ -137,7 +133,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.get(
     "/api/decisions",
-    guard((c) => {
+    guard((c, s) => {
       const status = c.query("status");
       const tag = c.query("tag");
       const includeAll = c.query("includeAll") === "true" || c.query("all") === "true";
@@ -145,7 +141,7 @@ export function registerDecisions(r: Router, app: App): void {
         return respondError(400, "invalid decision status");
       let decisions: DecisionEntry[];
       try {
-        decisions = app.need().decisions.list();
+        decisions = s.decisions.list();
       } catch (e) {
         return respondError(500, errMessage(e));
       }
@@ -161,8 +157,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "createDecisionRequest",
@@ -188,7 +183,7 @@ export function registerDecisions(r: Router, app: App): void {
         return respondError(400, "invalid decision status");
       let result: Awaited<ReturnType<DecisionReviewService["add"]>>;
       try {
-        result = await (await service()).add(entryFrom(v, false), {});
+        result = await (await service(s)).add(entryFrom(v, false), {});
       } catch (e) {
         return respondError(500, errMessage(e));
       }
@@ -206,9 +201,9 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.get(
     "/api/decisions/review/inbox",
-    guard(async () => {
+    guard(async (_c, s) => {
       try {
-        const candidates = await (await service()).reviewCandidates();
+        const candidates = await (await service(s)).reviewCandidates();
         return jsonResponse(200, candidates.map(dec));
       } catch (e) {
         return respondError(500, errMessage(e));
@@ -218,8 +213,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/review/resolve",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "resolveDecisionReviewRequest",
@@ -248,7 +242,7 @@ export function registerDecisions(r: Router, app: App): void {
       const v = body.v;
       if (!v.resolution) return respondError(400, "resolution is required");
       try {
-        const result = await (await service()).resolve(entryFrom(v, true), {
+        const result = await (await service(s)).resolve(entryFrom(v, true), {
           candidateId: (v.candidateId as string | undefined) ?? "",
           resolution: v.resolution as string,
           reason: (v.reason as string | undefined) ?? "",
@@ -269,8 +263,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/review/restore",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "restoreDecisionRequest",
@@ -280,7 +273,7 @@ export function registerDecisions(r: Router, app: App): void {
       if (!body.ok) return respondError(400, "invalid request body");
       const v = body.v;
       try {
-        const result = await (await service()).restoreMerged(
+        const result = await (await service(s)).restoreMerged(
           (v.candidateId as string | undefined) ?? "",
           (v.targetId as string | undefined) ?? "",
           { keep: (v.keep as string[] | undefined) ?? [], apply: v.apply === true },
@@ -296,9 +289,9 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.get(
     "/api/decisions/{id}",
-    guard((c) => {
+    guard((c, s) => {
       try {
-        return jsonResponse(200, dec(app.need().decisions.get(c.params.id as string)));
+        return jsonResponse(200, dec(s.decisions.get(c.params.id as string)));
       } catch {
         return respondError(404, "decision not found");
       }
@@ -307,8 +300,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/{id}/link",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "linkDecisionRequest",
@@ -325,7 +317,7 @@ export function registerDecisions(r: Router, app: App): void {
           (v.sources as string[] | undefined) ?? [],
         );
         if (decision.status === "draft")
-          decision = await (await service()).refreshCandidate(decision.id);
+          decision = await (await service(s)).refreshCandidate(decision.id);
         await bestEffortIndexDecision(s, decision.id);
         broadcast("decisions:updated", { decision: dec(decision) });
         return jsonResponse(200, dec(decision));
@@ -337,8 +329,7 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/{id}/supersede",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(c, "supersedeDecisionRequest", { newId: "string" }, "");
       if (!body.ok) return respondError(400, "invalid request body");
       try {
@@ -358,13 +349,12 @@ export function registerDecisions(r: Router, app: App): void {
 
   r.post(
     "/api/decisions/{id}/accept",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       // Go reads the body whenever one is set; an empty body is an EOF error there too.
       const body = await readStruct(c, "acceptDecisionRequest", { supersedes: "strings" }, "");
       if (!body.ok) return respondError(400, "invalid request body");
       try {
-        const result = await (await service()).accept(c.params.id as string, {
+        const result = await (await service(s)).accept(c.params.id as string, {
           supersedes: (body.v.supersedes as string[] | undefined) ?? [],
         });
         for (const id of result.changedIds ?? []) await bestEffortIndexDecision(s, id);

@@ -8,6 +8,7 @@ const ALLOWED_HEADERS = new Set([
   "authorization",
   "content-type",
   "x-csrf-token",
+  "x-knowns-project",
   "origin",
 ]);
 

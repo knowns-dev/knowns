@@ -6,7 +6,7 @@ import {
   validateProjectSettings,
 } from "../../models/config.ts";
 import { projectToGo, settingsToGo } from "../../storage/stores/config-store.ts";
-import { type App, requireStore } from "../app.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { GoJsonError, jsonKind } from "../gojson.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { goMap, type Obj, readMap } from "./support.ts";
@@ -210,22 +210,21 @@ async function syncSemanticApiProvider(settings: ProjectSettings): Promise<void>
 }
 
 export function registerConfig(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
   const hardDelete = () => app.opts.allowTaskHardDelete === true;
 
   r.get(
     "/api/config",
-    guard(() => {
+    guard((_c, s) => {
       try {
-        return jsonResponse(200, configResponse(app.need().config.load(), hardDelete()));
+        return jsonResponse(200, configResponse(s.config.load(), hardDelete()));
       } catch (e) {
         return respondError(500, errMessage(e));
       }
     }),
   );
 
-  const save = guard(async (c) => {
-    const s = app.need();
+  const save = guard(async (c, s) => {
     let project: Project;
     try {
       project = s.config.load();

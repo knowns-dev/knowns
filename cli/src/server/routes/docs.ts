@@ -16,7 +16,7 @@ import {
   restoreDoc,
   restoreDocSection,
 } from "../../storage/history/index.ts";
-import { type App, requireStore } from "../app.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { decodeStruct, type FieldType, GoJsonError, timeField } from "../gojson.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { docIndexFor, parseDocSort } from "../list-index.ts";
@@ -147,11 +147,11 @@ const isConflict = (e: Error): e is HistoryConflictError | MutationConflictError
   e instanceof HistoryConflictError || e instanceof MutationConflictError;
 
 export function registerDocs(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
 
   r.get(
     "/api/docs",
-    guard((c) => {
+    guard((c, s) => {
       const p = c.url.searchParams;
       const paged = p.has("limit") || p.has("cursor");
       const limit = parseLimit(p.get("limit") ?? undefined, DEFAULT_PAGE_SIZE);
@@ -168,7 +168,7 @@ export function registerDocs(r: Router, app: App): void {
       // summary=true leaves out `content` and adds `size` (toDocSummary).
       const wire = (d: Doc): Obj => (summary ? toDocSummary(d) : toDocResponse(d));
       try {
-        const index = docIndexFor(app.need().docs);
+        const index = docIndexFor(s.docs);
         if (!paged) return jsonResponse(200, { docs: index.all(query).map(wire) });
         const page = index.page({
           sort,
@@ -188,8 +188,7 @@ export function registerDocs(r: Router, app: App): void {
 
   r.post(
     "/api/docs",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(c, "Doc", DOC_FIELDS);
       if (!body.ok) return body.res;
       const v = body.v;
@@ -229,8 +228,7 @@ export function registerDocs(r: Router, app: App): void {
 
   r.get(
     "/api/docs/*",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const raw = decodedWildcard(c.params["*"] as string);
       const diff = splitDiffPath(raw);
       if (diff) {
@@ -282,8 +280,7 @@ export function registerDocs(r: Router, app: App): void {
 
   r.post(
     "/api/docs/*",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const raw = decodedWildcard(c.params["*"] as string);
       const path = splitRestorePath(raw);
       if (path === undefined) return respondError(404, "unknown doc action");
@@ -336,8 +333,7 @@ export function registerDocs(r: Router, app: App): void {
 
   r.put(
     "/api/docs/*",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const path = cleanDocPath(decodedWildcard(c.params["*"] as string));
       let existing: Doc;
       try {
