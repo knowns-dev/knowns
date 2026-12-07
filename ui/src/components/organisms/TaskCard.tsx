@@ -7,9 +7,10 @@ import { getTaskLifecycleState } from "@/ui/models/taskLifecycle";
 import { formatRelativeCardTime, resolveCardContext } from "./boardHelpers";
 
 interface TaskCardProps {
-	task: Task;
+	task: Task & { projectId?: string; projectName?: string };
 	dragging?: boolean;
 	now?: number;
+	showProject?: boolean;
 }
 
 function PriorityBars({ priority }: { priority: string }) {
@@ -41,12 +42,13 @@ function PriorityBars({ priority }: { priority: string }) {
  * - Row 2: 2-line clamped title (full description stays in TaskDetailSheet)
  * - Row 3: assignee or at most 1 clean context tag/spec slug (left), quiet relative time (right)
  */
-export function TaskCard({ task, dragging = false, now }: TaskCardProps) {
+export function TaskCard({ task, dragging = false, now, showProject = false }: TaskCardProps) {
 	const criteria = task.acceptanceCriteria ?? [];
 	const doneCount = criteria.reduce((count, item) => count + (item.completed ? 1 : 0), 0);
 	const allCriteriaDone = criteria.length > 0 && doneCount === criteria.length;
 	const context = resolveCardContext(task);
 	const lifecycle = getTaskLifecycleState(task);
+	const projectBadge = showProject ? task.projectName?.trim() : undefined;
 	const timestamp = task.updatedAt ?? task.createdAt;
 	const relativeTime = formatRelativeCardTime(timestamp, now);
 	const isoDate =
@@ -104,6 +106,15 @@ export function TaskCard({ task, dragging = false, now }: TaskCardProps) {
 			{/* Row 3: Footer rail */}
 			<div className="mt-3 flex items-center justify-between gap-2">
 				<div className="flex min-w-0 items-center gap-1.5">
+					{projectBadge && (
+						<span
+							data-testid="task-card-project"
+							title={projectBadge}
+							className="inline-flex max-w-[104px] shrink-0 items-center truncate rounded-md border border-border/60 bg-muted/45 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+						>
+							{projectBadge}
+						</span>
+					)}
 					{context.kind === "assignee" && (
 						<span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11.5px] text-muted-foreground">
 							<KnAvatar

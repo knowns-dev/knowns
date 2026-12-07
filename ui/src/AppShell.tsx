@@ -124,6 +124,7 @@ export default function AppShell() {
 	const [desktopUpdate, setDesktopUpdate] = useState<UpdateCheckResult | null>(null);
 	const [updateDismissed, setUpdateDismissed] = useState(false);
 	const [showCreateForm, setShowCreateForm] = useState(false);
+	const [tasksRefreshTrigger, setTasksRefreshTrigger] = useState(0);
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
 	const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
 	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
@@ -373,6 +374,8 @@ export default function AppShell() {
 
 	const handleTaskCreated = () => {
 		refreshDirectTask();
+		setTasksRefreshTrigger((n) => n + 1);
+		void refreshSummary();
 	};
 
 	const toggleTheme = async (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -452,6 +455,7 @@ export default function AppShell() {
 						selectedTask={selectedTask}
 						initialView={boardRoute ? "board" : undefined}
 						detailBasePath={boardRoute ? "/kanban" : "/tasks"}
+						refreshTrigger={tasksRefreshTrigger}
 						onTaskClose={() => {
 							navigate({ to: boardRoute ? "/kanban" : "/tasks" });
 						}}

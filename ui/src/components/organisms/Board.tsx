@@ -8,7 +8,7 @@ import { PageError } from "@/ui/components/templates/PageShell";
 import { CardSkeleton, ListTail } from "../molecules/ListTail";
 import { useTaskColumns } from "../../hooks/useTaskColumns";
 import { useTaskCounts } from "../../hooks/useTaskCounts";
-import type { TaskFilters } from "../../api/client";
+import type { HubTask, TaskFilters } from "../../api/client";
 import { api } from "../../api/client";
 import { useConfig } from "../../contexts/ConfigContext";
 import { DEFAULT_STATUS_COLORS, type ColorName } from "../../utils/colors";
@@ -43,9 +43,9 @@ const TONE_BY_COLOR: Partial<Record<ColorName, Tone>> = {
 	purple: "accent",
 };
 
-function toKanbanCard(task: Task): KanbanCard {
+function toKanbanCard(task: Task, cardId?: string): KanbanCard {
 	return {
-		id: task.id,
+		id: cardId ?? task.id,
 		column: task.status,
 		title: task.title,
 		key: task.id,
@@ -56,6 +56,10 @@ function toKanbanCard(task: Task): KanbanCard {
 				? { state: "busy" as const }
 				: {}),
 	};
+}
+
+function crossProjectCardId(task: HubTask): string {
+	return `${task.projectId}::${task.id}`;
 }
 
 /**
@@ -129,27 +133,63 @@ const RESET_COLUMNS_ID = "__reset_canonical_columns__";
 interface BoardProps {
 	/** Server-side filters shared by every column (the assignee picker); status is the column's. */
 	filters?: TaskFilters;
-	onTaskClick: (task: Task) => void;
-	/** Called when a local change (a created card) makes the rest of the page worth refreshing. */
+	onTaskClick: (task: Task | HubTask) => void;
+	/** Called when a local change (a created card or cross-project move) makes the rest of the page worth refreshing. */
 	onChanged?: () => void;
+	/** When supplied, renders aggregated cross-project tasks and routes updates via task.projectId. */
+	crossProjectTasks?: HubTask[];
+	crossProjectLoading?: boolean;
+	crossProjectError?: string | null;
+	onCrossProjectRetry?: () => void;
 }
 
 const NO_FILTERS: TaskFilters = {};
 
-export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: BoardProps) {
+export default function Board({
+	filters = NO_FILTERS,
+	onTaskClick,
+	onChanged,
+	crossProjectTasks,
+	crossProjectLoading = false,
+	crossProjectError = null,
+	onCrossProjectRetry,
+}: BoardProps) {
 	const { config, updateConfig } = useConfig();
 	const isMobile = useIsMobile();
 	const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+	const isCrossProject = crossProjectTasks !== undefined;
 
-	const { counts, refresh: refreshCounts } = useTaskCounts(filters);
+	const { counts, refresh: refreshCounts } = useTaskCounts(filters, !isCrossProject);
+	// Optimistic status/assignee overrides while cross-project updates are in flight.
+	const [optimisticOverrides, setOptimisticOverrides] = useState<
+		Record<string, { status?: TaskStatus; assignee?: string }>
+	>({});
+
+	const effectiveCrossTasks = useMemo<HubTask[]>(() => {
+		if (!crossProjectTasks) return [];
+		if (Object.keys(optimisticOverrides).length === 0) return crossProjectTasks;
+		return crossProjectTasks.map((task) => {
+			const override = optimisticOverrides[crossProjectCardId(task)];
+			return override ? { ...task, ...override } : task;
+		});
+	}, [crossProjectTasks, optimisticOverrides]);
+
+	const crossProjectStatusCounts = useMemo(() => {
+		if (!crossProjectTasks) return undefined;
+		const map: Record<string, number> = {};
+		for (const task of effectiveCrossTasks) {
+			map[task.status] = (map[task.status] ?? 0) + 1;
+		}
+		return map;
+	}, [crossProjectTasks, effectiveCrossTasks]);
 	const resolved = useMemo(
 		() =>
 			resolveBoardColumns({
 				configStatuses: config?.statuses,
 				savedVisibleColumns: config?.visibleColumns,
-				statusCounts: counts?.byStatus,
+				statusCounts: isCrossProject ? crossProjectStatusCounts : counts?.byStatus,
 			}),
-		[config?.statuses, config?.visibleColumns, counts?.byStatus],
+		[config?.statuses, config?.visibleColumns, isCrossProject, crossProjectStatusCounts, counts?.byStatus],
 	);
 	const {
 		canonicalStatuses,
@@ -163,7 +203,13 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 
 	// Each visible column is its own server-paged list in the user's manual order (sort=board).
 	const filtersFor = useCallback((status: string): TaskFilters => ({ ...filters, status }), [filters]);
-	const feeds = useTaskColumns({ keys: visibleStatuses, filtersFor, sort: "board", pageSize: COLUMN_PAGE });
+	const feeds = useTaskColumns({
+		keys: visibleStatuses,
+		filtersFor,
+		sort: "board",
+		pageSize: COLUMN_PAGE,
+		enabled: !isCrossProject,
+	});
 
 	const persistVisibleColumns = useCallback(
 		(next: TaskStatus[]) => {
@@ -191,9 +237,10 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 
 	const countFor = useCallback(
 		(status: string) =>
-			counts?.byStatus[status] ??
-			(visibleSet.has(status) ? feeds.column(status).total : 0),
-		[counts, feeds, visibleSet],
+			isCrossProject
+				? (crossProjectStatusCounts?.[status] ?? 0)
+				: (counts?.byStatus[status] ?? (visibleSet.has(status) ? feeds.column(status).total : 0)),
+		[isCrossProject, crossProjectStatusCounts, counts, feeds, visibleSet],
 	);
 
 	const columnMenuSections = useMemo<MenuSection[]>(() => {
@@ -298,12 +345,27 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 		[visibleStatuses, statusColors],
 	);
 
-	const loadedTasks = feeds.all;
-	const taskById = useMemo(() => new Map(loadedTasks.map((task) => [task.id, task])), [loadedTasks]);
-	const cards = useMemo(
-		() => visibleStatuses.flatMap((status) => feeds.column(status).items.map(toKanbanCard)),
-		[feeds, visibleStatuses],
-	);
+	const loadedTasks: Array<Task | HubTask> = isCrossProject ? effectiveCrossTasks : feeds.all;
+	const taskByCardId = useMemo(() => {
+		if (isCrossProject) {
+			return new Map<string, Task | HubTask>(
+				effectiveCrossTasks.map((task) => [crossProjectCardId(task), task]),
+			);
+		}
+		return new Map<string, Task | HubTask>(feeds.all.map((task) => [task.id, task]));
+	}, [isCrossProject, effectiveCrossTasks, feeds.all]);
+
+	const cards = useMemo(() => {
+		if (isCrossProject) {
+			return visibleStatuses.flatMap((status) =>
+				effectiveCrossTasks
+					.filter((task) => task.status === status)
+					.map((task) => toKanbanCard(task, crossProjectCardId(task))),
+			);
+		}
+		return visibleStatuses.flatMap((status) => feeds.column(status).items.map((task) => toKanbanCard(task)));
+	}, [isCrossProject, visibleStatuses, effectiveCrossTasks, feeds]);
+
 	const columnCounts = useMemo(
 		() => Object.fromEntries(visibleStatuses.map((status) => [status, countFor(status)])),
 		[visibleStatuses, countFor],
@@ -311,17 +373,34 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 
 	const renderCard = useCallback(
 		(card: KanbanCard, { dragging }: { dragging: boolean; person?: KanbanPerson }) => {
-			const task = taskById.get(card.id);
+			const task = taskByCardId.get(card.id);
 			if (!task) return null;
-			return <TaskCard task={task} dragging={dragging} />;
+			return <TaskCard task={task} dragging={dragging} showProject={isCrossProject} />;
 		},
-		[taskById],
+		[taskByCardId, isCrossProject],
 	);
 
 	// Skeleton cards where the next page lands, a sentinel a little before the end of the column's own
 	// scroll, and a retry if the last page failed. A finished column renders nothing here.
 	const renderColumnFooter = useCallback(
 		(column: KanbanColumn) => {
+			if (isCrossProject) {
+				if (crossProjectLoading && effectiveCrossTasks.length === 0) {
+					return (
+						<ListTail
+							hasMore
+							busy
+							error={null}
+							count={0}
+							onMore={() => {}}
+							onRetry={() => onCrossProjectRetry?.()}
+							skeleton={<CardSkeleton />}
+							skeletonCount={2}
+						/>
+					);
+				}
+				return null;
+			}
 			const col = feeds.column(column.id);
 			if (col.status === "loading" && col.items.length === 0) {
 				return (
@@ -350,7 +429,7 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 				/>
 			);
 		},
-		[feeds],
+		[isCrossProject, crossProjectLoading, effectiveCrossTasks.length, onCrossProjectRetry, feeds],
 	);
 
 	const people: KanbanPerson[] = useMemo(() => {
@@ -360,21 +439,52 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 
 	const tasksRef = useRef(loadedTasks);
 	tasksRef.current = loadedTasks;
+	const taskByCardIdRef = useRef(taskByCardId);
+	taskByCardIdRef.current = taskByCardId;
 	const feedsRef = useRef(feeds);
 	feedsRef.current = feeds;
 
 	const reconcile = useCallback(() => {
+		if (isCrossProject) {
+			onChanged?.();
+			return;
+		}
 		feedsRef.current.refresh();
 		refreshCounts();
-	}, [refreshCounts]);
+	}, [isCrossProject, onChanged, refreshCounts]);
 
 	// Swimlane moves reassign: the board reports them only through onCardsChange.
 	const handleCardsChange = useCallback(
 		(next: KanbanCard[]) => {
-			const byId = new Map(tasksRef.current.map((task) => [task.id, task]));
 			for (const card of next) {
-				const task = byId.get(card.id);
+				const task = taskByCardIdRef.current.get(card.id);
 				if (!task || (task.assignee ?? undefined) === (card.assignee ?? undefined)) continue;
+				if (isCrossProject && "projectId" in task) {
+					const key = crossProjectCardId(task);
+					setOptimisticOverrides((prev) => ({
+						...prev,
+						[key]: { ...prev[key], assignee: card.assignee },
+					}));
+					api
+						.updateTask(task.id, { assignee: card.assignee ?? "" }, task.projectId)
+						.then(() => {
+							onChanged?.();
+						})
+						.catch((err: unknown) => {
+							toast.error("Failed to reassign", {
+								description: err instanceof Error ? err.message : String(err),
+							});
+							reconcile();
+						})
+						.finally(() => {
+							setOptimisticOverrides((prev) => {
+								const nextMap = { ...prev };
+								delete nextMap[key];
+								return nextMap;
+							});
+						});
+					continue;
+				}
 				feedsRef.current.patch({ ...task, assignee: card.assignee });
 				api
 					.updateTask(task.id, { assignee: card.assignee ?? "" })
@@ -386,13 +496,42 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 					});
 			}
 		},
-		[reconcile],
+		[isCrossProject, onChanged, reconcile],
 	);
 
 	const handleMove = useCallback(
 		(move: KanbanMove) => {
-			const moved = tasksRef.current.find((task) => task.id === move.card);
+			const moved = taskByCardIdRef.current.get(move.card);
 			if (!moved) return false;
+			if (isCrossProject && "projectId" in moved) {
+				if (move.from === move.to) return;
+				const key = crossProjectCardId(moved);
+				setOptimisticOverrides((prev) => ({
+					...prev,
+					[key]: { ...prev[key], status: move.to as TaskStatus },
+				}));
+				void (async () => {
+					try {
+						await api.updateTask(moved.id, { status: move.to as TaskStatus }, moved.projectId);
+						toast.success("Status updated", {
+							description: `${moved.id} (${moved.projectName}) moved to ${columnLabel(move.to)}`,
+						});
+						onChanged?.();
+					} catch (err) {
+						toast.error("Failed to update", {
+							description: err instanceof Error ? err.message : String(err),
+						});
+						reconcile();
+					} finally {
+						setOptimisticOverrides((prev) => {
+							const nextMap = { ...prev };
+							delete nextMap[key];
+							return nextMap;
+						});
+					}
+				})();
+				return;
+			}
 			const target = feedsRef.current.column(move.to).items.filter((task) => task.id !== moved.id);
 			const at = Math.max(0, Math.min(move.index, target.length));
 			const placed = { ...moved, status: move.to as TaskStatus };
@@ -417,7 +556,7 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 				}
 			})();
 		},
-		[reconcile],
+		[isCrossProject, onChanged, reconcile],
 	);
 
 	const handleAddCard = useCallback(
@@ -439,7 +578,18 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 		[refreshCounts, onChanged],
 	);
 
+	if (isCrossProject && crossProjectError && effectiveCrossTasks.length === 0) {
+		return (
+			<PageError
+				description={crossProjectError}
+				onRetry={() => onCrossProjectRetry?.()}
+				className="flex-1"
+			/>
+		);
+	}
+
 	const allFailed =
+		!isCrossProject &&
 		visibleStatuses.length > 0 &&
 		visibleStatuses.every(
 			(status) => feeds.column(status).status === "error" && feeds.column(status).items.length === 0,
@@ -465,9 +615,9 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 				renderColumnFooter={renderColumnFooter}
 				onCardsChange={handleCardsChange}
 				onMove={handleMove}
-				onAddCard={handleAddCard}
+				onAddCard={isCrossProject ? undefined : handleAddCard}
 				onCardOpen={(card) => {
-					const task = tasksRef.current.find((item) => item.id === card.id);
+					const task = taskByCardIdRef.current.get(card.id);
 					if (task) onTaskClick(task);
 				}}
 				summary={null}

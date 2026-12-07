@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LayoutList, LayoutGrid, ListTodo, ArchiveRestore, Archive, Columns3, Layers, Plus, SlidersHorizontal, Users } from "lucide-react";
+import { LayoutList, LayoutGrid, ListTodo, ArchiveRestore, Archive, Columns3, Folder, Layers, Plus, SlidersHorizontal, Users } from "lucide-react";
 import { Popover } from "@/ui/components/ui/knowns/popover";
 import { Select as KnSelect } from "@/ui/components/ui/knowns/select";
 import type { Task } from "@/ui/models/task";
@@ -7,13 +7,19 @@ import { cn } from "../lib/utils";
 import { navigateTo } from "../lib/navigation";
 import { Board } from "../components/organisms";
 import { TaskDetailSheet } from "../components/organisms/TaskDetail/TaskDetailSheet";
+import {
+	filterCrossProjectTasks,
+	formatCrossProjectSubtitle,
+} from "../components/organisms/specInspectorHelpers";
 import { TaskGroupedView } from "./TasksPage/TaskGroupedView";
 import { TaskListView } from "./TasksPage/TaskListView";
 import { ALL_ASSIGNEES, assigneeLabel, UNASSIGNED } from "./TasksPage/assignees";
 import { countActiveTaskFilters } from "./TasksPage/listHelpers";
 import { Button } from "../components/ui/button";
 import { Menu } from "@/ui/components/ui/knowns/menu";
-import { api, LifecycleAPIError, type TaskFilters } from "../api/client";
+import { api, hubApi, LifecycleAPIError, type HubTask, type TaskFilters } from "../api/client";
+import { useHubOptional } from "../contexts/HubContext";
+import { useSSEEvent } from "../contexts/SSEContext";
 import { useTaskCounts } from "../hooks/useTaskCounts";
 import type { TaskLifecycleResponse } from "../models/taskLifecycle";
 import { TaskLifecycleDialog, eligibleTaskIds } from "../components/organisms/TaskLifecycleDialog";
@@ -50,6 +56,8 @@ interface TasksPageProps {
 	initialView?: ViewMode;
 	/** Route the detail URL is nested under, so /kanban keeps its own path. */
 	detailBasePath?: "/tasks" | "/kanban";
+	/** Incremented by AppShell after task creation so cross-project views refresh immediately. */
+	refreshTrigger?: number;
 }
 
 type ViewMode = "board" | "list" | "grouped";
@@ -74,6 +82,8 @@ function isViewMode(value: unknown): value is ViewMode {
 	return VIEW_OPTIONS.some((option) => option.value === value);
 }
 
+const ALL_PROJECTS = "__all_projects__";
+
 export default function TasksPage({
 	onTasksUpdate,
 	selectedTask: externalSelectedTask,
@@ -81,7 +91,13 @@ export default function TasksPage({
 	onNewTask,
 	initialView,
 	detailBasePath = "/tasks",
+	refreshTrigger = 0,
 }: TasksPageProps) {
+	const hub = useHubOptional();
+	const workScope = hub?.workScope ?? { kind: "project" as const, projectId: "" };
+	const isCrossProject = workScope.kind === "all" || workScope.kind === "mine";
+	const crossViewKind = workScope.kind === "mine" ? "mine" : "all";
+
 	const [viewMode, setViewMode] = useState<ViewMode>(() => {
 		if (initialView) return initialView;
 		const stored = typeof localStorage === "undefined" ? null : localStorage.getItem(VIEW_STORAGE_KEY);
@@ -97,8 +113,69 @@ export default function TasksPage({
 		}
 	}, []);
 	const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+	const [crossSelected, setCrossSelected] = useState<{ task: Task; projectId: string; projectName: string } | null>(null);
+	const crossDetailGenRef = useRef(0);
 	const [lifecycleFilter, setLifecycleFilter] = useState<"current" | "active" | "done" | "archived" | "all">("current");
 	const [assigneeFilter, setAssigneeFilter] = useState<string>(ALL_ASSIGNEES);
+	const [projectFilter, setProjectFilter] = useState<string>(ALL_PROJECTS);
+
+	// Cross-project aggregated task list
+	const [hubTasks, setHubTasks] = useState<HubTask[]>([]);
+	const [hubProjects, setHubProjects] = useState<Array<{ id: string; name: string }>>([]);
+	const [hubLoading, setHubLoading] = useState(false);
+	const [hubError, setHubError] = useState<string | null>(null);
+	const [hubRefreshTick, setHubRefreshTick] = useState(0);
+	const hubFetchGenRef = useRef(0);
+
+	const triggerHubRefresh = useCallback(() => {
+		setHubRefreshTick((tick) => tick + 1);
+	}, []);
+
+	useEffect(() => {
+		if (!isCrossProject) {
+			setCrossSelected(null);
+			setProjectFilter(ALL_PROJECTS);
+			return;
+		}
+		const controller = new AbortController();
+		const gen = ++hubFetchGenRef.current;
+		setHubLoading(true);
+		setHubError(null);
+		hubApi
+			.getTasks({
+				view: crossViewKind,
+				includeArchived: lifecycleFilter === "archived" || lifecycleFilter === "all",
+				signal: controller.signal,
+			})
+			.then((res) => {
+				if (hubFetchGenRef.current !== gen) return;
+				setHubTasks(res.tasks);
+				setHubProjects(res.projects);
+				setHubError(null);
+			})
+			.catch((err) => {
+				if (err instanceof DOMException && err.name === "AbortError") return;
+				if (hubFetchGenRef.current !== gen) return;
+				setHubError(err instanceof Error ? err.message : "Failed to load tasks across projects");
+			})
+			.finally(() => {
+				if (hubFetchGenRef.current === gen) setHubLoading(false);
+			});
+		return () => controller.abort();
+	}, [isCrossProject, crossViewKind, lifecycleFilter, hubRefreshTick, refreshTrigger]);
+
+	useSSEEvent("tasks:updated", () => {
+		if (isCrossProject) triggerHubRefresh();
+	}, [isCrossProject, triggerHubRefresh]);
+	useSSEEvent("tasks:refresh", () => {
+		if (isCrossProject) triggerHubRefresh();
+	}, [isCrossProject, triggerHubRefresh]);
+	useSSEEvent("tasks:lifecycle", () => {
+		if (isCrossProject) triggerHubRefresh();
+	}, [isCrossProject, triggerHubRefresh]);
+	useSSEEvent("hub:refresh", () => {
+		if (isCrossProject) triggerHubRefresh();
+	}, [isCrossProject, triggerHubRefresh]);
 	const [restoreOpen, setRestoreOpen] = useState(false);
 	const [restoreResponse, setRestoreResponse] = useState<TaskLifecycleResponse | null>(null);
 	const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -124,20 +201,71 @@ export default function TasksPage({
 	);
 	// People for the picker come from the server's counts under the lifecycle filter alone.
 	const lifecycleOnly = useMemo<TaskFilters>(() => (lifecycleFilter !== "current" ? { lifecycle: lifecycleFilter } : {}), [lifecycleFilter]);
-	const { counts: peopleCounts } = useTaskCounts(lifecycleOnly);
-	const { counts: shownCounts } = useTaskCounts(filters);
+	const { counts: peopleCounts } = useTaskCounts(lifecycleOnly, !isCrossProject);
+	const { counts: shownCounts } = useTaskCounts(filters, !isCrossProject);
 	const shownTotal = shownCounts?.total ?? null;
 	const [viewTotal, setViewTotal] = useState<number | null>(null);
 
+	const filteredCrossTasks = useMemo<HubTask[]>(() => {
+		if (!isCrossProject) return [];
+		return filterCrossProjectTasks(hubTasks, {
+			lifecycleFilter,
+			assigneeFilter,
+			allAssigneesValue: ALL_ASSIGNEES,
+			unassignedValue: UNASSIGNED,
+			projectFilter: projectFilter === ALL_PROJECTS ? undefined : projectFilter,
+		});
+	}, [isCrossProject, hubTasks, lifecycleFilter, assigneeFilter, projectFilter]);
+
+	const crossProjectCount = useMemo(() => {
+		if (!isCrossProject) return 0;
+		if (projectFilter !== ALL_PROJECTS) return 1;
+		if (hubProjects.length > 0) return hubProjects.length;
+		return hub?.summary?.totals.visibleProjects ?? 0;
+	}, [isCrossProject, projectFilter, hubProjects.length, hub?.summary?.totals.visibleProjects]);
+
+	const projectSelectOptions = useMemo(() => {
+		const list = hubProjects.length > 0
+			? hubProjects
+			: (hub?.summary?.projects ?? []).filter((p) => !p.hidden).map((p) => ({ id: p.id, name: p.name }));
+		return [
+			{ value: ALL_PROJECTS, label: `All projects (${list.length})` },
+			...list.map((project) => ({ value: project.id, label: project.name })),
+		];
+	}, [hubProjects, hub?.summary?.projects]);
+
 	const [filtersOpen, setFiltersOpen] = useState(false);
-	const activeFilterCount = countActiveTaskFilters({
-		lifecycleFilter,
-		assigneeFilter,
-		allAssigneesValue: ALL_ASSIGNEES,
-	});
+	const activeFilterCount =
+		countActiveTaskFilters({
+			lifecycleFilter,
+			assigneeFilter,
+			allAssigneesValue: ALL_ASSIGNEES,
+		}) + (isCrossProject && projectFilter !== ALL_PROJECTS ? 1 : 0);
 
 	const assigneeSelectOptions = useMemo(() => {
 		const count = (n: number) => ` (${n})`;
+		if (isCrossProject) {
+			const by: Record<string, number> = {};
+			for (const task of hubTasks) {
+				const key = task.assignee?.trim() ?? "";
+				by[key] = (by[key] ?? 0) + 1;
+			}
+			const people = Object.entries(by)
+				.filter(([a, n]) => a !== "" && n > 0)
+				.sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
+			return [
+				{ value: ALL_ASSIGNEES, label: `All assignees${count(hubTasks.length)}` },
+				...(assigneeFilter !== ALL_ASSIGNEES &&
+				assigneeFilter !== UNASSIGNED &&
+				!people.some(([a]) => a === assigneeFilter)
+					? [{ value: assigneeFilter, label: `${assigneeLabel(assigneeFilter)}${count(0)}` }]
+					: []),
+				...people.map(([a, n]) => ({ value: a, label: `${assigneeLabel(a)}${count(n)}` })),
+				...((by[""] ?? 0) > 0 || assigneeFilter === UNASSIGNED
+					? [{ value: UNASSIGNED, label: `${assigneeLabel(UNASSIGNED)}${count(by[""] ?? 0)}` }]
+					: []),
+			];
+		}
 		const by = peopleCounts?.byAssignee ?? {};
 		const people = Object.entries(by)
 			.filter(([a, n]) => a !== "" && n > 0)
@@ -158,7 +286,7 @@ export default function TasksPage({
 				? [{ value: UNASSIGNED, label: `${assigneeLabel(UNASSIGNED)}${count(by[""] ?? 0)}` }]
 				: []),
 		];
-	}, [peopleCounts, assigneeFilter]);
+	}, [isCrossProject, hubTasks, peopleCounts, assigneeFilter]);
 
 	// The archived tasks (for "Restore archived…"): every id, paged through the server's list.
 	const archivedCount = peopleCounts?.archived.total ?? 0;
@@ -294,32 +422,81 @@ export default function TasksPage({
 		setSelectedTask(externalSelectedTask || null);
 	}, [externalSelectedTask]);
 
-	const handleTaskClick = (task: Task) => {
+	const openCrossProjectTask = useCallback((taskId: string, projectId: string, projectName: string, fallback?: Task) => {
+		const gen = ++crossDetailGenRef.current;
+		if (fallback) {
+			setCrossSelected({ task: fallback, projectId, projectName });
+		}
+		api
+			.getTask(taskId, { projectId })
+			.then((fullTask) => {
+				if (crossDetailGenRef.current !== gen) return;
+				setCrossSelected({ task: fullTask, projectId, projectName });
+			})
+			.catch((err) => {
+				if (crossDetailGenRef.current !== gen) return;
+				toast.error("Failed to open task", {
+					description: err instanceof Error ? err.message : String(err),
+				});
+			});
+	}, []);
+
+	const handleTaskClick = (task: Task | HubTask) => {
+		if (isCrossProject && "projectId" in task && task.projectId) {
+			openCrossProjectTask(task.id, task.projectId, task.projectName, task);
+			return;
+		}
 		navigateTo(`${detailBasePath}/${task.id}`);
 	};
 
 	const handleNavigateToTask = (taskId: string) => {
+		if (isCrossProject && crossSelected) {
+			openCrossProjectTask(taskId, crossSelected.projectId, crossSelected.projectName);
+			return;
+		}
 		navigateTo(`${detailBasePath}/${taskId}`);
 	};
 
-	const refreshVisibleData = () => {
+	const refreshVisibleData = useCallback(() => {
 		onTasksUpdate();
-	};
+		if (isCrossProject) {
+			triggerHubRefresh();
+			void hub?.refreshSummary();
+		}
+	}, [onTasksUpdate, isCrossProject, triggerHubRefresh, hub]);
+
+	const headerTitle = isCrossProject
+		? workScope.kind === "mine"
+			? "My tasks"
+			: "All tasks"
+		: "Tasks";
+
+	const headerStatus = isCrossProject ? (
+		<span className="tabular-nums">
+			{hubLoading && hubTasks.length === 0
+				? "Loading tasks..."
+				: formatCrossProjectSubtitle(filteredCrossTasks.length, crossProjectCount)}
+		</span>
+	) : (
+		<span className="tabular-nums">
+			{shownTotal ?? "..."} {shownTotal === 1 ? "task" : "tasks"}
+		</span>
+	);
+
+	const activeSheetTask = isCrossProject ? (crossSelected?.task ?? null) : selectedTask;
+	const activeSheetProjectId = isCrossProject ? crossSelected?.projectId : undefined;
+	const activeSheetProjectName = isCrossProject ? crossSelected?.projectName : undefined;
 
 	return (
 		<PageShell>
 			<FeatureHeader
 				icon={ListTodo}
-				title="Tasks"
+				title={headerTitle}
 				className="border-border/60 pt-3 [&>div]:pb-3"
-				status={
-					<span className="tabular-nums">
-						{shownTotal ?? "..."} {shownTotal === 1 ? "task" : "tasks"}
-					</span>
-				}
+				status={headerStatus}
 				actions={
 					<div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap sm:flex-nowrap">
-						{/* Compact Filters popover: holds Lifecycle, Assignee, and Restore so the header stays on one crisp row */}
+						{/* Compact Filters popover: holds Lifecycle, Assignee, Project (in cross-project mode), and Restore so the header stays on one crisp row */}
 						<Popover
 							open={filtersOpen}
 							onOpenChange={setFiltersOpen}
@@ -358,6 +535,7 @@ export default function TasksPage({
 											onClick={() => {
 												setLifecycleFilter("current");
 												setAssigneeFilter(ALL_ASSIGNEES);
+												setProjectFilter(ALL_PROJECTS);
 											}}
 											className="text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground"
 										>
@@ -365,6 +543,23 @@ export default function TasksPage({
 										</button>
 									)}
 								</div>
+								{isCrossProject && projectSelectOptions.length > 2 && (
+									<div className="flex flex-col gap-1.5">
+										<label htmlFor="task-project-filter" className="text-[11.5px] font-medium text-muted-foreground">
+											Project
+										</label>
+										<KnSelect
+											id="task-project-filter"
+											aria-label="Filter by project"
+											size="sm"
+											icon={<Folder className="h-3.5 w-3.5" />}
+											value={projectFilter}
+											onChange={(event) => setProjectFilter(event.target.value)}
+											options={projectSelectOptions}
+											className="w-full"
+										/>
+									</div>
+								)}
 								<div className="flex flex-col gap-1.5">
 									<label htmlFor="task-lifecycle-filter" className="text-[11.5px] font-medium text-muted-foreground">
 										Lifecycle
@@ -395,7 +590,7 @@ export default function TasksPage({
 										className="w-full"
 									/>
 								</div>
-								{archivedCount > 0 && (lifecycleFilter === "archived" || lifecycleFilter === "all") && (
+								{!isCrossProject && archivedCount > 0 && (lifecycleFilter === "archived" || lifecycleFilter === "all") && (
 									<div className="border-t border-border/60 pt-2.5">
 										<Button
 											type="button"
@@ -414,29 +609,31 @@ export default function TasksPage({
 							</div>
 						</Popover>
 
-						{/* Compact Batch Archive Menu */}
-						<Menu
-							aria-label="Archive completed Tasks"
-							align="end"
-							items={BATCH_ARCHIVE_OPTIONS.map((option) => ({ id: String(option.value), label: `Done before ${option.label}` }))}
-							onSelect={(item) => {
-								const option = BATCH_ARCHIVE_OPTIONS.find((o) => String(o.value) === item.id);
-								if (option) handleBatchArchivePreview(option.value, option.label);
-							}}
-							trigger={
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									aria-label="Archive completed Tasks"
-									title="Archive completed tasks"
-									className="h-8 shrink-0 gap-1 px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground"
-								>
-									<Archive className="h-3.5 w-3.5" />
-									<span className="hidden xl:inline">Archive</span>
-								</Button>
-							}
-						/>
+						{/* Compact Batch Archive Menu (single-project only) */}
+						{!isCrossProject && (
+							<Menu
+								aria-label="Archive completed Tasks"
+								align="end"
+								items={BATCH_ARCHIVE_OPTIONS.map((option) => ({ id: String(option.value), label: `Done before ${option.label}` }))}
+								onSelect={(item) => {
+									const option = BATCH_ARCHIVE_OPTIONS.find((o) => String(o.value) === item.id);
+									if (option) handleBatchArchivePreview(option.value, option.label);
+								}}
+								trigger={
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										aria-label="Archive completed Tasks"
+										title="Archive completed tasks"
+										className="h-8 shrink-0 gap-1 px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+									>
+										<Archive className="h-3.5 w-3.5" />
+										<span className="hidden xl:inline">Archive</span>
+									</Button>
+								}
+							/>
+						)}
 
 						{/* View Toggle */}
 						<div className="flex shrink-0 items-center rounded-lg border border-border/60 bg-muted/50 p-0.5" aria-label="Task view">
@@ -481,33 +678,68 @@ export default function TasksPage({
 					viewMode === "board" ? "pt-3 pb-0" : "py-3",
 				)}
 			>
-				{viewMode !== "board" && lifecycleFilter === "current" && assigneeFilter === ALL_ASSIGNEES && viewTotal === 0 ? (
+				{viewMode !== "board" && lifecycleFilter === "current" && assigneeFilter === ALL_ASSIGNEES && (!isCrossProject || projectFilter === ALL_PROJECTS) && viewTotal === 0 ? (
 					// The board keeps its empty columns (they are drop targets); the header owns "New Task".
 					<div className="flex flex-1 items-center justify-center" data-testid="tasks-empty">
-						<NoRuns title="No Tasks yet" description="Create the first Task with New Task, or let an agent create one over MCP." />
+						<NoRuns
+							title={isCrossProject && workScope.kind === "mine" ? "No assigned tasks yet" : "No Tasks yet"}
+							description="Create the first Task with New Task, or let an agent create one over MCP."
+						/>
 					</div>
 				) : viewMode === "board" ? (
-					<Board filters={filters} onTaskClick={handleTaskClick} onChanged={onTasksUpdate} />
+					<Board
+						filters={filters}
+						onTaskClick={handleTaskClick}
+						onChanged={refreshVisibleData}
+						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
+						crossProjectLoading={hubLoading}
+						crossProjectError={hubError}
+						onCrossProjectRetry={triggerHubRefresh}
+					/>
 				) : viewMode === "list" ? (
 					<TaskListView
 						filters={filters}
 						onTotal={setViewTotal}
 						onTaskClick={handleTaskClick}
 						onArchiveSelected={(ids) => void handleBatchArchivePreview(0, SELECTED_ARCHIVE_LABEL, ids)}
+						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
+						crossProjectLoading={hubLoading}
+						crossProjectError={hubError}
+						onCrossProjectRetry={triggerHubRefresh}
 					/>
 				) : (
-					<TaskGroupedView filters={filters} onTotal={setViewTotal} onTaskClick={handleTaskClick} onNewTask={onNewTask} />
+					<TaskGroupedView
+						filters={filters}
+						onTotal={setViewTotal}
+						onTaskClick={handleTaskClick}
+						onNewTask={onNewTask}
+						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
+						crossProjectLoading={hubLoading}
+						crossProjectError={hubError}
+						onCrossProjectRetry={triggerHubRefresh}
+					/>
 				)}
 			</PageContent>
 
 			{/* Task Detail Sheet */}
 			<TaskDetailSheet
-				task={selectedTask}
+				task={activeSheetTask}
+				projectId={activeSheetProjectId}
+				projectName={activeSheetProjectName}
 				onClose={() => {
+					if (isCrossProject) {
+						setCrossSelected(null);
+						return;
+					}
 					setSelectedTask(null);
 					if (onTaskClose) onTaskClose();
 				}}
-				onUpdate={refreshVisibleData}
+				onUpdate={(updatedTask) => {
+					if (isCrossProject) {
+						setCrossSelected((prev) => (prev ? { ...prev, task: updatedTask } : prev));
+					}
+					refreshVisibleData();
+				}}
 				onLifecycleChange={refreshVisibleData}
 				onNavigateToTask={handleNavigateToTask}
 			/>

@@ -12,15 +12,19 @@ import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
 import { getStatusLabel, buildStatusOptions } from "@/ui/utils/colors";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
-import type { TaskFilters } from "@/ui/api/client";
+import type { HubTask, TaskFilters } from "@/ui/api/client";
 import { assigneeLabel, UNASSIGNED } from "./assignees";
 
 interface TaskGroupedViewProps {
 	/** Server-side filters from the page (assignee, lifecycle). */
 	filters: TaskFilters;
 	onTotal?: (total: number | null) => void;
-	onTaskClick: (task: Task) => void;
+	onTaskClick: (task: Task | HubTask) => void;
 	onNewTask: () => void;
+	crossProjectTasks?: HubTask[];
+	crossProjectLoading?: boolean;
+	crossProjectError?: string | null;
+	onCrossProjectRetry?: () => void;
 }
 
 const PAGE = 30;
@@ -34,9 +38,19 @@ function TaskRowSkeleton() {
 	);
 }
 
-export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: TaskGroupedViewProps) {
+export function TaskGroupedView({
+	filters,
+	onTotal,
+	onTaskClick,
+	onNewTask,
+	crossProjectTasks,
+	crossProjectLoading = false,
+	crossProjectError = null,
+	onCrossProjectRetry,
+}: TaskGroupedViewProps) {
 	const { config } = useConfig();
-	const [groupBy, setGroupBy] = useState<"status" | "assignee">("status");
+	const isCrossProject = crossProjectTasks !== undefined;
+	const [groupBy, setGroupBy] = useState<"status" | "assignee" | "project">("status");
 	const [statusFilter, setStatusFilter] = useState<string>("all");
 	const [parentFilter, setParentFilter] = useState<string>("all");
 	const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
@@ -53,10 +67,61 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 		[filters, parentFilter],
 	);
 	// Counts ignore the status filter (the server does), so group headers stay honest.
-	const { counts } = useTaskCounts(baseFilters);
+	const { counts } = useTaskCounts(baseFilters, !isCrossProject);
+
+	const filteredCrossTasks = useMemo<HubTask[]>(() => {
+		if (!crossProjectTasks) return [];
+		return crossProjectTasks.filter((task) => {
+			if (statusFilter !== "all" && task.status !== statusFilter) return false;
+			if (parentFilter === "root" && task.parent) return false;
+			if (parentFilter !== "all" && parentFilter !== "root" && task.parent !== parentFilter) return false;
+			return true;
+		});
+	}, [crossProjectTasks, statusFilter, parentFilter]);
+
+	const effectiveGroupBy = !isCrossProject && groupBy === "project" ? "status" : groupBy;
+
+	const crossGroups = useMemo(() => {
+		if (!isCrossProject) return [];
+		if (effectiveGroupBy === "project") {
+			const byProject = new Map<string, { label: string; items: HubTask[] }>();
+			for (const task of filteredCrossTasks) {
+				const entry = byProject.get(task.projectId) ?? { label: task.projectName, items: [] };
+				entry.items.push(task);
+				byProject.set(task.projectId, entry);
+			}
+			return [...byProject.entries()]
+				.sort((a, b) => a[1].label.localeCompare(b[1].label))
+				.map(([key, value]) => ({ key, label: value.label, items: value.items }));
+		}
+		if (effectiveGroupBy === "assignee") {
+			const byAssignee = new Map<string, HubTask[]>();
+			for (const task of filteredCrossTasks) {
+				const key = task.assignee?.trim() || UNASSIGNED;
+				const list = byAssignee.get(key) ?? [];
+				list.push(task);
+				byAssignee.set(key, list);
+			}
+			return [...byAssignee.entries()]
+				.sort((a, b) => {
+					if (a[0] === UNASSIGNED) return 1;
+					if (b[0] === UNASSIGNED) return -1;
+					return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+				})
+				.map(([key, items]) => ({ key, label: assigneeLabel(key), items }));
+		}
+		const statusesToShow = availableStatuses.filter((s) => statusFilter === "all" || s === statusFilter);
+		return statusesToShow
+			.map((status) => ({
+				key: status,
+				label: getStatusLabel(status),
+				items: filteredCrossTasks.filter((task) => task.status === status),
+			}))
+			.filter((group) => group.items.length > 0);
+	}, [isCrossProject, effectiveGroupBy, filteredCrossTasks, availableStatuses, statusFilter]);
 
 	const groups = useMemo(() => {
-		if (groupBy === "status") {
+		if (effectiveGroupBy === "status") {
 			return availableStatuses
 				.filter((s) => statusFilter === "all" || s === statusFilter)
 				.map((s) => ({ key: s, label: getStatusLabel(s), filters: { ...baseFilters, status: s } as TaskFilters, count: counts?.byStatus[s] }));
@@ -71,25 +136,44 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 			people.push({ key: UNASSIGNED, label: assigneeLabel(UNASSIGNED), filters: { ...baseFilters, unassigned: true, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as TaskFilters, count: byAssignee[""] as number });
 		}
 		return people;
-	}, [groupBy, availableStatuses, statusFilter, baseFilters, counts]);
+	}, [effectiveGroupBy, availableStatuses, statusFilter, baseFilters, counts]);
 
 	const keys = useMemo(() => groups.map((g) => g.key), [groups]);
 	const filtersByKey = useMemo(() => new Map(groups.map((g) => [g.key, g.filters])), [groups]);
 	const filtersFor = useCallback((key: string): TaskFilters => filtersByKey.get(key) ?? baseFilters, [filtersByKey, baseFilters]);
-	const feeds = useTaskColumns({ keys, filtersFor, sort: "board", pageSize: PAGE, enabled: groupBy === "status" || counts !== null });
+	const feeds = useTaskColumns({
+		keys,
+		filtersFor,
+		sort: "board",
+		pageSize: PAGE,
+		enabled: !isCrossProject && (effectiveGroupBy === "status" || counts !== null),
+	});
 
 	const total = useMemo(() => {
+		if (isCrossProject) return filteredCrossTasks.length;
 		if (!counts) return null;
 		return statusFilter === "all" ? counts.total : (counts.byStatus[statusFilter] ?? 0);
-	}, [counts, statusFilter]);
-	const answered = keys.every((k) => feeds.column(k).status === "ready");
-	const emptyTotal = feeds.all.length > 0 ? feeds.all.length : answered ? total : null;
-	const failed = keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
+	}, [isCrossProject, filteredCrossTasks.length, counts, statusFilter]);
+	const answered = isCrossProject ? !crossProjectLoading : keys.every((k) => feeds.column(k).status === "ready");
+	const allItems: Array<Task | HubTask> = isCrossProject ? filteredCrossTasks : feeds.all;
+	const emptyTotal = allItems.length > 0 ? allItems.length : answered ? total : null;
+	const failed = isCrossProject
+		? Boolean(crossProjectError && filteredCrossTasks.length === 0)
+		: keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
 	useEffect(() => onTotal?.(failed ? null : emptyTotal), [emptyTotal, failed, onTotal]);
 
 	// Parents to filter by: those among the Tasks loaded so far that have subtasks.
-	const parentTasks = feeds.all.filter((t) => t.subtasks && t.subtasks.length > 0);
-	const byId = useMemo(() => new Map(feeds.all.map((t) => [t.id, t])), [feeds.all]);
+	const parentTasks = allItems.filter((t) => t.subtasks && t.subtasks.length > 0);
+	const byId = useMemo(() => new Map(allItems.map((t) => [t.id, t])), [allItems]);
+
+	const groupByOptions = useMemo(
+		() => [
+			{ value: "status", label: "Group by Status" },
+			{ value: "assignee", label: "Group by Assignee" },
+			...(isCrossProject ? [{ value: "project", label: "Group by Project" }] : []),
+		],
+		[isCrossProject],
+	);
 
 	return (
 		<div className="h-full flex flex-col">
@@ -98,12 +182,9 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 				<div className="flex items-center gap-2 sm:gap-3 flex-wrap">
 					<Combobox
 						aria-label="Group by"
-						value={groupBy}
+						value={effectiveGroupBy}
 						onValueChange={(value) => setGroupBy(value as typeof groupBy)}
-						options={[
-							{ value: "status", label: "Group by Status" },
-							{ value: "assignee", label: "Group by Assignee" },
-						]}
+						options={groupByOptions}
 						className="w-[150px] sm:w-[170px] text-sm"
 					/>
 					<Combobox
@@ -139,7 +220,14 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 			</div>
 
 			{/* Task Groups: the container scrolls, each group pages as its end comes near */}
-			{keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0) && (
+			{isCrossProject && crossProjectError && filteredCrossTasks.length === 0 && (
+				<PageError
+					description={crossProjectError}
+					onRetry={() => onCrossProjectRetry?.()}
+					className="flex-1"
+				/>
+			)}
+			{!isCrossProject && keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0) && (
 				<PageError
 					description={keys.map((k) => feeds.column(k).error).find(Boolean) ?? undefined}
 					onRetry={() => keys.forEach((k) => feeds.retry(k))}
@@ -148,7 +236,93 @@ export function TaskGroupedView({ filters, onTotal, onTaskClick, onNewTask }: Ta
 			)}
 			<div className="flex-1 min-h-0 overflow-y-auto">
 				<div className="space-y-8 pr-4">
-					{groups.map((group) => {
+					{isCrossProject ? (
+						crossProjectLoading && filteredCrossTasks.length === 0 ? (
+							<div className="space-y-2">
+								<TaskRowSkeleton />
+								<TaskRowSkeleton />
+								<TaskRowSkeleton />
+							</div>
+						) : (
+							crossGroups.map((group) => (
+								<div key={group.key}>
+									<h2 className="flex items-baseline gap-2 text-lg font-semibold mb-1">
+										<span>{group.label}</span>
+										<span className="text-sm font-normal tabular-nums text-muted-foreground">
+											{group.items.length}
+										</span>
+									</h2>
+									<div className="border-t border-border/40 pt-2">
+										{group.items.map((task) => {
+											const rowKey = `${task.projectId}::${task.id}`;
+											const isExpanded = expandedTasks.has(rowKey);
+											const parentTask = task.parent ? byId.get(task.parent) : null;
+											const text = task.description ?? task.descriptionPreview;
+											return (
+												<div key={rowKey} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
+													<div className="flex items-start gap-3">
+														<div className="flex-1 min-w-0">
+															<div className="flex items-center gap-2 mb-1 flex-wrap">
+																<span className="inline-flex max-w-[120px] shrink-0 items-center truncate rounded-md border border-border/60 bg-muted/45 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+																	{task.projectName}
+																</span>
+																<button type="button" onClick={() => onTaskClick(task)} className="font-medium text-sm hover:underline text-left">
+																	{task.title}
+																</button>
+																<span className="text-xs text-muted-foreground font-mono tabular-nums">#{task.id}</span>
+																<TaskLifecycleBadge state={task.lifecycleState} />
+															</div>
+															<div className="flex items-center gap-2 flex-wrap">
+																<StatusBadge status={task.status} />
+																<PriorityBadge priority={task.priority} />
+																{task.parent && (
+																	<span className="text-xs px-1.5 py-0.5 rounded bg-purple-100/60 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400">
+																		↑ #{parentTask?.id ?? task.parent}
+																	</span>
+																)}
+																{(task.acceptanceCriteria ?? []).length > 0 && (
+																	<span className="flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+																		<ClipboardList className="w-3 h-3" />
+																		{(task.acceptanceCriteria ?? []).filter((ac) => ac.completed).length}/{(task.acceptanceCriteria ?? []).length}
+																	</span>
+																)}
+															</div>
+															{text && (
+																<div className="text-sm text-muted-foreground mt-2">
+																	<p className={isExpanded ? "" : "line-clamp-2"}>{text}</p>
+																	{text.length > 100 && (
+																		<button
+																			type="button"
+																			onClick={(e) => {
+																				e.stopPropagation();
+																				const next = new Set(expandedTasks);
+																				if (isExpanded) next.delete(rowKey);
+																				else next.add(rowKey);
+																				setExpandedTasks(next);
+																			}}
+																			className="text-xs text-muted-foreground hover:text-foreground mt-1 font-medium"
+																		>
+																			{isExpanded ? "Show less" : "Show more"}
+																		</button>
+																	)}
+																</div>
+															)}
+															{(task.labels ?? []).length > 0 && (
+																<div className="mt-2">
+																	<LabelList labels={task.labels} maxVisible={3} />
+																</div>
+															)}
+														</div>
+														{task.assignee && <span className="text-xs text-muted-foreground font-mono shrink-0 mt-1">{task.assignee}</span>}
+													</div>
+												</div>
+											);
+										})}
+									</div>
+								</div>
+							))
+						)
+					) : groups.map((group) => {
 						const col = feeds.column(group.key);
 						const n = group.count ?? col.total;
 						if (col.status === "ready" && col.items.length === 0 && n === 0) return null;
