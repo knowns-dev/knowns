@@ -21,7 +21,7 @@ import {
 } from "../../models/memory.ts";
 import type { Storage } from "../../storage/adapters.ts";
 import { goNow } from "../../storage/history/go-json.ts";
-import { type App, requireStore } from "../app.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { firstNonEmpty, goMap, type Obj, readStruct } from "./support.ts";
 
@@ -151,12 +151,12 @@ function sourceIssues(
 }
 
 export function registerMemories(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
   const broadcast = (type: string, data: unknown) => app.sse.broadcast({ type, data });
 
-  const lookup = (id: string): MemoryEntry | undefined => {
+  const lookup = (s: Storage, id: string): MemoryEntry | undefined => {
     try {
-      const e = app.need().memory.get(id);
+      const e = s.memory.get(id);
       return validPersistentMemoryLayer(e.layer) ? e : undefined;
     } catch {
       return undefined;
@@ -165,8 +165,7 @@ export function registerMemories(r: Router, app: App): void {
 
   r.get(
     "/api/memories",
-    guard((c) => {
-      const s = app.need();
+    guard((c, s) => {
       const layer = c.query("layer");
       const category = c.query("category");
       const tag = c.query("tag");
@@ -187,8 +186,7 @@ export function registerMemories(r: Router, app: App): void {
 
   r.post(
     "/api/memories",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "createMemoryRequest",
@@ -259,8 +257,7 @@ export function registerMemories(r: Router, app: App): void {
 
   r.get(
     "/api/memories/review",
-    guard(async () => {
-      const s = app.need();
+    guard(async (_c, s) => {
       let entries: MemoryEntry[];
       try {
         entries = s.memory.listPersistent("");
@@ -354,8 +351,7 @@ export function registerMemories(r: Router, app: App): void {
 
   r.post(
     "/api/memories/review/resolve",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "resolveMemoryReviewRequest",
@@ -414,8 +410,7 @@ export function registerMemories(r: Router, app: App): void {
 
   r.post(
     "/api/memories/bulk",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(
         c,
         "bulkMemoryActionRequest",
@@ -431,7 +426,7 @@ export function registerMemories(r: Router, app: App): void {
       }
       const entries: MemoryEntry[] = [];
       for (const id of ids) {
-        const e = lookup(id);
+        const e = lookup(s, id);
         if (!e) return respondError(404, `memory not found: ${id}`);
         if (action === "reject_proposed" && e.status !== "proposed") {
           return respondError(400, "reject_proposed can only target proposed memories");
@@ -471,17 +466,16 @@ export function registerMemories(r: Router, app: App): void {
 
   r.get(
     "/api/memories/{id}",
-    guard((c) => {
-      const e = lookup(c.params.id as string);
+    guard((c, s) => {
+      const e = lookup(s, c.params.id as string);
       return e ? jsonResponse(200, memJson(e)) : respondError(404, "memory not found");
     }),
   );
 
   r.put(
     "/api/memories/{id}",
-    guard(async (c) => {
-      const s = app.need();
-      const entry = lookup(c.params.id as string);
+    guard(async (c, s) => {
+      const entry = lookup(s, c.params.id as string);
       if (!entry) return respondError(404, "memory not found");
       const body = await readStruct(
         c,
@@ -543,10 +537,9 @@ export function registerMemories(r: Router, app: App): void {
 
   r.delete(
     "/api/memories/{id}",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const id = c.params.id as string;
-      if (!lookup(id)) return respondError(404, "memory not found");
+      if (!lookup(s, id)) return respondError(404, "memory not found");
       try {
         await s.memory.delete(id);
       } catch (e) {
@@ -559,9 +552,8 @@ export function registerMemories(r: Router, app: App): void {
 
   r.post(
     "/api/memories/{id}/action",
-    guard(async (c) => {
-      const s = app.need();
-      const entry = lookup(c.params.id as string);
+    guard(async (c, s) => {
+      const entry = lookup(s, c.params.id as string);
       if (!entry) return respondError(404, "memory not found");
       const body = await readStruct(
         c,
@@ -628,8 +620,7 @@ export function registerMemories(r: Router, app: App): void {
   ] as const) {
     r.post(
       `/api/memories/{id}/${name}`,
-      guard(async (c) => {
-        const s = app.need();
+      guard(async (c, s) => {
         try {
           const entry = await s.memory[fn](c.params.id as string);
           await bestEffortIndexMemory(s, entry.id);

@@ -37,6 +37,7 @@ import { registerConfig } from "./routes/config.ts";
 import { registerDecisions } from "./routes/decisions.ts";
 import { registerDocs } from "./routes/docs.ts";
 import { registerEmbeddingModels, registerGraph } from "./routes/graph.ts";
+import { registerHub } from "./routes/hub.ts";
 import { registerImports } from "./routes/imports.ts";
 import { registerIntegrations } from "./routes/integrations.ts";
 import { registerMemories } from "./routes/memories.ts";
@@ -200,6 +201,7 @@ export class Server {
     registerSkills(r, app);
     registerAudit(r);
     registerWorkspaces(r, app);
+    registerHub(r, app);
     registerIntegrations(r, app);
     if (this.lspManager) registerLsp(r, app, () => this.lspManager);
     registerTunnel(r, app, this.tunnel, () => this.auth.hasPassword());

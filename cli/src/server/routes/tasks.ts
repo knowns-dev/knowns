@@ -34,7 +34,7 @@ import {
   MutationConflictError,
 } from "../../storage/history/index.ts";
 import { attachWorkedBy } from "../../storage/stores/agent-work-store.ts";
-import { type App, requireStore } from "../app.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { decodeStruct, type FieldType, jsonKind, timeField } from "../gojson.ts";
 import { type Ctx, errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { parseLifecycle, parseTaskSort, taskIndexFor } from "../list-index.ts";
@@ -274,10 +274,10 @@ const isBatchRun = (r: LifecycleRequest): boolean =>
 
 async function executeLifecycle(
   app: App,
+  storage: Storage,
   request: LifecycleRequest,
   background = false,
 ): Promise<Response> {
-  const storage = app.need();
   if (!request.actor) request.actor = "api";
   // An executed batch is an operation of the Activity Tray: progress per chunk, cancel after the
   // current chunk, and (background) an answer at once so closing the dialog changes nothing.
@@ -328,7 +328,7 @@ async function startBatchOperation(
         kind: request.operation,
         title: "Nothing to archive",
         project: projectNameOf(storage),
-        projectRoot: app.projectRoot,
+        projectRoot: storage.store.projectRoot,
         state: "running",
       });
       const why = unchangedReasons(
@@ -378,7 +378,7 @@ function startBatchRun(
     kind: request.operation,
     title: `${verb} ${total} ${total === 1 ? "task" : "tasks"}`,
     project,
-    projectRoot: app.projectRoot,
+    projectRoot: storage.store.projectRoot,
     progress: { done: 0, total },
     cancellable: true,
     // "Run again" retries only what is left: the tasks this run did not change.
@@ -504,12 +504,11 @@ async function decodeLifecycleRequest(
 }
 
 export function registerTasks(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
 
   r.get(
     "/api/tasks",
-    guard((c) => {
-      const s = app.need();
+    guard((c, s) => {
       const inc = parseIncludeHistorical(c);
       if (typeof inc === "string") return respondError(400, inc);
       const q = parseListQuery(c);
@@ -558,7 +557,7 @@ export function registerTasks(r: Router, app: App): void {
   // Counts per status (and of the archive), under every filter but status, without a page.
   r.get(
     "/api/tasks/counts",
-    guard((c) => {
+    guard((c, s) => {
       const q = parseListQuery(c);
       if (typeof q === "string") return respondError(400, q);
       const inc = parseIncludeHistorical(c);
@@ -566,7 +565,7 @@ export function registerTasks(r: Router, app: App): void {
       const lifecycle = parseLifecycle(q.lifecycleRaw, inc);
       if (typeof lifecycle !== "string") return respondError(400, lifecycle.error);
       try {
-        return jsonResponse(200, taskIndexFor(app.need().tasks).counts(q.query, lifecycle));
+        return jsonResponse(200, taskIndexFor(s.tasks).counts(q.query, lifecycle));
       } catch (e) {
         return respondError(500, errMessage(e));
       }
@@ -575,8 +574,7 @@ export function registerTasks(r: Router, app: App): void {
 
   r.post(
     "/api/tasks",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(c, "taskCreateRequest", { ...TASK_FIELDS, prefix: "string" });
       if (!body.ok) return body.res;
       const task: Task = {
@@ -631,8 +629,7 @@ export function registerTasks(r: Router, app: App): void {
 
   r.get(
     "/api/tasks/{id}",
-    guard((c) => {
-      const s = app.need();
+    guard((c, s) => {
       let task: Task;
       try {
         task = s.tasks.get(c.params.id as string);
@@ -650,8 +647,7 @@ export function registerTasks(r: Router, app: App): void {
 
   r.put(
     "/api/tasks/{id}",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const id = c.params.id as string;
       const m = await readMap(c);
       if (!m.ok) return m.res;
@@ -690,7 +686,7 @@ export function registerTasks(r: Router, app: App): void {
 
   r.post(
     "/api/tasks/batch-archive",
-    guard(async (c) => {
+    guard(async (c, s) => {
       const body = await readStruct(c, "batchArchiveRequest", {
         ids: "strings",
         execute: "bool",
@@ -705,6 +701,7 @@ export function registerTasks(r: Router, app: App): void {
       const minimumAge = (v.minimumAgeMs ?? v.olderThanMs) as number | undefined;
       return executeLifecycle(
         app,
+        s,
         {
           operation: "batch_archive",
           ...(v.ids !== undefined && { ids: v.ids as string[] }),
@@ -722,18 +719,17 @@ export function registerTasks(r: Router, app: App): void {
 
   r.post(
     "/api/tasks/batch-unarchive",
-    guard(async (c) => {
+    guard(async (c, s) => {
       const d = await decodeLifecycleRequest(c);
       if (!d.ok) return d.res;
       d.req.operation = "batch_unarchive";
-      return executeLifecycle(app, d.req, d.background === true);
+      return executeLifecycle(app, s, d.req, d.background === true);
     }),
   );
 
   r.post(
     "/api/tasks/reorder",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const body = await readStruct(c, "reorderRequest", {
         orders: {
           array: {
@@ -771,8 +767,7 @@ export function registerTasks(r: Router, app: App): void {
 
   r.post(
     "/api/tasks/sync-spec-acs",
-    guard(() => {
-      const s = app.need();
+    guard((_c, s) => {
       let tasks: Task[];
       try {
         tasks = s.tasks.listAll();
@@ -801,21 +796,20 @@ export function registerTasks(r: Router, app: App): void {
   ] as const) {
     r.post(
       `/api/tasks/{id}/${path}`,
-      guard(async (c) => {
+      guard(async (c, s) => {
         const d = await decodeLifecycleRequest(c);
         if (!d.ok) return d.res;
         d.req.operation = op;
         d.req.taskId = c.params.id as string;
         if (op === "hard_delete") d.req.execute = d.req.confirmed === true;
-        return executeLifecycle(app, d.req);
+        return executeLifecycle(app, s, d.req);
       }),
     );
   }
 
   r.get(
     "/api/tasks/{id}/history",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const id = c.params.id as string;
       const meta = c.query("metadata");
       if (meta.toLowerCase() === "true" || c.query("offset") !== "" || c.query("limit") !== "") {
@@ -839,8 +833,7 @@ export function registerTasks(r: Router, app: App): void {
 
   r.get(
     "/api/tasks/{id}/history/{revision}",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       try {
         const v = await s.versions.getTaskRevisionDetail(
           c.params.id as string,

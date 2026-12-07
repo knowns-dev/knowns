@@ -11,9 +11,9 @@ import { sortKeysDeep } from "../../storage/core/util.ts";
 import type { AuditFilter } from "../../storage/stores/audit-store.ts";
 import { AuditStore } from "../../storage/stores/audit-store.ts";
 import { goTimeJson } from "../../storage/stores/internal.ts";
-import { UserPrefsStore } from "../../storage/stores/user-prefs-store.ts";
+import { mergeUserPrefs, UserPrefsStore } from "../../storage/stores/user-prefs-store.ts";
 import { VERSION } from "../../version.ts";
-import { type App, requireStore } from "../app.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { isDesktopMode } from "../cors.ts";
 import { emptyJson, errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import {
@@ -27,7 +27,7 @@ import { attachAgent, parseIncludeHistorical, taskResponse } from "./tasks.ts";
 // ---- search -----------------------------------------------------------------------------------
 
 export function registerSearch(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
   const limitOf = (v: string): number => {
     const n = v === "" ? undefined : atoi(v);
     return n !== undefined && n > 0 ? n : 20;
@@ -35,8 +35,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/search",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const limit = limitOf(c.query("limit"));
       const inc = parseIncludeHistorical(c);
       if (typeof inc === "string") return respondError(400, inc);
@@ -75,8 +74,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/retrieve",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const limit = limitOf(c.query("limit"));
       const raw = c.query("expandReferences");
       const expand = raw !== "" && (raw.toLowerCase() === "true" || raw === "1");
@@ -117,8 +115,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/resolve",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const raw = c.query("ref");
       if (raw.trim() === "") return respondError(400, "missing ref query parameter");
       const { resolveRaw } = await import("../../cli/commands/resolve-support.ts");
@@ -191,9 +188,9 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/search/status",
-    guard(async () => {
+    guard(async (_c, s) => {
       try {
-        const state = await readSemanticState(app.need());
+        const state = await readSemanticState(s);
         return jsonResponse(200, {
           enabled: state.enabled,
           backend: state.backend,
@@ -212,9 +209,9 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/search/settings",
-    guard(async () => {
+    guard(async (_c, s) => {
       try {
-        const state = await readSemanticState(app.need());
+        const state = await readSemanticState(s);
         return jsonResponse(200, state);
       } catch (e) {
         return respondError(500, errMessage(e));
@@ -222,8 +219,7 @@ export function registerSearch(r: Router, app: App): void {
     }),
   );
 
-  const saveSemanticSettings = guard(async (c) => {
-    const s = app.need();
+  const saveSemanticSettings = guard(async (c, s) => {
     const m = await readMap(c);
     if (!m.ok) return m.res;
     const payload = m.v;
@@ -321,8 +317,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.post(
     "/api/search/reindex",
-    guard(async () => {
-      const s = app.need();
+    guard(async (_c, s) => {
       const { buildSearchEnvironment } = await import("../../domain/searchenv/index.ts");
       const { IndexService } = await import("../../runtime/index/index-service.ts");
       const { initSemanticSqlite } = await import("../../runtime/index/init-semantic.ts");
@@ -365,7 +360,7 @@ export function registerSearch(r: Router, app: App): void {
 // ---- activities, preferences, notify ------------------------------------------------------------
 
 export function registerSmall(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
 
   r.get("/api/health", () =>
     jsonResponse(200, {
@@ -379,8 +374,7 @@ export function registerSmall(r: Router, app: App): void {
 
   r.get(
     "/api/activities",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const v = c.query("limit");
       const n = v === "" ? undefined : atoi(v);
       const limit = n !== undefined && n > 0 ? n : 20;
@@ -412,7 +406,9 @@ export function registerSmall(r: Router, app: App): void {
     }),
   );
 
-  const prefs = new UserPrefsStore();
+  const prefs = new UserPrefsStore(
+    app.registry ? join(dirname(app.registry.filePath), "preferences.json") : undefined,
+  );
   r.get("/api/user-preferences", () => {
     try {
       return jsonResponse(200, prefs.load());
@@ -429,19 +425,19 @@ export function registerSmall(r: Router, app: App): void {
     }
     const m = await readMap(c);
     if (!m.ok) return m.res;
+    const next = mergeUserPrefs(loaded, m.v);
     try {
-      prefs.save(loaded);
+      prefs.save(next);
     } catch (e) {
       return respondError(500, errMessage(e));
     }
-    return jsonResponse(200, loaded);
+    return jsonResponse(200, next);
   });
 
   // MCP -> server notifications relayed as SSE.
   r.post(
     "/api/notify/task/{id}",
-    guard((c) => {
-      const s = app.need();
+    guard((c, s) => {
       try {
         const task = s.tasks.get(c.params.id as string);
         attachAgent(s, [task]);
@@ -462,8 +458,7 @@ export function registerSmall(r: Router, app: App): void {
   );
   r.post(
     "/api/notify/time",
-    guard(async () => {
-      const s = app.need();
+    guard(async (_c, s) => {
       try {
         const { timeStateWire } = await import("./time.ts");
         app.sse.broadcast({ type: "time:updated", data: timeStateWire(s.time.getState().active) });
@@ -1053,6 +1048,7 @@ export function registerWorkspaces(r: Router, app: App): void {
     if (!reg) return respondError(500, "registry not available");
     try {
       reg.remove(id);
+      app.manager.invalidateProject(id);
     } catch (e) {
       return respondError(404, errMessage(e));
     }
