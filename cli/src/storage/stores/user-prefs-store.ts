@@ -16,9 +16,26 @@ export interface NormalizedHubPrefs {
   hiddenProjectIds: string[];
 }
 
+export type WorkerExecutionMode = "worktree" | "direct";
+
+export interface WorkerPrefs {
+  onboardingCompleted?: boolean;
+  defaultExecutionMode?: WorkerExecutionMode;
+  defaultAgent?: string;
+  worktreeBaseDir?: string;
+}
+
+export interface NormalizedWorkerPrefs {
+  onboardingCompleted: boolean;
+  defaultExecutionMode: WorkerExecutionMode;
+  defaultAgent?: string;
+  worktreeBaseDir?: string;
+}
+
 /** UserPrefs persisted in ~/.knowns/preferences.json; unknown keys are dropped on save. */
 export interface UserPrefs {
   hub?: HubPrefs;
+  workers?: WorkerPrefs;
 }
 
 function normalizeIdList(raw: unknown): string[] | undefined {
@@ -46,12 +63,41 @@ function parseHubPrefs(raw: unknown): HubPrefs | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function normalizeNonEmptyString(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed !== "" ? trimmed : undefined;
+}
+
+function normalizeExecutionMode(raw: unknown): WorkerExecutionMode | undefined {
+  if (raw === "worktree" || raw === "direct") return raw;
+  return undefined;
+}
+
+function parseWorkerPrefs(raw: unknown): WorkerPrefs | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: WorkerPrefs = {};
+  if (typeof obj.onboardingCompleted === "boolean") {
+    out.onboardingCompleted = obj.onboardingCompleted;
+  }
+  const mode = normalizeExecutionMode(obj.defaultExecutionMode);
+  if (mode !== undefined) out.defaultExecutionMode = mode;
+  const defaultAgent = normalizeNonEmptyString(obj.defaultAgent);
+  if (defaultAgent !== undefined) out.defaultAgent = defaultAgent;
+  const worktreeBaseDir = normalizeNonEmptyString(obj.worktreeBaseDir);
+  if (worktreeBaseDir !== undefined) out.worktreeBaseDir = worktreeBaseDir;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function normalizeUserPrefs(raw: unknown): UserPrefs {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return {};
   const obj = raw as Record<string, unknown>;
   const out: UserPrefs = {};
   const hub = parseHubPrefs(obj.hub);
   if (hub) out.hub = hub;
+  const workers = parseWorkerPrefs(obj.workers);
+  if (workers) out.workers = workers;
   return out;
 }
 
@@ -60,6 +106,19 @@ export function getHubPrefs(prefs: UserPrefs): NormalizedHubPrefs {
     pinnedProjectIds: normalizeIdList(prefs.hub?.pinnedProjectIds) ?? [],
     hiddenProjectIds: normalizeIdList(prefs.hub?.hiddenProjectIds) ?? [],
   };
+}
+
+export function getWorkerPrefs(prefs: UserPrefs): NormalizedWorkerPrefs {
+  const w = prefs.workers;
+  const out: NormalizedWorkerPrefs = {
+    onboardingCompleted: w?.onboardingCompleted === true,
+    defaultExecutionMode: normalizeExecutionMode(w?.defaultExecutionMode) ?? "worktree",
+  };
+  const defaultAgent = normalizeNonEmptyString(w?.defaultAgent);
+  if (defaultAgent !== undefined) out.defaultAgent = defaultAgent;
+  const worktreeBaseDir = normalizeNonEmptyString(w?.worktreeBaseDir);
+  if (worktreeBaseDir !== undefined) out.worktreeBaseDir = worktreeBaseDir;
+  return out;
 }
 
 /** Merge known preference fields from an incoming payload onto loaded prefs. */
@@ -74,6 +133,9 @@ export function mergeUserPrefs(loaded: UserPrefs, incoming: Record<string, unkno
         ? { hiddenProjectIds: [...loaded.hub.hiddenProjectIds] }
         : {}),
     };
+  }
+  if (loaded.workers) {
+    next.workers = { ...loaded.workers };
   }
   if ("hub" in incoming) {
     const rawHub = incoming.hub;
@@ -91,6 +153,40 @@ export function mergeUserPrefs(loaded: UserPrefs, incoming: Record<string, unkno
         if (hidden !== undefined) merged.hiddenProjectIds = hidden;
       }
       if (Object.keys(merged).length > 0) next.hub = merged;
+    }
+  }
+  if ("workers" in incoming) {
+    const rawWorkers = incoming.workers;
+    if (rawWorkers === null) {
+      delete next.workers;
+    } else if (typeof rawWorkers === "object" && !Array.isArray(rawWorkers)) {
+      const obj = rawWorkers as Record<string, unknown>;
+      const merged: WorkerPrefs = { ...(next.workers ?? {}) };
+      if ("onboardingCompleted" in obj && typeof obj.onboardingCompleted === "boolean") {
+        merged.onboardingCompleted = obj.onboardingCompleted;
+      }
+      if ("defaultExecutionMode" in obj) {
+        const mode = normalizeExecutionMode(obj.defaultExecutionMode);
+        if (mode !== undefined) merged.defaultExecutionMode = mode;
+      }
+      if ("defaultAgent" in obj) {
+        if (obj.defaultAgent === null || obj.defaultAgent === "") {
+          delete merged.defaultAgent;
+        } else {
+          const val = normalizeNonEmptyString(obj.defaultAgent);
+          if (val !== undefined) merged.defaultAgent = val;
+        }
+      }
+      if ("worktreeBaseDir" in obj) {
+        if (obj.worktreeBaseDir === null || obj.worktreeBaseDir === "") {
+          delete merged.worktreeBaseDir;
+        } else {
+          const val = normalizeNonEmptyString(obj.worktreeBaseDir);
+          if (val !== undefined) merged.worktreeBaseDir = val;
+        }
+      }
+      if (Object.keys(merged).length > 0) next.workers = merged;
+      else delete next.workers;
     }
   }
   return next;

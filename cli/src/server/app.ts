@@ -3,6 +3,7 @@ import { createStorage, type Storage } from "../storage/adapters.ts";
 import type { Manager } from "../storage/core/manager.ts";
 import type { Store } from "../storage/core/store.ts";
 import type { Registry } from "../storage/stores/registry.ts";
+import type { WorkerRunner } from "../workers/types.ts";
 import type { AuthManager } from "./auth.ts";
 import { type Ctx, type Handler, respondError } from "./http.ts";
 import type { OperationRegistry } from "./operations.ts";
@@ -15,12 +16,16 @@ export interface ServerOptions {
   tunnel?: boolean;
   password?: string;
   allowTaskHardDelete?: boolean;
+  /** Optional worker runner override (e.g. isolated session or mock runner in tests). */
+  workerRunner?: WorkerRunner;
 }
 
 export interface App {
   sse: SSEBroker;
   /** The Activity Tray's operations (web-started and daemon jobs). */
   operations: OperationRegistry;
+  /** Local worker runner (lazy herdr-core session or injected test runner). */
+  workerRunner: WorkerRunner;
   auth: AuthManager;
   manager: Manager;
   registry: Registry | undefined;
