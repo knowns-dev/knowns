@@ -1,7 +1,7 @@
 // internal/cli/browser.go: `knowns browser`, the web UI server. The server module (and Bun.serve)
 // load only when the command runs.
 import { join, resolve } from "node:path";
-import { bindBrowserPort, dial } from "../../server/listen.ts";
+import { bindBrowserPort, bindEphemeralPort, dial } from "../../server/listen.ts";
 import { VERSION } from "../../version.ts";
 import type { CommandContext } from "../core/define.ts";
 import { defineCommand } from "../core/define.ts";
@@ -348,6 +348,13 @@ export default defineCommand({
       usage: "Stop the UI running on --port, or for this project",
       default: false,
     },
+    {
+      type: "bool",
+      name: "desktop-sidecar",
+      usage: "Run as a desktop app sidecar bound strictly to 127.0.0.1 on an ephemeral free port",
+      default: false,
+      hidden: true,
+    },
   ],
   async run(ctx) {
     let port = ctx.flags.int("port");
@@ -361,6 +368,7 @@ export default defineCommand({
     const tunnelFlag = ctx.flags.bool("tunnel");
     const passwordFlag = ctx.flags.string("password");
     const allowTaskHardDelete = ctx.flags.bool("allow-task-hard-delete");
+    const desktopSidecar = ctx.flags.bool("desktop-sidecar");
     if (tunnelFlag && passwordFlag.trim() === "") {
       throw new Error("--tunnel requires --password to protect the public server");
     }
@@ -368,9 +376,13 @@ export default defineCommand({
     const { installWiring } = await import("../../wiring/index.ts");
     await installWiring();
 
+    if (desktopSidecar) {
+      process.env.KNOWNS_DESKTOP_MODE = "1";
+    }
+
     const portGiven = port !== 0;
     const { store, projectRoot } = await resolveProject(ctx);
-    if (port === 0) port = DEFAULT_BROWSER_PORT;
+    if (port === 0 && !desktopSidecar) port = DEFAULT_BROWSER_PORT;
 
     if (stopFlag) {
       const { stopListenersOfAnyVersion } = await import("../../runtime/ui-client.ts");
@@ -398,7 +410,7 @@ export default defineCommand({
       }
     }
 
-    const shouldOpen = openFlag && !noOpen;
+    const shouldOpen = !desktopSidecar && openFlag && !noOpen;
     // Exact origins trusted on top of the server's own (the Vite dev UI on another port). Not in
     // 0.34.1, which trusted every loopback port (D12, TSR-X86JV4).
     const allowedOrigins = (ctx.env.KNOWNS_ALLOWED_ORIGINS ?? "")
@@ -414,7 +426,7 @@ export default defineCommand({
       })
       .filter((o) => o !== "" && o !== "null");
 
-    if (restart) {
+    if (restart && !desktopSidecar) {
       ctx.print(
         `${StyleWarning.render("↻")} Attempting to stop existing server on port ${port}...\n`,
       );
@@ -424,7 +436,8 @@ export default defineCommand({
     // The daemon serves the UI when it can (spec D6). --tunnel keeps the in-process server: the
     // tunnel manager is tied to the process that owns the listener.
     // --dev logs verbosely to this terminal, so it stays in-process too.
-    if (!tunnelFlag && !dev && store) {
+    // --desktop-sidecar always runs in-process on an ephemeral 127.0.0.1 port (D1).
+    if (!desktopSidecar && !tunnelFlag && !dev && store) {
       const { parseUiIdleEnv } = await import("../../runtime/ui-host.ts");
       const outcome = await serveFromDaemon(ctx, {
         port,
@@ -453,13 +466,15 @@ export default defineCommand({
     });
     let bound: Awaited<ReturnType<typeof bindBrowserPort>>;
     try {
-      bound = await bindBrowserPort(port, MAX_BROWSER_PORT_ATTEMPTS, async (req, srv) =>
-        (await ready)(req, srv),
-      );
+      bound = desktopSidecar
+        ? bindEphemeralPort(async (req, srv) => (await ready)(req, srv), port)
+        : await bindBrowserPort(port, MAX_BROWSER_PORT_ATTEMPTS, async (req, srv) =>
+            (await ready)(req, srv),
+          );
     } catch (e) {
       throw e instanceof Error ? e : new Error(String(e));
     }
-    if (bound.port !== port) {
+    if (!desktopSidecar && bound.port !== port) {
       ctx.print(
         `  ${StyleWarning.render("↷")}  Port ${port} is busy, using ${bound.port} instead\n`,
       );
@@ -474,6 +489,13 @@ export default defineCommand({
       allowTaskHardDelete,
     });
     resolveReady(server.fetchHandler());
+
+    if (desktopSidecar) {
+      const served = server.serve(bound.bun);
+      ctx.print(`KNOWNS_SERVER_URL=http://127.0.0.1:${port}\n`);
+      await served;
+      return;
+    }
 
     const url = `http://localhost:${port}`;
     ctx.print("\n");

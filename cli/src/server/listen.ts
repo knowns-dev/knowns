@@ -47,3 +47,27 @@ export async function bindBrowserPort(
   }
   throw new Error(`no available port in range ${startPort}-${startPort + attempts - 1}`);
 }
+
+/**
+ * bindEphemeralPort: bind directly on 127.0.0.1 using an OS-assigned ephemeral free port (when
+ * port === 0) or an explicit port, without probing port 6420 or scanning upward. Used by desktop
+ * sidecar mode so it never collides with CLI daemons or dev servers.
+ */
+export function bindEphemeralPort(
+  fetchImpl: FetchHandler,
+  port = 0,
+): { bun: ReturnType<typeof Bun.serve>; port: number } {
+  const bun = Bun.serve({
+    port,
+    hostname: "127.0.0.1",
+    idleTimeout: 0,
+    fetch: fetchImpl,
+    error: () => new Response("Internal Server Error\n", { status: 500 }),
+  });
+  const actualPort = bun.port;
+  if (typeof actualPort !== "number" || actualPort <= 0) {
+    bun.stop(true);
+    throw new Error("failed to determine bound ephemeral port");
+  }
+  return { bun, port: actualPort };
+}
