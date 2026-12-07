@@ -7,6 +7,7 @@ export { default as TaskCreateForm } from "./TaskCreateForm";
 export { TaskDetailSheet } from "./TaskDetail";
 export { AppSidebar } from "./AppSidebar";
 export { HubSidebar } from "./HubSidebar";
+export { SpecContextInspector } from "./SpecContextInspector";
 export { default as NotificationBell } from "./NotificationBell";
 export { default as SearchBox } from "./SearchBox";
 export { default as SearchCommandDialog } from "./SearchCommandDialog";

@@ -29,6 +29,10 @@ import { formatTracked, priorityOptions, statusTone } from "./types";
 
 interface TaskDetailSheetProps {
 	task: Task | null;
+	/** Optional owning project ID for cross-project task views. */
+	projectId?: string;
+	/** Optional owning project display name for cross-project task views. */
+	projectName?: string;
 	onClose: () => void;
 	onUpdate: (task: Task) => void;
 	onDelete?: (taskId: string) => void;
@@ -47,6 +51,8 @@ interface LifecyclePreviewState {
 
 export function TaskDetailSheet({
 	task,
+	projectId,
+	projectName,
 	onClose,
 	onUpdate,
 	onDelete,
@@ -65,15 +71,32 @@ export function TaskDetailSheet({
 		if (!relatedId) return;
 		const ctl = new AbortController();
 		const jobs: Promise<Task[]>[] = [];
-		if (relatedParent) jobs.push(api.getTask(relatedParent, { signal: ctl.signal }).then((t) => [t]));
+		if (relatedParent) {
+			jobs.push(
+				api
+					.getTask(relatedParent, { signal: ctl.signal, ...(projectId ? { projectId } : {}) })
+					.then((t) => [t]),
+			);
+		}
 		if (relatedHasSubtasks) {
-			jobs.push(api.getTasksPage({ parent: relatedId, lifecycle: "all", limit: 200, sort: "id", signal: ctl.signal }).then((p) => p.tasks));
+			jobs.push(
+				api
+					.getTasksPage({
+						parent: relatedId,
+						lifecycle: "all",
+						limit: 200,
+						sort: "id",
+						signal: ctl.signal,
+						...(projectId ? { projectId } : {}),
+					})
+					.then((p) => p.tasks),
+			);
 		}
 		Promise.all(jobs)
 			.then((groups) => setRelated(groups.flat()))
 			.catch(() => {});
 		return () => ctl.abort();
-	}, [relatedId, relatedParent, relatedHasSubtasks]);
+	}, [relatedId, relatedParent, relatedHasSubtasks, projectId]);
 	const { preferences, toggleTaskDetailLayout } = useUIPreferences();
 	const [saving, setSaving] = useState(false);
 	const isMaximized = preferences.taskDetailLayout === "maximized";
@@ -107,10 +130,10 @@ export function TaskDetailSheet({
 			if (!task) return;
 			setSaving(true);
 			try {
-				const updated = await updateTask(task.id, updates);
+				const updated = await updateTask(task.id, updates, projectId);
 				onUpdate(updated);
 				toast.success("Task updated", {
-					description: `#${task.id} ${task.title}`,
+					description: projectName ? `#${task.id} ${task.title} (${projectName})` : `#${task.id} ${task.title}`,
 				});
 			} catch (error) {
 				console.error("Failed to update task:", error);
@@ -121,17 +144,17 @@ export function TaskDetailSheet({
 				setSaving(false);
 			}
 		},
-		[task, onUpdate]
+		[task, projectId, projectName, onUpdate]
 	);
 
 	const reconcileLifecycle = useCallback(async (taskId: string) => {
 		try {
-			onUpdate(await api.getTask(taskId));
+			onUpdate(await api.getTask(taskId, projectId ? { projectId } : undefined));
 		} catch {
 			// Hard-delete intentionally makes direct retrieval fail.
 		}
 		onLifecycleChange?.();
-	}, [onUpdate, onLifecycleChange]);
+	}, [projectId, onUpdate, onLifecycleChange]);
 
 	const previewLifecycle = useCallback(async (operation: "archive" | "unarchive") => {
 		if (!task) return;
@@ -290,6 +313,7 @@ export function TaskDetailSheet({
 	const sessions = (view.timeEntries ?? []).filter((e) => e.endedAt).length;
 
 	const breadcrumbs: PageHeaderCrumb[] = [
+		...(projectName ? [{ label: projectName }] : []),
 		{ label: section === "/kanban" ? "Board" : "Tasks", href: section },
 		...(parentTask ? [{ label: `#${parentTask.id}`, href: `${section}/${parentTask.id}` }] : []),
 		{ label: `#${view.id}` },

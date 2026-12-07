@@ -18,7 +18,8 @@ import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
 import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
 import { useDebouncedValue } from "@/ui/hooks/useDebouncedValue";
-import type { TaskFilters } from "@/ui/api/client";
+import type { HubTask, TaskFilters } from "@/ui/api/client";
+import { sortCrossProjectTasks } from "@/ui/components/organisms/specInspectorHelpers";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
 import { useConfig } from "@/ui/contexts/ConfigContext";
 import { cn } from "@/ui/lib/utils";
@@ -35,9 +36,14 @@ interface TaskListViewProps {
 	filters: TaskFilters;
 	/** Reports how many tasks the current filters match, for the page header. */
 	onTotal?: (total: number | null) => void;
-	onTaskClick: (task: Task) => void;
+	onTaskClick: (task: Task | HubTask) => void;
 	/** Opens the archive preview for these ids. */
 	onArchiveSelected: (ids: string[]) => void;
+	/** When supplied, renders aggregated cross-project tasks with subtle project badges. */
+	crossProjectTasks?: HubTask[];
+	crossProjectLoading?: boolean;
+	crossProjectError?: string | null;
+	onCrossProjectRetry?: () => void;
 }
 
 type Grouping = "flat" | "status";
@@ -123,8 +129,18 @@ function RowSkeleton() {
 	);
 }
 
-export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected }: TaskListViewProps) {
+export function TaskListView({
+	filters,
+	onTotal,
+	onTaskClick,
+	onArchiveSelected,
+	crossProjectTasks,
+	crossProjectLoading = false,
+	crossProjectError = null,
+	onCrossProjectRetry,
+}: TaskListViewProps) {
 	const { config } = useConfig();
+	const isCrossProject = crossProjectTasks !== undefined;
 	const [grouping, setGrouping] = useState<Grouping>(() =>
 		readStored(GROUP_STORAGE_KEY, ["flat", "status"] as const, "flat"),
 	);
@@ -154,12 +170,29 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 		[baseFilters],
 	);
 	const sortKey = serverSort(sort[0]);
-	const feeds = useTaskColumns({ keys, filtersFor, sort: sortKey, pageSize: PAGE });
-	const { counts } = useTaskCounts(baseFilters);
+	const feeds = useTaskColumns({ keys, filtersFor, sort: sortKey, pageSize: PAGE, enabled: !isCrossProject });
+	const { counts } = useTaskCounts(baseFilters, !isCrossProject);
+
+	const filteredSortedCrossTasks = useMemo<HubTask[]>(() => {
+		if (!crossProjectTasks) return [];
+		const needle = searchTerm.toLowerCase();
+		const matching = needle
+			? crossProjectTasks.filter(
+					(t) =>
+						t.id.toLowerCase().includes(needle) ||
+						t.title.toLowerCase().includes(needle) ||
+						t.projectName.toLowerCase().includes(needle) ||
+						(t.assignee ?? "").toLowerCase().includes(needle) ||
+						(t.labels ?? []).some((label) => label.toLowerCase().includes(needle)),
+				)
+			: crossProjectTasks;
+		const rule = sort[0] ?? DEFAULT_SORT[0];
+		return sortCrossProjectTasks(matching, rule?.id ?? "updated", rule?.desc ?? true, statuses);
+	}, [crossProjectTasks, searchTerm, sort, statuses]);
 
 	const statusColumnVisible = !hidden.has("status");
 
-	const columns = useMemo<DataColumn<Task>[]>(
+	const columns = useMemo<DataColumn<Task & { projectId?: string; projectName?: string }>[]>(
 		() => [
 			{
 				id: "id",
@@ -170,7 +203,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 				hideable: false,
 				width: 120,
 				cell: (t) => (
-					<span className="inline-block whitespace-nowrap font-mono text-xs text-muted-foreground">
+					<span className="inline-block whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
 						{t.id}
 					</span>
 				),
@@ -190,6 +223,15 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 							onTaskClick(t);
 						}}
 					>
+						{isCrossProject && t.projectName && (
+							<span
+								data-testid="task-list-project"
+								title={t.projectName}
+								className="inline-flex max-w-[104px] shrink-0 items-center truncate rounded-md border border-border/60 bg-muted/45 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+							>
+								{t.projectName}
+							</span>
+						)}
 						<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
 							{t.title}
 						</span>
@@ -313,7 +355,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 				),
 			},
 		],
-		[onTaskClick, statuses, statusColumnVisible],
+		[isCrossProject, onTaskClick, statuses, statusColumnVisible],
 	);
 
 	// One shared Display menu (columns + row density) keeps chrome minimal above the table.
@@ -345,26 +387,28 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 		];
 	}, [columns, hidden, density]);
 
-	const all = feeds.all;
-	const total = counts?.total ?? null;
+	const all = isCrossProject ? filteredSortedCrossTasks : feeds.all;
+	const total = isCrossProject ? filteredSortedCrossTasks.length : (counts?.total ?? null);
 	// "Empty" is only claimed when the lists themselves answered and hold nothing: a lagging count or a
 	// loading list must never replace rows with the empty state.
-	const answered = keys.every((k) => feeds.column(k).status === "ready");
+	const answered = isCrossProject ? !crossProjectLoading : keys.every((k) => feeds.column(k).status === "ready");
 	const emptyTotal = all.length > 0 ? all.length : answered ? (total ?? null) : null;
-	const failed = keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
+	const failed = isCrossProject
+		? Boolean(crossProjectError && all.length === 0)
+		: keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
 	// A failed first page is not an empty project: report "unknown" so the page shows the error, not "No Tasks yet".
 	useEffect(() => onTotal?.(failed || searchTerm ? null : emptyTotal), [emptyTotal, failed, searchTerm, onTotal]);
 
 	// Keep the selection to Tasks that still exist (archived rows leave the list).
-	const settled = keys.every((k) => feeds.column(k).status === "ready");
+	const settled = isCrossProject ? true : keys.every((k) => feeds.column(k).status === "ready");
 	useEffect(() => {
-		if (!settled) return;
+		if (!settled || isCrossProject) return;
 		const ids = new Set(all.map((t) => t.id));
 		setSelected((current) => {
 			const next = current.filter((id) => ids.has(id));
 			return next.length === current.length ? current : next;
 		});
-	}, [all, settled]);
+	}, [all, settled, isCrossProject]);
 
 	const onSortChange = useCallback((rules: SortRule[]) => {
 		// One server sort at a time: the newest rule wins, and an unsupported column is ignored.
@@ -384,7 +428,10 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 		writeStored(DENSITY_STORAGE_KEY, value);
 	}, []);
 
-	const getRowId = useCallback((t: Task) => t.id, []);
+	const getRowId = useCallback(
+		(t: Task & { projectId?: string }) => (isCrossProject && t.projectId ? `${t.projectId}::${t.id}` : t.id),
+		[isCrossProject],
+	);
 	const empty = (
 		<span>
 			{searchTerm || Object.keys(filters).length > 0
@@ -434,7 +481,7 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 					/>
 				</span>
 				<span className="flex-1" />
-				{selected.length > 0 && (
+				{!isCrossProject && selected.length > 0 && (
 					<Button
 						size="sm"
 						variant="secondary"
@@ -477,9 +524,68 @@ export function TaskListView({ filters, onTotal, onTaskClick, onArchiveSelected 
 
 			<div
 				className="min-h-0 flex-1 overflow-auto"
-				aria-busy={keys.some((k) => feeds.column(k).status === "loading" || feeds.column(k).status === "loadingMore")}
+				aria-busy={
+					isCrossProject
+						? crossProjectLoading
+						: keys.some((k) => feeds.column(k).status === "loading" || feeds.column(k).status === "loadingMore")
+				}
 			>
-				{grouping === "flat" ? (
+				{isCrossProject ? (
+					crossProjectError && filteredSortedCrossTasks.length === 0 ? (
+						<PageError
+							description={crossProjectError}
+							onRetry={() => onCrossProjectRetry?.()}
+							className="flex-1"
+						/>
+					) : grouping === "flat" ? (
+						<DataTable
+							aria-label="Tasks"
+							rows={filteredSortedCrossTasks}
+							columns={visibleColumns}
+							getRowId={getRowId}
+							sort={sort}
+							onSortChange={onSortChange}
+							selectable={false}
+							search={false}
+							controls={false}
+							pageSize={false}
+							maxHeight={NO_INNER_SCROLL}
+							density={density}
+							onRowClick={onTaskClick}
+							loading={crossProjectLoading && filteredSortedCrossTasks.length === 0}
+							empty={crossProjectLoading ? <span>Loading Tasks</span> : empty}
+							className={flatTableClass}
+						/>
+					) : (
+						<div className="flex flex-col gap-3">
+							{statuses.map((status) => {
+								const rows = filteredSortedCrossTasks.filter((t) => t.status === status);
+								if (!crossProjectLoading && rows.length === 0) return null;
+								return (
+									<div key={status} className="max-h-[420px] overflow-y-auto rounded-2xl">
+										<DataTable
+											title={`${getStatusLabel(status)} (${rows.length})`}
+											titleAs="h3"
+											rows={rows}
+											columns={visibleColumns}
+											getRowId={getRowId}
+											sort={sort}
+											onSortChange={onSortChange}
+											selectable={false}
+											search={false}
+											controls={false}
+											pageSize={false}
+											maxHeight={NO_INNER_SCROLL}
+											density={density}
+											onRowClick={onTaskClick}
+											className={groupedTableClass}
+										/>
+									</div>
+								);
+							})}
+						</div>
+					)
+				) : grouping === "flat" ? (
 					(() => {
 						const col = feeds.column("");
 						if (col.status === "error" && col.items.length === 0) {
