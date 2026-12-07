@@ -2998,3 +2998,360 @@ export const hubApi = {
 		return (await res.json()) as HubPreferences;
 	},
 };
+
+// --- Local Worker Runner API ---
+
+export type WorkerExecutionMode = "worktree" | "direct";
+export type WorkerAgentId = "claude" | "codex" | "agy" | "custom";
+export type WorkerState = "running" | "waiting_approval" | "idle" | "done" | "error";
+
+export interface WorkerPreferences {
+	onboardingCompleted: boolean;
+	defaultExecutionMode: WorkerExecutionMode;
+	defaultAgent?: string;
+	worktreeBaseDir?: string;
+}
+
+export interface WorkerPreferencesPatch {
+	onboardingCompleted?: boolean;
+	defaultExecutionMode?: WorkerExecutionMode;
+	defaultAgent?: string | null;
+	worktreeBaseDir?: string | null;
+}
+
+export interface WorkerStatusResponse {
+	available: boolean;
+	running: boolean;
+	version: string | null;
+	pinnedVersion: string;
+	binaryPath?: string;
+	session: string;
+	activeCount: number;
+	preferences: WorkerPreferences;
+}
+
+export interface WorkerAgentInfo {
+	id: WorkerAgentId;
+	name: string;
+	command: string;
+	installed: boolean;
+	resolvedPath?: string;
+	description: string;
+	defaultArgs: string[];
+}
+
+export interface GitChangedFile {
+	path: string;
+	status: "modified" | "added" | "deleted" | "renamed" | "untracked";
+	insertions: number;
+	deletions: number;
+}
+
+export interface GitDiffSummary {
+	filesChanged: number;
+	insertions: number;
+	deletions: number;
+	changedFiles: GitChangedFile[];
+}
+
+export interface WorkerRecord {
+	id: string;
+	name?: string;
+	projectId: string;
+	projectName?: string;
+	taskId?: string;
+	specPath?: string;
+	agent: string;
+	mode: WorkerExecutionMode;
+	state: WorkerState;
+	rawState: "live" | "finished";
+	statusWord?: string;
+	statusKind?: string;
+	statusMessage?: string;
+	cwd: string;
+	repoRoot?: string;
+	branch?: string;
+	command: string[];
+	pid?: number;
+	exitCode?: number | null;
+	reason?: string | null;
+	turn: number;
+	title?: string;
+	createdAt: string;
+	finishedAt?: string | null;
+	attachCommand: string;
+	labels: Record<string, string>;
+	diffSummary?: GitDiffSummary;
+}
+
+export interface WorkerCounts {
+	total: number;
+	running: number;
+	waitingApproval: number;
+	done: number;
+	error: number;
+}
+
+export interface WorkersListParams {
+	project?: string;
+	task?: string;
+	state?: string | string[];
+	includeFinished?: boolean;
+	signal?: AbortSignal;
+}
+
+export interface WorkersListResponse {
+	workers: WorkerRecord[];
+	counts: WorkerCounts;
+}
+
+export interface WorkerDetailResponse {
+	worker: WorkerRecord;
+	output: string;
+	diffSummary?: GitDiffSummary;
+}
+
+export interface StartWorkerInput {
+	projectId: string;
+	taskId?: string;
+	specPath?: string;
+	agent: WorkerAgentId;
+	prompt?: string;
+	mode?: WorkerExecutionMode;
+	customCommand?: string | string[];
+}
+
+export interface WorkerSendResponse {
+	ok: boolean;
+	turn: number;
+	started?: boolean | null;
+	status?: string | null;
+}
+
+export interface WorkerKeysResponse {
+	ok: boolean;
+	turn: number;
+	status?: string | null;
+}
+
+export interface WorkerInterruptResponse {
+	ok: boolean;
+	outcome: string;
+	key: string;
+}
+
+export interface WorkerRemoveResponse {
+	removed: boolean;
+	worktreeRemoved?: boolean;
+}
+
+export class WorkerApiError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
+		this.name = "WorkerApiError";
+	}
+}
+
+async function parseWorkerError(res: Response, fallback: string): Promise<WorkerApiError> {
+	const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+	return new WorkerApiError(data.message || data.error || `${fallback} (${res.status})`, res.status);
+}
+
+export interface WorkerPtyWsUrlOptions {
+	cols?: number;
+	rows?: number;
+	history?: number;
+	token?: string;
+	baseUrl?: string;
+}
+
+/**
+ * Builds the `ws://` or `wss://` URL for `WS /api/workers/:id/pty`.
+ * Automatically converts `http:` -> `ws:` and `https:` -> `wss:`, and attaches the
+ * session auth token query parameter when present.
+ */
+export function buildWorkerPtyWsUrl(id: string, opts?: WorkerPtyWsUrlOptions): string {
+	const envWsBase = (import.meta.env.WS_URL as string | undefined) || "";
+	const rawBase =
+		opts?.baseUrl ??
+		(envWsBase ||
+			API_BASE ||
+			(typeof window !== "undefined" ? window.location.origin : "http://localhost:6420"));
+
+	let wsBase = rawBase.trim().replace(/\/+$/, "");
+	if (wsBase.startsWith("https://")) {
+		wsBase = `wss://${wsBase.slice("https://".length)}`;
+	} else if (wsBase.startsWith("http://")) {
+		wsBase = `ws://${wsBase.slice("http://".length)}`;
+	} else if (!wsBase.startsWith("ws://") && !wsBase.startsWith("wss://")) {
+		const fallbackProtocol =
+			typeof window !== "undefined" && window.location.protocol === "https:" ? "wss:" : "ws:";
+		const host =
+			wsBase !== ""
+				? wsBase
+				: typeof window !== "undefined"
+					? window.location.host
+					: "localhost:6420";
+		wsBase = `${fallbackProtocol}//${host}`;
+	}
+
+	const params = new URLSearchParams();
+	if (typeof opts?.cols === "number" && Number.isFinite(opts.cols) && opts.cols > 0) {
+		params.set("cols", String(Math.floor(opts.cols)));
+	}
+	if (typeof opts?.rows === "number" && Number.isFinite(opts.rows) && opts.rows > 0) {
+		params.set("rows", String(Math.floor(opts.rows)));
+	}
+	if (typeof opts?.history === "number" && Number.isFinite(opts.history) && opts.history > 0) {
+		params.set("history", String(Math.floor(opts.history)));
+	}
+
+	let token = opts?.token;
+	if (token === undefined && typeof sessionStorage !== "undefined") {
+		try {
+			token = sessionStorage.getItem("knowns_auth_token") ?? undefined;
+		} catch {
+			token = undefined;
+		}
+	}
+	if (token && token.trim() !== "") {
+		params.set("token", token.trim());
+	}
+
+	const qs = params.toString();
+	const encodedId = encodeURIComponent(id.trim());
+	return `${wsBase}/api/workers/${encodedId}/pty${qs ? `?${qs}` : ""}`;
+}
+
+export const workersApi = {
+	async status(options?: { signal?: AbortSignal }): Promise<WorkerStatusResponse> {
+		const res = await apiFetch(
+			`${API_BASE}/api/workers/status`,
+			options?.signal ? { signal: options.signal } : undefined,
+		);
+		if (!res.ok) throw await parseWorkerError(res, "Failed to load worker runner status");
+		return (await res.json()) as WorkerStatusResponse;
+	},
+
+	async agents(options?: { signal?: AbortSignal }): Promise<{ agents: WorkerAgentInfo[] }> {
+		const res = await apiFetch(
+			`${API_BASE}/api/workers/agents`,
+			options?.signal ? { signal: options.signal } : undefined,
+		);
+		if (!res.ok) throw await parseWorkerError(res, "Failed to detect CLI agents");
+		return (await res.json()) as { agents: WorkerAgentInfo[] };
+	},
+
+	async updatePreferences(
+		patch: WorkerPreferencesPatch,
+	): Promise<{ preferences: WorkerPreferences }> {
+		const res = await apiFetch(`${API_BASE}/api/workers/preferences`, {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(patch),
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to save worker preferences");
+		return (await res.json()) as { preferences: WorkerPreferences };
+	},
+
+	async list(params?: WorkersListParams): Promise<WorkersListResponse> {
+		const qs = new URLSearchParams();
+		if (params?.project) qs.set("project", params.project);
+		if (params?.task) qs.set("task", params.task);
+		if (params?.state) {
+			const stateVal = Array.isArray(params.state) ? params.state.join(",") : params.state;
+			if (stateVal.trim() !== "") qs.set("state", stateVal);
+		}
+		if (params?.includeFinished !== undefined) {
+			qs.set("includeFinished", params.includeFinished ? "true" : "false");
+		}
+		const query = qs.size ? `?${qs.toString()}` : "";
+		const res = await apiFetch(
+			`${API_BASE}/api/workers${query}`,
+			params?.signal ? { signal: params.signal } : undefined,
+		);
+		if (!res.ok) throw await parseWorkerError(res, "Failed to load workers");
+		return (await res.json()) as WorkersListResponse;
+	},
+
+	async get(
+		id: string,
+		options?: { lines?: number; signal?: AbortSignal },
+	): Promise<WorkerDetailResponse> {
+		const qs = new URLSearchParams();
+		if (typeof options?.lines === "number" && Number.isFinite(options.lines) && options.lines >= 0) {
+			qs.set("lines", String(Math.floor(options.lines)));
+		}
+		const query = qs.size ? `?${qs.toString()}` : "";
+		const res = await apiFetch(
+			`${API_BASE}/api/workers/${encodeURIComponent(id)}${query}`,
+			options?.signal ? { signal: options.signal } : undefined,
+		);
+		if (!res.ok) throw await parseWorkerError(res, `Failed to load worker ${id}`);
+		return (await res.json()) as WorkerDetailResponse;
+	},
+
+	async start(input: StartWorkerInput): Promise<{ worker: WorkerRecord }> {
+		const res = await apiFetch(`${API_BASE}/api/workers`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(input),
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to start worker");
+		return (await res.json()) as { worker: WorkerRecord };
+	},
+
+	async send(id: string, text: string): Promise<WorkerSendResponse> {
+		const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(id)}/send`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ text }),
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to send message to worker");
+		return (await res.json()) as WorkerSendResponse;
+	},
+
+	async keys(id: string, keys: string[]): Promise<WorkerKeysResponse> {
+		const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(id)}/keys`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ keys }),
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to send keys to worker");
+		return (await res.json()) as WorkerKeysResponse;
+	},
+
+	async interrupt(id: string): Promise<WorkerInterruptResponse> {
+		const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(id)}/interrupt`, {
+			method: "POST",
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to interrupt worker");
+		return (await res.json()) as WorkerInterruptResponse;
+	},
+
+	async stop(id: string): Promise<{ worker: WorkerRecord }> {
+		const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(id)}/stop`, {
+			method: "POST",
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to stop worker");
+		return (await res.json()) as { worker: WorkerRecord };
+	},
+
+	async remove(
+		id: string,
+		options?: { removeWorktree?: boolean; force?: boolean },
+	): Promise<WorkerRemoveResponse> {
+		const qs = new URLSearchParams();
+		if (options?.removeWorktree) qs.set("removeWorktree", "true");
+		if (options?.force) qs.set("force", "true");
+		const query = qs.size ? `?${qs.toString()}` : "";
+		const res = await apiFetch(`${API_BASE}/api/workers/${encodeURIComponent(id)}${query}`, {
+			method: "DELETE",
+		});
+		if (!res.ok) throw await parseWorkerError(res, "Failed to remove worker");
+		return (await res.json()) as WorkerRemoveResponse;
+	},
+};
