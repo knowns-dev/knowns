@@ -16,7 +16,6 @@ import { TaskListView } from "./TasksPage/TaskListView";
 import { ALL_ASSIGNEES, assigneeLabel, UNASSIGNED } from "./TasksPage/assignees";
 import { countActiveTaskFilters } from "./TasksPage/listHelpers";
 import { Button } from "../components/ui/button";
-import { Menu } from "@/ui/components/ui/knowns/menu";
 import { api, hubApi, LifecycleAPIError, type HubTask, type TaskFilters } from "../api/client";
 import { useHubOptional } from "../contexts/HubContext";
 import { useSSEEvent } from "../contexts/SSEContext";
@@ -33,18 +32,8 @@ import {
 import { FeatureHeader } from "../components/templates";
 import { NoRuns } from "@/ui/components/ui/knowns/illustrations/empty-states";
 
-// Time duration options for batch archive (in milliseconds)
-// Label used when the archive preview comes from selected rows, not an age window.
+// Label used when the archive preview comes from selected rows.
 const SELECTED_ARCHIVE_LABEL = "the selected rows";
-
-const BATCH_ARCHIVE_OPTIONS = [
-	{ label: "now", value: 0 },
-	{ label: "1 hour ago", value: 1 * 60 * 60 * 1000 },
-	{ label: "1 day ago", value: 24 * 60 * 60 * 1000 },
-	{ label: "1 week ago", value: 7 * 24 * 60 * 60 * 1000 },
-	{ label: "1 month ago", value: 30 * 24 * 60 * 60 * 1000 },
-	{ label: "3 months ago", value: 90 * 24 * 60 * 60 * 1000 },
-];
 
 interface TasksPageProps {
 	/** Called after a change made here that the rest of the app may want to refresh. */
@@ -609,30 +598,20 @@ export default function TasksPage({
 							</div>
 						</Popover>
 
-						{/* Compact Batch Archive Menu (single-project only) */}
+						{/* Single-click Archive button (opens compact 1-message confirmation dialog) */}
 						{!isCrossProject && (
-							<Menu
-								aria-label="Archive completed Tasks"
-								align="end"
-								items={BATCH_ARCHIVE_OPTIONS.map((option) => ({ id: String(option.value), label: `Done before ${option.label}` }))}
-								onSelect={(item) => {
-									const option = BATCH_ARCHIVE_OPTIONS.find((o) => String(o.value) === item.id);
-									if (option) handleBatchArchivePreview(option.value, option.label);
-								}}
-								trigger={
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										aria-label="Archive completed Tasks"
-										title="Archive completed tasks"
-										className="h-8 shrink-0 gap-1 px-2 text-[13px] font-medium text-muted-foreground hover:text-foreground"
-									>
-										<Archive className="h-3.5 w-3.5" />
-										<span className="hidden xl:inline">Archive</span>
-									</Button>
-								}
-							/>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								aria-label="Archive completed tasks"
+								title="Archive completed tasks"
+								onClick={() => void handleBatchArchivePreview(0, "completed tasks")}
+								className="h-8 shrink-0 gap-1.5 px-2.5 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+							>
+								<Archive className="h-3.5 w-3.5" />
+								<span className="hidden xl:inline">Archive</span>
+							</Button>
 						)}
 
 						{/* View Toggle */}
@@ -747,24 +726,22 @@ export default function TasksPage({
 			<TaskLifecycleDialog
 				open={restoreOpen}
 				onOpenChange={closeRestore}
-				title="Restore archived Tasks"
-				description="This preview includes every selected archived Task, backend skip reason, warning, and retention timestamp before any mutation."
+				title="Restore archived tasks"
 				response={restoreResponse}
 				loading={restoreLoading}
 				error={restoreError}
-				confirmLabel="Restore eligible Tasks"
+				confirmLabel="Restore"
 				onConfirm={executeRestore}
 			/>
 
 			<TaskLifecycleDialog
 				open={archiveDialogOpen}
 				onOpenChange={closeArchiveDialog}
-				title="Archive completed Tasks"
-				description={archiveRequest?.label === SELECTED_ARCHIVE_LABEL ? "Preview for the Tasks you selected. Eligibility and warnings come from the backend." : `Preview for Tasks completed before ${archiveRequest?.label || "the selected retention window"}. Eligibility and warnings come from the backend.`}
+				title="Archive completed tasks"
 				response={archiveResponse}
 				loading={archiveLoading}
 				error={archiveError}
-				confirmLabel="Archive eligible Tasks"
+				confirmLabel="Archive"
 				onConfirm={handleBatchArchiveExecute}
 			/>
 		</PageShell>

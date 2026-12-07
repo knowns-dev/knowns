@@ -1,10 +1,13 @@
 import { FileText } from "lucide-react";
 import { Avatar as KnAvatar } from "@/ui/components/ui/knowns/avatar";
+import { useWorkersOptional } from "@/ui/contexts/WorkersContext";
 import { agentIcon } from "@/ui/lib/agent";
 import { cn } from "@/ui/lib/utils";
 import type { Task } from "@/ui/models/task";
 import { getTaskLifecycleState } from "@/ui/models/taskLifecycle";
+import { findLiveWorkerForTask, getAgentShortBadge } from "@/ui/pages/inboxHelpers";
 import { formatRelativeCardTime, resolveCardContext } from "./boardHelpers";
+import { getAgentDisplayName } from "./workerHelpers";
 
 interface TaskCardProps {
 	task: Task & { projectId?: string; projectName?: string };
@@ -43,6 +46,10 @@ function PriorityBars({ priority }: { priority: string }) {
  * - Row 3: assignee or at most 1 clean context tag/spec slug (left), quiet relative time (right)
  */
 export function TaskCard({ task, dragging = false, now, showProject = false }: TaskCardProps) {
+	const workersCtx = useWorkersOptional();
+	const liveWorker = workersCtx
+		? findLiveWorkerForTask(workersCtx.workers, task.id, task.projectId)
+		: undefined;
 	const criteria = task.acceptanceCriteria ?? [];
 	const doneCount = criteria.reduce((count, item) => count + (item.completed ? 1 : 0), 0);
 	const allCriteriaDone = criteria.length > 0 && doneCount === criteria.length;
@@ -106,6 +113,27 @@ export function TaskCard({ task, dragging = false, now, showProject = false }: T
 			{/* Row 3: Footer rail */}
 			<div className="mt-3 flex items-center justify-between gap-2">
 				<div className="flex min-w-0 items-center gap-1.5">
+					{liveWorker && (
+						<span
+							data-testid="task-card-live-worker"
+							title={`Live worker: ${getAgentDisplayName(liveWorker.agent, workersCtx?.agents)} (${liveWorker.state === "waiting_approval" ? "Waiting approval" : "Running"})`}
+							className={cn(
+								"inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none",
+								liveWorker.state === "waiting_approval"
+									? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:border-amber-400/30 dark:text-amber-300"
+									: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:text-emerald-300",
+							)}
+						>
+							<span
+								aria-hidden="true"
+								className={cn(
+									"size-1.5 rounded-full",
+									liveWorker.state === "waiting_approval" ? "bg-amber-500" : "bg-emerald-500",
+								)}
+							/>
+							{getAgentShortBadge(liveWorker.agent)}
+						</span>
+					)}
 					{projectBadge && (
 						<span
 							data-testid="task-card-project"
