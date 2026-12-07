@@ -38,7 +38,9 @@ export type SSEEventType =
 	| "operation:started"
 	| "operation:updated"
 	| "operation:finished"
-	| "operation:removed";
+	| "operation:removed"
+	| "workers:updated"
+	| "inbox:updated";
 
 // Event payload types
 export interface SSEEventPayloads {
@@ -62,6 +64,8 @@ export interface SSEEventPayloads {
 	"operation:updated": OperationEvent;
 	"operation:finished": OperationEvent;
 	"operation:removed": OperationRemovedEvent;
+	"workers:updated": { reason?: string; workerId?: string; projectId?: string; preferences?: unknown };
+	"inbox:updated": { reason?: string; workerId?: string; projectId?: string };
 }
 
 // Callback type for event listeners
@@ -247,6 +251,8 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 						emit("tasks:refresh", {});
 						emit("time:refresh", {});
 						emit("docs:refresh", {});
+						emit("workers:updated", { reason: "reconnect" });
+						emit("inbox:updated", { reason: "reconnect" });
 					}, 100);
 				}
 				wasConnectedRef.current = true;
@@ -365,6 +371,26 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 					// Keep empty payload if server sent blank data.
 				}
 				emit("hub:refresh", data);
+			});
+
+			addHandler(eventSource, "workers:updated", (e) => {
+				let data: SSEEventPayloads["workers:updated"] = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("workers:updated", data);
+			});
+
+			addHandler(eventSource, "inbox:updated", (e) => {
+				let data: SSEEventPayloads["inbox:updated"] = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("inbox:updated", data);
 			});
 
 			addHandler(eventSource, "refresh", (e) => {

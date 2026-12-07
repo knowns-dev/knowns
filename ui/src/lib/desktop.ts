@@ -3,6 +3,8 @@ export interface DesktopInfo {
 	syncedBinaryPath: string;
 	appVersion: string;
 	platform: string;
+	herdrCoreAvailable?: boolean;
+	herdrCoreVersion?: string;
 }
 
 export interface RecentProjectPayload {

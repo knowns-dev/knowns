@@ -2,6 +2,7 @@ import { createBrowserHistory, createRootRoute, createRoute, createRouter } from
 import AppShell from "./AppShell";
 import { DocsProvider } from "./contexts/DocsContext";
 import { HubProvider } from "./contexts/HubContext";
+import { WorkersProvider } from "./contexts/WorkersContext";
 
 const EmptyRoute = () => null;
 
@@ -9,7 +10,9 @@ const rootRoute = createRootRoute({
 	component: () => (
 		<HubProvider>
 			<DocsProvider>
-				<AppShell />
+				<WorkersProvider>
+					<AppShell />
+				</WorkersProvider>
 			</DocsProvider>
 		</HubProvider>
 	),
