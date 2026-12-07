@@ -133,6 +133,12 @@ const runtimeRoute = createRoute({
 	component: EmptyRoute,
 });
 
+const integrationsRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/integrations",
+	component: EmptyRoute,
+});
+
 const configRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/config",
@@ -166,6 +172,7 @@ const routeTree = rootRoute.addChildren([
 	auditRoute,
 	contextRoute,
 	runtimeRoute,
+	integrationsRoute,
 	configRoute,
 	fallbackRoute,
 ]);

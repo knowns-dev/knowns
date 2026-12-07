@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, lazy, Suspense } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import type { Task } from "./models/task";
-import { api, getProjectStatus } from "./api/client";
+import { api, getProjectStatus, workspaceApi } from "./api/client";
 import { useSSEEvent } from "./contexts/SSEContext";
 import { AppSidebar, TaskCreateForm, SearchCommandDialog, NotificationBell, TaskDetailSheet } from "./components/organisms";
 import { WorkspacePicker } from "./components/organisms/WorkspacePicker";
@@ -16,7 +16,16 @@ import { Toaster } from "./components/ui/sonner";
 import { ActivityTray } from "./components/organisms/activityTray/ActivityTray";
 import { useConfig } from "./contexts/ConfigContext";
 import { useGlobalTask } from "./contexts/GlobalTaskContext";
-import { Loader2 } from "lucide-react";
+import { useUiMode } from "./contexts/UiModeContext";
+import {
+	checkForUpdates,
+	listenSwitchProject,
+	openExternalUrl,
+	updateRecentProjects,
+	type UpdateCheckResult,
+} from "./lib/desktop";
+import { buildTrayRecentProjects } from "./lib/onboardingFlow";
+import { ArrowUpRight, Loader2, X } from "lucide-react";
 import { ThemeContext } from "./App";
 import { EASE, MOTION } from "@/ui/lib/knowns/motion-utils";
 
@@ -48,6 +57,7 @@ const DecisionPage = lazyWithRetry(() => import("./pages/DecisionPage"));
 const AuditPage = lazyWithRetry(() => import("./pages/AuditPage"));
 const ContextPage = lazyWithRetry(() => import("./pages/ContextPage"));
 const RuntimePage = lazyWithRetry(() => import("./pages/RuntimePage"));
+const IntegrationsPage = lazyWithRetry(() => import("./pages/IntegrationsPage"));
 
 function PageLoading() {
 	return (
@@ -71,6 +81,7 @@ function getCurrentPage(pathname: string) {
 	if (pathname.startsWith("/audit")) return "audit";
 	if (pathname.startsWith("/context")) return "context";
 	if (pathname.startsWith("/runtime")) return "runtime";
+	if (pathname.startsWith("/integrations")) return "integrations";
 	if (pathname.startsWith("/config")) return "config";
 	if (pathname.startsWith("/kanban")) return "kanban";
 	if (pathname === "/" || pathname === "") return "dashboard";
@@ -88,12 +99,16 @@ function getTaskIdFromLocation(pathname: string, searchStr: string, page?: strin
 export default function AppShell() {
 	const { config, refetch: refetchConfig } = useConfig();
 	const { currentTaskId, closeTask } = useGlobalTask();
+	const { isDesktop } = useUiMode();
 	const navigate = useNavigate();
 	const location = useRouterState({ select: (state) => state.location });
 	const [directTask, setDirectTask] = useState<Task | null>(null);
 	const directRequestRef = useRef<{ generation: number; controller?: AbortController }>({ generation: 0 });
 	const [projectActive, setProjectActive] = useState<boolean | null>(null);
+	const [activeProjectPath, setActiveProjectPath] = useState<string>("");
 	const [serverVersion, setServerVersion] = useState<string>("");
+	const [desktopUpdate, setDesktopUpdate] = useState<UpdateCheckResult | null>(null);
+	const [updateDismissed, setUpdateDismissed] = useState(false);
 	const [showCreateForm, setShowCreateForm] = useState(false);
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
 	const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
@@ -127,6 +142,7 @@ export default function AppShell() {
 			audit: "Audit Trail",
 			context: "Context pack",
 			runtime: "Runtime",
+			integrations: "AI Connect",
 			imports: "Imports",
 			config: "Settings",
 		};
@@ -149,10 +165,87 @@ export default function AppShell() {
 		getProjectStatus()
 			.then((s) => {
 				setProjectActive(s.active);
+				if (s.projectPath) setActiveProjectPath(s.projectPath);
 				if (s.version) setServerVersion(s.version);
 			})
 			.catch(() => setProjectActive(true));
 	}, []);
+
+	// Sync up to 5 recent projects to the Desktop Menu Bar / System Tray.
+	const syncTrayRecentProjects = useCallback(async () => {
+		if (!isDesktop) return;
+		try {
+			const [projects, status] = await Promise.all([
+				workspaceApi.list().catch(() => []),
+				getProjectStatus().catch(() => null),
+			]);
+			const currentPath = status?.projectPath || activeProjectPath;
+			await updateRecentProjects(buildTrayRecentProjects(projects, currentPath));
+		} catch {
+			// Silent tray sync failure should never interrupt workspace usage.
+		}
+	}, [isDesktop, activeProjectPath]);
+
+	useEffect(() => {
+		if (!isDesktop || projectActive !== true) return;
+		void syncTrayRecentProjects();
+	}, [isDesktop, projectActive, config.name, syncTrayRecentProjects]);
+
+	// Listen for Recent Project clicks from the macOS Menu Bar / Windows System Tray.
+	useEffect(() => {
+		if (!isDesktop) return;
+		let active = true;
+		let unsubscribe: (() => void) | null = null;
+
+		void listenSwitchProject(async ({ id, path }) => {
+			try {
+				if (id) {
+					await workspaceApi.switchProject(id);
+				} else if (path) {
+					await workspaceApi.switchByPath(path);
+				} else {
+					return;
+				}
+				window.location.reload();
+			} catch {
+				if (path) {
+					try {
+						await workspaceApi.switchByPath(path);
+						window.location.reload();
+					} catch {
+						// Ignore invalid tray target
+					}
+				}
+			}
+		}).then((unlisten) => {
+			if (!active) {
+				unlisten();
+			} else {
+				unsubscribe = unlisten;
+			}
+		});
+
+		return () => {
+			active = false;
+			unsubscribe?.();
+		};
+	}, [isDesktop]);
+
+	// Non-blocking startup update check in Desktop mode (silent on offline or error).
+	useEffect(() => {
+		if (!isDesktop) return;
+		let cancelled = false;
+		void checkForUpdates()
+			.then((result) => {
+				if (!cancelled && result.hasUpdate) {
+					setDesktopUpdate(result);
+				}
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
+	}, [isDesktop]);
 
 	useEffect(() => {
 		directRequestRef.current.controller?.abort();
@@ -185,12 +278,13 @@ export default function AppShell() {
 		setDirectTask((current) => (current?.id === task.id ? task : current));
 	});
 
-	// Handle workspace switch — full page reload for clean state
+	// Handle workspace switch — full page reload for clean state.
+	// Skip auto-reload while WelcomePage onboarding is open so Step 2 (AI Connect) can finish.
 	useSSEEvent("refresh", (data) => {
-		if (data?.reason === "workspace-switch") {
+		if (data?.reason === "workspace-switch" && projectActive === true) {
 			window.location.reload();
 		}
-	}, []);
+	}, [projectActive]);
 
 	const handleTaskCreated = () => {
 		refreshDirectTask();
@@ -294,6 +388,8 @@ export default function AppShell() {
 				return <ContextPage />;
 			case "runtime":
 				return <RuntimePage />;
+			case "integrations":
+				return <IntegrationsPage />;
 			case "imports":
 				return <ImportsPage />;
 			case "config":
@@ -303,6 +399,39 @@ export default function AppShell() {
 		}
 	};
 
+	const updateBanner =
+		desktopUpdate?.hasUpdate && !updateDismissed ? (
+			<div
+				role="status"
+				data-testid="desktop-update-banner"
+				className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-muted/40 px-4 py-2 text-xs text-foreground"
+			>
+				<div className="flex min-w-0 items-center gap-2">
+					<span className="truncate font-medium">
+						Update available: Knowns {desktopUpdate.latestVersion ? `v${desktopUpdate.latestVersion.replace(/^v/, "")}` : "new release"}
+					</span>
+					{desktopUpdate.releaseUrl && (
+						<button
+							type="button"
+							onClick={() => void openExternalUrl(desktopUpdate.releaseUrl as string)}
+							className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+						>
+							Download
+							<ArrowUpRight className="h-3 w-3" />
+						</button>
+					)}
+				</div>
+				<button
+					type="button"
+					onClick={() => setUpdateDismissed(true)}
+					aria-label="Dismiss update notification"
+					className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted hover:text-foreground"
+				>
+					<X className="h-3.5 w-3.5" />
+				</button>
+			</div>
+		) : null;
+
 	return (
 		<ThemeContext.Provider value={{ isDark, toggle: toggleTheme }}>
 			{projectActive === null && (
@@ -311,7 +440,10 @@ export default function AppShell() {
 				</div>
 			)}
 			{projectActive === false && (
-				<WelcomePage onProjectSelected={() => window.location.reload()} />
+				<div className="flex min-h-screen flex-col">
+					{updateBanner}
+					<WelcomePage onProjectSelected={() => window.location.reload()} />
+				</div>
 			)}
 			{projectActive === true && (
 			<SidebarProvider storageKey={SIDEBAR_STORAGE_KEY} defaultCollapsed={sidebarStartsCollapsed} className="h-dvh overflow-hidden">
@@ -325,6 +457,7 @@ export default function AppShell() {
 				/>
 					<SidebarInset className="overflow-hidden bg-background">
 					<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+						{updateBanner}
 						<header className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border/50 bg-background px-2 sm:gap-2 sm:px-4">
 							<SidebarTrigger className="-ml-1" labels={{ collapse: "Collapse sidebar", expand: "Expand sidebar" }} />
 							<Separator orientation="vertical" className="mr-1 h-4 sm:mr-2" />

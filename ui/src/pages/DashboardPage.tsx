@@ -18,6 +18,8 @@ import { useDashboardTasks } from "../hooks/useDashboardTasks";
 import { useTaskCounts } from "../hooks/useTaskCounts";
 import { useConfig } from "../contexts/ConfigContext";
 import { useTimeTracker } from "../contexts/TimeTrackerContext";
+import { useUiMode } from "../contexts/UiModeContext";
+import { isOptionalRuntimeService } from "../lib/onboardingFlow";
 import { cn } from "../lib/utils";
 import type { Task } from "@/ui/models/task";
 import { ALL, AnalyticsTab, UNASSIGNED } from "./dashboard/AnalyticsTab";
@@ -91,6 +93,7 @@ function EmptyState({
 
 export default function DashboardPage() {
 	const { config } = useConfig();
+	const { isSimpleMode } = useUiMode();
 	const dashboardLayout = useDashboardLayout();
 	const [tab, setTab] = useState("overview");
 	// The Overview reads a bounded window of recent tasks and takes its headline numbers from the
@@ -118,26 +121,30 @@ export default function DashboardPage() {
 		const markFresh = <K extends keyof RemoteData>(key: K, value: RemoteData[K]) => {
 			setRemote((current) => ({ ...current, [key]: value, refreshedAt: new Date() }));
 		};
-		const requests = [
+		const requests: Promise<unknown>[] = [
 			getSDDStats().then((value) => markFresh("sdd", value)).catch(() => markError("Spec coverage")),
 			getDocs({ summary: true }).then((value) => markFresh("docs", value)).catch(() => markError("Document inventory")),
 			memoryApi.list("project").then((value) => markFresh("memories", value)).catch(() => markError("Memory health")),
 			decisionApi.list().then((value) => markFresh("decisions", value)).catch(() => markError("Decision inventory")),
 			decisionApi.reviewInbox().then((value) => markFresh("decisionReview", value)).catch(() => markError("Decision review")),
-			auditApi.recent({ limit: 5, result: "error" })
-				.then((value) => markFresh("auditErrors", value.events))
-				.catch(() => markError("Recent failures")),
-			getRuntimeServices()
-				.then((value) => markFresh("services", Array.isArray(value.services) ? value.services : null))
-				.catch(() => markError("Runtime services")),
 		];
+		if (!isSimpleMode) {
+			requests.push(
+				auditApi.recent({ limit: 5, result: "error" })
+					.then((value) => markFresh("auditErrors", value.events))
+					.catch(() => markError("Recent failures")),
+				getRuntimeServices()
+					.then((value) => markFresh("services", Array.isArray(value.services) ? value.services : null))
+					.catch(() => markError("Runtime services")),
+			);
+		}
 		await Promise.all(requests);
 		setRemote((current) => ({
 			...current,
 			loading: false,
 			refreshedAt: current.refreshedAt ?? new Date(),
 		}));
-	}, []);
+	}, [isSimpleMode]);
 
 	useEffect(() => {
 		void loadRemoteData();
@@ -166,7 +173,9 @@ export default function DashboardPage() {
 		.map((timerEntry) => tasks.find((task) => task.id === timerEntry.taskId))
 		.find((task): task is Task => Boolean(task));
 	const runtimeFailures = Array.isArray(remote.services)
-		? remote.services.filter((service) => service.status === "error")
+		? remote.services.filter(
+				(service) => service.status === "error" && !(isSimpleMode && isOptionalRuntimeService(service.name)),
+			)
 		: [];
 
 	// Overview data: all tasks, not the Analytics filters.
@@ -230,7 +239,9 @@ export default function DashboardPage() {
 		problems: <Problems failures={problems} />,
 	};
 	const mainIds = dashboardLayout.layout.main.filter(dashboardLayout.isVisible);
-	const sideIds = dashboardLayout.layout.side.filter(dashboardLayout.isVisible);
+	const sideIds = dashboardLayout.layout.side.filter(
+		(id) => dashboardLayout.isVisible(id) && !(isSimpleMode && id === "problems"),
+	);
 	const nothingVisible = !dashboardLayout.isVisible("summary") && mainIds.length === 0 && sideIds.length === 0;
 	return (
 		<div ref={scrollRef} className="analysis-workbench h-full overflow-auto bg-[var(--analysis-canvas)] text-foreground">
