@@ -14,6 +14,7 @@ import {
   PROXY_PROTOCOL,
   removeDescriptor,
 } from "./mcp-endpoint.ts";
+import { triggerDeferredGc } from "./memory-hygiene.ts";
 import { goLogf, isProcessAlive } from "./queue.ts";
 
 export const MAX_FRAME_BYTES = 16 << 20;
@@ -463,6 +464,7 @@ export class McpHost {
         // the lease may already be gone
       }
       this.log(`[mcp-host] session ${id} ended (${reason})`);
+      triggerDeferredGc();
     };
     const live: Live = {
       info,

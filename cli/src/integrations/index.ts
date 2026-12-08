@@ -2,7 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { listSkillDirs, staleSkillDirs } from "../domain/instructions/index.ts";
 import { syncGlobalSkills } from "../domain/setup/global.ts";
 import { atomicWriteFile } from "./atomic-fs.ts";
-import { type ResolvedIntegrationEnv, resolveIntegrationEnv } from "./env.ts";
+import {
+  type ResolvedIntegrationEnv,
+  resolveIntegrationEnv,
+  resolveMcpServerCommand,
+} from "./env.ts";
 import { readJsonMcpCommand, removeJsonMcpServer, upsertJsonMcpServer } from "./json-config.ts";
 import {
   findToolDefinition,
@@ -25,7 +29,12 @@ import {
   type ListIntegrationsResult,
 } from "./types.ts";
 
-export { joinPath, resolveIntegrationEnv, resolveSyncedBinaryPath } from "./env.ts";
+export {
+  joinPath,
+  resolveIntegrationEnv,
+  resolveMcpServerCommand,
+  resolveSyncedBinaryPath,
+} from "./env.ts";
 export { TOOL_REGISTRY, type ToolDefinition } from "./registry.ts";
 export { readCodexMcpCommand, removeCodexMcpServer, upsertCodexMcpServer } from "./toml.ts";
 export {
@@ -40,8 +49,6 @@ export {
   isIntegrationId,
   type ListIntegrationsResult,
 };
-
-const MCP_ARGS: readonly string[] = ["mcp"];
 
 const STATUS_RANK: Record<IntegrationStatus, number> = {
   connected: 0,
@@ -164,6 +171,7 @@ export function connectIntegration(
   const tool = requireTool(id);
   const env = resolveIntegrationEnv(envOverrides);
   const configPath = tool.resolveConfigPath(env);
+  const mcpCmd = resolveMcpServerCommand(env);
 
   if (tool.format === "toml") {
     let existing = "";
@@ -178,7 +186,7 @@ export function connectIntegration(
         );
       }
     }
-    const updated = upsertCodexMcpServer(existing, env.syncedBinaryPath, MCP_ARGS);
+    const updated = upsertCodexMcpServer(existing, mcpCmd.command, mcpCmd.args);
     try {
       atomicWriteFile(configPath, updated);
     } catch (err) {
@@ -190,7 +198,7 @@ export function connectIntegration(
     }
   } else {
     try {
-      upsertJsonMcpServer(configPath, tool.name, env.syncedBinaryPath, MCP_ARGS);
+      upsertJsonMcpServer(configPath, tool.name, mcpCmd.command, mcpCmd.args);
     } catch (err) {
       if (err instanceof IntegrationError) throw err;
       throw new IntegrationError(

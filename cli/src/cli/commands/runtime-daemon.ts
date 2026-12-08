@@ -16,12 +16,14 @@ const run = defineCommand({
       runtimeIndexEnqueuer,
       runtimeSeams,
     } = await import("../../runtime/executor.ts");
-    // Reconcile and indexing run on worker threads so they never stall the sessions this daemon
-    // hosts (spec D4). A test that installs its own watcher seam keeps the inline path.
+    // Reconcile and indexing run on a single shared worker thread (KN-YH57DK) so they stay off
+    // the daemon's main thread without duplicating two ~45-60 MB Bun/JSC VMs on Windows.
+    // A test that installs its own watcher seam keeps the inline path.
     const { RunnerWorker, runnerWorkersEnabled } = await import("../../runtime/runner-worker.ts");
     const useWorkers = runnerWorkersEnabled() && runtimeSeams.watcherFactory === undefined;
-    const jobWorker = useWorkers ? new RunnerWorker() : undefined;
-    const watchWorker = useWorkers ? new RunnerWorker() : undefined;
+    const sharedWorker = useWorkers ? new RunnerWorker() : undefined;
+    const jobWorker = sharedWorker;
+    const watchWorker = sharedWorker;
     // startRuntimeWatcher: the project knowledge watcher for watch-enabled client leases.
     runtimeSeams.watcherFactory ??= watchWorker
       ? (signal, storeRoot) => watchWorker.watch(signal, storeRoot)
@@ -44,6 +46,14 @@ const run = defineCommand({
     process.on("exit", onExit);
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
+    // When spawned by the Rust Hub (KNOWNS_HUB_MANAGED=1), closing stdin triggers a clean
+    // graceful sleep/shutdown across Windows and Unix so no worker threads or locks leak.
+    const hubManaged = process.env.KNOWNS_HUB_MANAGED === "1";
+    if (hubManaged) {
+      process.stdin.resume();
+      process.stdin.once("end", stop);
+      process.stdin.once("close", stop);
+    }
     // The MCP session endpoint (KN-QS0B82): serves proxies for as long as the daemon runs. It never
     // blocks the daemon when it cannot listen. KNOWNS_MCP_PROXY=0 is a client-side opt-out only.
     const services = [...(runtimeSeams.services ?? [])];
@@ -162,8 +172,7 @@ const run = defineCommand({
       ...(runtimeSeams.keepAlive ? { keepAlive: runtimeSeams.keepAlive } : {}),
     });
     await Promise.all([
-      jobWorker?.stop(),
-      watchWorker?.stop(),
+      sharedWorker?.stop(),
       // The hosted sessions' search workers: a process that exits with worker threads alive can
       // panic Bun on Windows.
       import("../../mcp/pool.ts").then((m) => m.stopSharedSearchPool()),
@@ -173,6 +182,11 @@ const run = defineCommand({
     process.off("exit", onExit);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    if (hubManaged) {
+      process.stdin.off("end", stop);
+      process.stdin.off("close", stop);
+      process.stdin.pause();
+    }
   },
 });
 

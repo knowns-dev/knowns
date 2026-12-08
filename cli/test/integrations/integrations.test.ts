@@ -471,4 +471,38 @@ describe("config preservation and safety (NFR-2)", () => {
       expect((err as IntegrationError).code).toBe("UNKNOWN_INTEGRATION");
     }
   });
+
+  test("prefers sibling knowns-mcp-proxy binary when installed and respects KNOWNS_MCP_PROXY=0", () => {
+    const homeDir = makeTempDir();
+    const binDir = join(homeDir, ".knowns", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const proxyName = process.platform === "win32" ? "knowns-mcp-proxy.exe" : "knowns-mcp-proxy";
+    const knownsName = process.platform === "win32" ? "knowns.exe" : "knowns";
+    const proxyBin = join(binDir, proxyName);
+    const knownsBin = join(binDir, knownsName);
+    writeFileSync(knownsBin, "stub");
+    writeFileSync(proxyBin, "stub");
+
+    const res = connectIntegration("cursor", {
+      platform: process.platform,
+      homeDir,
+      syncedBinaryPath: knownsBin,
+      env: {},
+    });
+    expect(res.ok).toBe(true);
+    const cfg = JSON.parse(readFileSync(join(homeDir, ".cursor", "mcp.json"), "utf8"));
+    expect(cfg.mcpServers.knowns.command).toBe(proxyBin);
+    expect(cfg.mcpServers.knowns.args).toEqual(["mcp", "--stdio"]);
+
+    const optOut = connectIntegration("cursor", {
+      platform: process.platform,
+      homeDir,
+      syncedBinaryPath: knownsBin,
+      env: { KNOWNS_MCP_PROXY: "0" },
+    });
+    expect(optOut.ok).toBe(true);
+    const cfg2 = JSON.parse(readFileSync(join(homeDir, ".cursor", "mcp.json"), "utf8"));
+    expect(cfg2.mcpServers.knowns.command).toBe(knownsBin);
+    expect(cfg2.mcpServers.knowns.args).toEqual(["mcp"]);
+  });
 });

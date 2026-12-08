@@ -43,6 +43,13 @@ import {
 } from "./daemon-registry.ts";
 import { clearJobCancel, JobCancelledError, sweepCancelRequests } from "./job-cancel.ts";
 import { hasJobListeners, observeJobs } from "./job-operations.ts";
+import {
+  currentRssBytes,
+  daemonMaxRssBytes,
+  shouldRecycleIdleDaemon,
+  triggerDeferredGc,
+  triggerFullGc,
+} from "./memory-hygiene.ts";
 import { type IdentitySeams, isKnownsRuntimeDaemon } from "./process-identity.ts";
 import { emitRuntimeStatus } from "./status-events.ts";
 
@@ -2441,6 +2448,17 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
         }
         missingRoots = new Set(projects.filter(projectRootMissing));
         pruneQueueScanCache(projects);
+        const maxRss = daemonMaxRssBytes();
+        if (
+          running === undefined &&
+          opts.busy?.() !== true &&
+          maxRss > 0 &&
+          currentRssBytes() > Math.round(maxRss * 1.25)
+        ) {
+          triggerFullGc(tickNow);
+        } else {
+          triggerDeferredGc(tickNow);
+        }
       }
       // A root that came back (a drive remounted) is picked up on this tick, not at housekeeping.
       for (const p of [...missingRoots]) if (!projectRootMissing(p)) missingRoots.delete(p);
@@ -2582,24 +2600,38 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
         !keepAlive &&
         opts.busy?.() !== true
       ) {
+        const maxRss = daemonMaxRssBytes();
+        const rssNow = maxRss > 0 ? currentRssBytes() : 0;
+        const rssExceeded = shouldRecycleIdleDaemon(rssNow, maxRss);
         if (idleSince === 0) idleSince = Date.now();
-        else if (Date.now() - idleSince >= idleTimeoutMs()) {
-          // Stop advertising first, then look once more: a proxy that connected a moment ago
-          // keeps the daemon (re-register and listen again); otherwise nobody is sent to a
-          // daemon that is leaving.
-          await opts.retire?.();
-          unregisterDaemon(VERSION);
-          releaseRunner();
-          if (!opts.busy?.()) return;
-          try {
-            registerDaemon(VERSION);
-          } catch {
-            return; // a replacement of this version started meanwhile: leave it the field
+        if (rssExceeded || Date.now() - idleSince >= idleTimeoutMs()) {
+          if (rssExceeded) {
+            triggerFullGc();
           }
-          isRunner = claimRunner(VERSION);
-          if (isRunner) takeRunnerFiles();
-          await opts.reopen?.();
-          idleSince = 0;
+          const postGcRss = rssExceeded ? currentRssBytes() : rssNow;
+          if (!rssExceeded || shouldRecycleIdleDaemon(postGcRss, maxRss)) {
+            if (rssExceeded) {
+              goLogf(
+                `[runtime] idle rss ${Math.round(postGcRss / (1024 * 1024))}MB exceeds cap ${Math.round(maxRss / (1024 * 1024))}MB; recycling daemon`,
+              );
+            }
+            // Stop advertising first, then look once more: a proxy that connected a moment ago
+            // keeps the daemon (re-register and listen again); otherwise nobody is sent to a
+            // daemon that is leaving.
+            await opts.retire?.();
+            unregisterDaemon(VERSION);
+            releaseRunner();
+            if (!opts.busy?.()) return;
+            try {
+              registerDaemon(VERSION);
+            } catch {
+              return; // a replacement of this version started meanwhile: leave it the field
+            }
+            isRunner = claimRunner(VERSION);
+            if (isRunner) takeRunnerFiles();
+            await opts.reopen?.();
+            idleSince = 0;
+          }
         }
       } else {
         idleSince = 0;
@@ -2644,6 +2676,7 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
           if (hasJobListeners()) observeJobs(scanned);
           running = undefined;
           cooldownUntil = Date.now() + jobGapMs(Date.now() - current.startedMs);
+          triggerDeferredGc();
         }
       } else {
         await tick;

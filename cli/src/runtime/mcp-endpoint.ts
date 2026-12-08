@@ -23,7 +23,17 @@ import { VERSION } from "../version.ts";
 import { ENV_RUNTIME_ROOT, nowString, runtimeRoot } from "./queue.ts";
 
 export const PROXY_PROTOCOL = 1;
+export const ENV_MCP_ENDPOINT_PREFIX = "KNOWNS_MCP_ENDPOINT_PREFIX";
+const DEFAULT_ENDPOINT_PREFIX = "endpoint";
 const isWindows = process.platform === "win32";
+
+/** Sanitizes the descriptor/socket prefix (`endpoint` by default, e.g. `backend` behind Rust Hub). */
+export function endpointPrefix(env: Record<string, string | undefined> = process.env): string {
+  const raw = env[ENV_MCP_ENDPOINT_PREFIX]?.trim();
+  if (!raw) return DEFAULT_ENDPOINT_PREFIX;
+  const clean = raw.replace(/[^A-Za-z0-9_-]/g, "_");
+  return clean || DEFAULT_ENDPOINT_PREFIX;
+}
 
 export interface EndpointDescriptor {
   proxy_protocol: number;
@@ -44,8 +54,12 @@ export function descriptorDir(root: string = runtimeRoot()): string {
   return join(root, "mcp");
 }
 
-export function descriptorPath(version: string = VERSION, root: string = runtimeRoot()): string {
-  return join(descriptorDir(root), `endpoint-${versionToken(version)}.json`);
+export function descriptorPath(
+  version: string = VERSION,
+  root: string = runtimeRoot(),
+  prefix: string = endpointPrefix(),
+): string {
+  return join(descriptorDir(root), `${prefix}-${versionToken(version)}.json`);
 }
 
 const shortHash = (parts: string[], n: number): string =>
@@ -59,18 +73,26 @@ function currentUid(): number | undefined {
 export function endpointAddress(
   version: string = VERSION,
   root: string = runtimeRoot(),
+  prefix: string = endpointPrefix(),
 ): { kind: EndpointDescriptor["kind"]; address: string; dir?: string } {
+  const custom = prefix !== DEFAULT_ENDPOINT_PREFIX;
   if (isWindows) {
+    const hash = custom
+      ? shortHash([root.toLowerCase(), version, prefix], 16)
+      : shortHash([root.toLowerCase(), version], 16);
     return {
       kind: "windows_pipe",
-      address: `\\\\.\\pipe\\knowns-mcp-${shortHash([root.toLowerCase(), version], 16)}`,
+      address: custom
+        ? `\\\\.\\pipe\\knowns-mcp-${prefix}-${hash}`
+        : `\\\\.\\pipe\\knowns-mcp-${hash}`,
     };
   }
   const uid = currentUid();
   const dir = join(tmpdir(), `knowns-mcp-${uid ?? "user"}`);
+  const hash = custom ? shortHash([root, version, prefix], 12) : shortHash([root, version], 12);
   return {
     kind: "unix_socket",
-    address: join(dir, `${shortHash([root, version], 12)}.sock`),
+    address: join(dir, custom ? `${prefix}-${hash}.sock` : `${hash}.sock`),
     dir,
   };
 }
@@ -136,13 +158,14 @@ export interface ListenResult {
 /** Starts listening and publishes the descriptor. The caller attaches the connection handler. */
 export async function listenMcpEndpoint(
   onConnection: (sock: net.Socket) => void,
-  opts: { version?: string; root?: string } = {},
+  opts: { version?: string; root?: string; prefix?: string } = {},
 ): Promise<ListenResult> {
   const version = opts.version ?? VERSION;
   const root = opts.root ?? runtimeRoot();
+  const prefix = opts.prefix ?? endpointPrefix();
   // A caller that names the root itself has made the choice; the default must sit in the profile.
   if (opts.root === undefined) checkDescriptorLocation(root);
-  const ep = endpointAddress(version, root);
+  const ep = endpointAddress(version, root, prefix);
   if (ep.dir) {
     ensurePrivateDir(ep.dir);
     await freeSocket(ep.address);
@@ -180,7 +203,7 @@ export async function listenMcpEndpoint(
     started_at: nowString(),
   };
   try {
-    writeDescriptor(descriptor, root);
+    writeDescriptor(descriptor, root, prefix);
   } catch (e) {
     server.close();
     throw e;
@@ -189,9 +212,13 @@ export async function listenMcpEndpoint(
 }
 
 /** Atomic, owner-only: a reader sees the old file or the whole new one, never a partial token. */
-export function writeDescriptor(d: EndpointDescriptor, root: string = runtimeRoot()): void {
+export function writeDescriptor(
+  d: EndpointDescriptor,
+  root: string = runtimeRoot(),
+  prefix: string = endpointPrefix(),
+): void {
   ensurePrivateDir(descriptorDir(root));
-  const path = descriptorPath(d.version, root);
+  const path = descriptorPath(d.version, root, prefix);
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(d)}\n`, { mode: 0o600 });
   renameSync(tmp, path);
@@ -200,9 +227,12 @@ export function writeDescriptor(d: EndpointDescriptor, root: string = runtimeRoo
 export function readDescriptor(
   version: string = VERSION,
   root: string = runtimeRoot(),
+  prefix: string = endpointPrefix(),
 ): EndpointDescriptor | undefined {
   try {
-    const d = JSON.parse(readFileSync(descriptorPath(version, root), "utf8")) as EndpointDescriptor;
+    const d = JSON.parse(
+      readFileSync(descriptorPath(version, root, prefix), "utf8"),
+    ) as EndpointDescriptor;
     return typeof d.address === "string" && typeof d.token === "string" ? d : undefined;
   } catch {
     return undefined;
@@ -210,9 +240,13 @@ export function readDescriptor(
 }
 
 /** Removes the descriptor only when it is still ours (a newer daemon may have replaced it). */
-export function removeDescriptor(d: EndpointDescriptor, root: string = runtimeRoot()): void {
-  const cur = readDescriptor(d.version, root);
+export function removeDescriptor(
+  d: EndpointDescriptor,
+  root: string = runtimeRoot(),
+  prefix: string = endpointPrefix(),
+): void {
+  const cur = readDescriptor(d.version, root, prefix);
   if (cur && cur.token !== d.token) return;
-  rmSync(descriptorPath(d.version, root), { force: true });
+  rmSync(descriptorPath(d.version, root, prefix), { force: true });
   if (d.kind === "unix_socket") rmSync(d.address, { force: true });
 }

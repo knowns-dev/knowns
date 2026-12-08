@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { lookPath as defaultLookPath } from "../domain/setup/env.ts";
 import { launcherPath, stableLauncherPath } from "../platform/launcher.ts";
 import type { IntegrationEnv } from "./types.ts";
@@ -12,6 +13,9 @@ import type { IntegrationEnv } from "./types.ts";
 export function joinPath(base: string, ...segments: string[]): string {
   if (/^[A-Za-z]:([\\/]|$)|^\\\\/.test(base)) {
     return win32.join(base, ...segments);
+  }
+  if (base.startsWith("/")) {
+    return posix.join(base, ...segments);
   }
   return join(base, ...segments);
 }
@@ -53,6 +57,33 @@ export function resolveSyncedBinaryPath(overrides: Partial<IntegrationEnv> = {})
   }
 
   return "knowns";
+}
+
+export interface ResolvedMcpCommand {
+  command: string;
+  args: readonly string[];
+}
+
+/**
+ * Resolves the MCP stdio server command/args to write into AI tool configs.
+ * When the lightweight Rust `knowns-mcp-proxy` binary is installed next to the synced
+ * `knowns` binary (and `KNOWNS_MCP_PROXY !== "0"`), prefers it (~4 MB RAM vs ~150+ MB
+ * for the Bun binary). Falls back transparently to `<syncedBinaryPath> mcp`.
+ */
+export function resolveMcpServerCommand(env: ResolvedIntegrationEnv): ResolvedMcpCommand {
+  if (env.env.KNOWNS_MCP_PROXY?.trim() !== "0") {
+    const proxyName = env.platform === "win32" ? "knowns-mcp-proxy.exe" : "knowns-mcp-proxy";
+    const bin = env.syncedBinaryPath;
+    const isWinPath = /^[A-Za-z]:([\\/]|$)|^\\\\/.test(bin);
+    const parent = isWinPath ? win32.dirname(bin) : dirname(bin);
+    if (parent && parent !== "." && parent !== bin) {
+      const sibling = joinPath(parent, proxyName);
+      if (existsSync(sibling)) {
+        return { command: sibling, args: ["mcp", "--stdio"] };
+      }
+    }
+  }
+  return { command: env.syncedBinaryPath, args: ["mcp"] };
 }
 
 export interface ResolvedIntegrationEnv extends IntegrationEnv {
