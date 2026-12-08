@@ -32,6 +32,7 @@ import {
 	ScrollText,
 	Search,
 	Settings,
+	Sparkles,
 	Sun,
 } from "lucide-react";
 import {
@@ -1070,8 +1071,19 @@ export function HubSidebar({
 				)}
 			</div>
 
-			{/* Bottom utilities: Settings + Theme toggle */}
+			{/* Bottom utilities: Welcome guide + Settings + Theme toggle */}
 			<div className="flex flex-col items-center gap-1.5 pt-2">
+				<Tooltip content="Setup guide" side="right">
+					<Link
+						to="/welcome"
+						onClick={closeMobile}
+						aria-label="Setup guide"
+						className={RAIL_BUTTON}
+					>
+						<Sparkles className="size-4" />
+					</Link>
+				</Tooltip>
+
 				<Tooltip content="Settings" side="right">
 					<Link
 						to="/config"

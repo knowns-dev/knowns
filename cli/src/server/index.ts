@@ -521,8 +521,10 @@ export class Server {
     const { collectProjectRuntimeStatuses, lspStatusFromRuntime } = await import(
       "../lsp/project.ts"
     );
-    let statuses = await lspRuntimeStatuses(this.app, this.lspManager, storage, !isDesktopMode());
-    if (!statuses) statuses = await collectProjectRuntimeStatuses(store.projectRoot);
+    const statuses = isDesktopMode()
+      ? []
+      : ((await lspRuntimeStatuses(this.app, this.lspManager, storage, true)) ??
+        (await collectProjectRuntimeStatuses(store.projectRoot)));
     const payload = buildReadiness(storage, buildSearchEnvironment(), {
       lsp: statuses.map((s) => lspStatusFromRuntime(s) as never),
       runtime: loadRuntimeReadiness(process.env),

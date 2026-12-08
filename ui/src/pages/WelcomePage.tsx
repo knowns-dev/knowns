@@ -1,26 +1,37 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
 	AlertTriangle,
 	ArrowRight,
+	BookOpen,
+	Check,
 	ChevronRight,
 	Folder,
 	FolderOpen,
 	FolderPlus,
+	GitBranch,
 	Github,
+	Layers,
 	Loader2,
+	Plug,
 	Plus,
 	RefreshCw,
+	Search,
+	Sparkles,
+	Terminal,
 } from "lucide-react";
 import {
 	API_BASE,
 	apiFetch,
 	integrationsApi,
+	workersApi,
 	workspaceApi,
 	WorkspaceInitError,
 	type DirEntry,
 	type IntegrationId,
 	type IntegrationInfo,
 	type IntegrationStatus,
+	type WorkerAgentInfo,
+	type WorkerExecutionMode,
 	type WorkspaceProject,
 } from "@/ui/api/client";
 import { IntegrationIcon } from "@/ui/components/atoms/IntegrationIcon";
@@ -43,11 +54,122 @@ interface WelcomePageProps {
 	onProjectSelected: () => void;
 }
 
+type OnboardingStage = "intro" | "project" | "tools" | "workers" | "ready";
+type PillPhase = "idle" | "working" | "done";
+
+const STAGE_ORDER: OnboardingStage[] = ["intro", "project", "tools", "workers", "ready"];
+
 const STATUS_TEXT: Record<IntegrationStatus, { label: string; className: string }> = {
 	connected: { label: "Connected", className: "text-emerald-700 dark:text-emerald-400" },
 	ready: { label: "Detected", className: "text-muted-foreground" },
 	not_installed: { label: "Not installed", className: "text-muted-foreground/70" },
 };
+
+function formatDisplayPath(rawPath: string): string {
+	const normalized = rawPath.replace(/\\/g, "/");
+	return normalized
+		.replace(/^\/Users\/[^/]+(?=\/|$)/, "~")
+		.replace(/^\/home\/[^/]+(?=\/|$)/, "~");
+}
+
+function isEphemeralTempPath(rawPath: string): boolean {
+	const normalized = rawPath.replace(/\\/g, "/");
+	return (
+		normalized.startsWith("/private/tmp/") ||
+		normalized.startsWith("/tmp/") ||
+		normalized.startsWith("/private/var/folders/") ||
+		normalized.startsWith("/var/folders/")
+	);
+}
+
+function formatRelativeLastUsed(iso?: string): string {
+	if (!iso) return "";
+	const ms = Date.parse(iso);
+	if (!Number.isFinite(ms)) return "";
+	const diff = Math.max(0, Date.now() - ms);
+	const mins = Math.floor(diff / 60_000);
+	if (mins < 1) return "now";
+	if (mins < 60) return `${mins}m`;
+	const hrs = Math.floor(mins / 60);
+	if (hrs < 24) return `${hrs}h`;
+	const days = Math.floor(hrs / 24);
+	if (days < 30) return `${days}d`;
+	return `${Math.floor(days / 30)}mo`;
+}
+
+function projectMonogram(name: string): string {
+	const trimmed = name.trim();
+	if (!trimmed) return "P";
+	const parts = trimmed.split(/[\s._-]+/).filter(Boolean);
+	if (parts.length >= 2) {
+		return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+	}
+	return trimmed.slice(0, 2).toUpperCase();
+}
+
+// ─── Morphing Obsidian Action Pill (spinner -> checkmark morph) ───────────────
+
+function MorphActionPill({
+	phase,
+	idleLabel,
+	workingLabel,
+	doneLabel,
+	idleIcon,
+	disabled,
+	onClick,
+	className,
+}: {
+	phase: PillPhase;
+	idleLabel: string;
+	workingLabel: string;
+	doneLabel: string;
+	idleIcon?: React.ReactNode;
+	disabled?: boolean;
+	onClick: () => void;
+	className?: string;
+}) {
+	const label = phase === "working" ? workingLabel : phase === "done" ? doneLabel : idleLabel;
+	return (
+		<button
+			type="button"
+			disabled={disabled || phase !== "idle"}
+			onClick={onClick}
+			className={cn(
+				"relative inline-flex h-11 cursor-pointer items-center justify-center gap-2.5 rounded-full bg-[#141413] px-6 text-[13.5px] font-medium text-white shadow-[0_6px_20px_-8px_rgba(0,0,0,0.45)] transition-[transform,background-color,opacity,box-shadow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[#262624] active:scale-[0.985] disabled:cursor-default disabled:opacity-80 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-white motion-reduce:transition-none",
+				phase === "done" && "bg-emerald-600 text-white hover:bg-emerald-600 dark:bg-emerald-500 dark:text-white",
+				className,
+			)}
+		>
+			<span className="relative flex size-4 items-center justify-center">
+				<span
+					className={cn(
+						"absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+						phase === "idle" ? "scale-100 opacity-100" : "scale-50 opacity-0",
+					)}
+				>
+					{idleIcon ?? <ArrowRight className="size-4" />}
+				</span>
+				<span
+					className={cn(
+						"absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+						phase === "working" ? "scale-100 opacity-100" : "scale-50 opacity-0",
+					)}
+				>
+					<Loader2 className="size-4 animate-spin" />
+				</span>
+				<span
+					className={cn(
+						"absolute inset-0 flex items-center justify-center transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+						phase === "done" ? "scale-100 rotate-0 opacity-100" : "scale-50 -rotate-45 opacity-0",
+					)}
+				>
+					<Check className="size-4 stroke-[2.5]" />
+				</span>
+			</span>
+			<span>{label}</span>
+		</button>
+	);
+}
 
 // ─── Browser Folder Tree (preserved for CLI `knowns browser`) ─────────────────
 
@@ -77,8 +199,8 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 
 	const toggle = useCallback(
 		async (targetPath: string) => {
-			const update = async (nodes: TreeNode[]): Promise<TreeNode[]> => {
-				return Promise.all(
+			const update = async (nodes: TreeNode[]): Promise<TreeNode[]> =>
+				Promise.all(
 					nodes.map(async (n) => {
 						if (n.entry.path === targetPath) {
 							if (n.expanded) return { ...n, expanded: false };
@@ -89,13 +211,12 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 						return n;
 					}),
 				);
-			};
 
 			const withLoading = await update(roots);
 			setRoots(withLoading);
 
-			const loadChildren = async (nodes: TreeNode[]): Promise<TreeNode[]> => {
-				return Promise.all(
+			const loadChildren = async (nodes: TreeNode[]): Promise<TreeNode[]> =>
+				Promise.all(
 					nodes.map(async (n) => {
 						if (n.entry.path === targetPath && n.loading) {
 							try {
@@ -109,7 +230,6 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 						return n;
 					}),
 				);
-			};
 
 			setRoots(await loadChildren(withLoading));
 		},
@@ -130,18 +250,18 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 			<div key={n.entry.path}>
 				<div
 					className={cn(
-						"flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors group cursor-pointer",
+						"group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors",
 						n.entry.isProject ? "hover:bg-primary/5" : "hover:bg-muted/50",
 					)}
-					style={{ paddingLeft: `${8 + depth * 16}px` }}
+					style={{ paddingLeft: `${10 + depth * 16}px` }}
 				>
 					<button
 						type="button"
 						className={cn(
-							"h-4 w-4 shrink-0 flex items-center justify-center rounded",
+							"flex h-4 w-4 shrink-0 items-center justify-center rounded",
 							n.entry.hasChildren || n.entry.isProject
-								? "hover:bg-muted cursor-pointer"
-								: "opacity-0 pointer-events-none",
+								? "cursor-pointer hover:bg-muted"
+								: "pointer-events-none opacity-0",
 						)}
 						onClick={() => toggle(n.entry.path)}
 					>
@@ -150,7 +270,7 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 						) : (
 							<ChevronRight
 								className={cn(
-									"h-3 w-3 text-muted-foreground transition-transform duration-(--kn-dur-fast) ease-(--kn-ease-inout)",
+									"h-3 w-3 text-muted-foreground transition-transform duration-200",
 									n.expanded && "rotate-90",
 								)}
 							/>
@@ -171,7 +291,7 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 						<Button
 							size="xs"
 							variant="primary"
-							className="opacity-0 group-hover:opacity-100 shrink-0"
+							className="shrink-0 opacity-0 group-hover:opacity-100"
 							disabled={switching === n.entry.path}
 							onClick={() => void handleSelect(n.entry.path)}
 						>
@@ -182,36 +302,135 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 				{n.expanded && n.children && n.children.length > 0 && (
 					<div>{renderNodes(n.children, depth + 1)}</div>
 				)}
-				{n.expanded && n.children?.length === 0 && (
-					<div
-						className="text-xs text-muted-foreground py-1"
-						style={{ paddingLeft: `${8 + (depth + 1) * 16}px` }}
-					>
-						Empty
-					</div>
-				)}
 			</div>
 		));
 
 	if (loading) {
 		return (
-			<div className="flex items-center justify-center py-8 gap-2 text-sm text-muted-foreground">
-				<Loader2 className="h-4 w-4 animate-spin" /> Loading...
+			<div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+				<Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading folders...
 			</div>
 		);
 	}
 
-	return <div className="py-1">{renderNodes(roots, 0)}</div>;
+	return <div className="p-1.5">{renderNodes(roots, 0)}</div>;
 }
 
-// ─── Main ─────────────────────────────────────────────────────────────────────
+// ─── Smooth Expandable Step Section (Matched-Geometry Accordion Feel) ─────────
+
+function OnboardingStepRow({
+	stepIndex,
+	activeIndex,
+	icon,
+	accentClass,
+	title,
+	completedSummary,
+	description,
+	onJump,
+	children,
+}: {
+	stepIndex: number;
+	activeIndex: number;
+	icon: React.ReactNode;
+	accentClass: string;
+	title: string;
+	completedSummary?: string;
+	description: string;
+	onJump: () => void;
+	children: React.ReactNode;
+}) {
+	const isCompleted = activeIndex > stepIndex;
+	const isActive = activeIndex === stepIndex;
+	const isUpcoming = activeIndex < stepIndex;
+
+	return (
+		<div
+			className={cn(
+				"transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+				isUpcoming && "opacity-40",
+				isCompleted && "opacity-75 hover:opacity-100",
+			)}
+		>
+			{/* Step Header */}
+			<button
+				type="button"
+				disabled={isUpcoming}
+				onClick={() => isCompleted && onJump()}
+				className={cn(
+					"flex w-full items-center gap-3 text-left transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+					isCompleted ? "cursor-pointer py-2" : isActive ? "cursor-default py-1" : "cursor-default py-2",
+				)}
+			>
+				<span
+					className={cn(
+						"flex shrink-0 items-center justify-center rounded-xl transition-all duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+						isCompleted
+							? "size-6 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+							: isActive
+								? cn("size-9 border shadow-xs", accentClass)
+								: "size-6 rounded-lg bg-muted/70 text-muted-foreground",
+					)}
+				>
+					{isCompleted ? <Check className="size-3.5 stroke-[2.5]" /> : icon}
+				</span>
+
+				<div className="min-w-0 flex-1">
+					<div className="flex items-center gap-2">
+						<span
+							className={cn(
+								"transition-[font-size,color] duration-350 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+								isActive
+									? "text-[22px] font-semibold tracking-[-0.025em] text-foreground"
+									: "text-[13.5px] font-medium text-foreground/80",
+							)}
+						>
+							{title}
+						</span>
+						{isCompleted && completedSummary && (
+							<span className="truncate rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+								{completedSummary}
+							</span>
+						)}
+					</div>
+				</div>
+			</button>
+
+			{/* Smooth Grid-Row Expand Body */}
+			<div
+				className={cn(
+					"grid transition-[grid-template-rows,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+					isActive ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0 pointer-events-none",
+				)}
+			>
+				<div className="overflow-hidden">
+					<div
+						className={cn(
+							"pt-2 pb-5 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+							isActive ? "translate-y-0" : "translate-y-3",
+						)}
+					>
+						<p className="mb-4 max-w-[500px] text-[13.5px] leading-relaxed text-muted-foreground">
+							{description}
+						</p>
+						{children}
+					</div>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+// ─── Main Colour-Shifting Desktop Onboarding ──────────────────────────────────
 
 export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 	const { isDesktop } = useUiMode();
+	const [stage, setStage] = useState<OnboardingStage>("intro");
 	const [projects, setProjects] = useState<WorkspaceProject[]>([]);
 	const [scanning, setScanning] = useState(true);
-	const [switching, setSwitching] = useState<string | null>(null);
-	const [tab, setTab] = useState<"saved" | "browse">("saved");
+	const [switchingId, setSwitchingId] = useState<string | null>(null);
+	const [searchQuery, setSearchQuery] = useState("");
+	const [showFolderTree, setShowFolderTree] = useState(false);
+
 	const [isDark, setIsDark] = useState(() => {
 		if (typeof window !== "undefined") {
 			const saved = localStorage.getItem("theme");
@@ -221,22 +440,44 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		return false;
 	});
 
-	// Desktop 2-step onboarding state
-	const [step, setStep] = useState<1 | 2>(1);
+	// Step 1: Project state
 	const [pickingFolder, setPickingFolder] = useState(false);
 	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
 	const [initializing, setInitializing] = useState(false);
 	const [folderWarning, setFolderWarning] = useState<string | null>(null);
-	const [showBrowserFallback, setShowBrowserFallback] = useState(false);
 	const [readyProject, setReadyProject] = useState<WorkspaceProject | null>(null);
+	const [projectPillPhase, setProjectPillPhase] = useState<PillPhase>("idle");
 
-	// Step 2: AI Connect state
+	// Step 2: AI Tools state
 	const [integrations, setIntegrations] = useState<IntegrationInfo[]>([]);
 	const [loadingIntegrations, setLoadingIntegrations] = useState(false);
 	const [busyIntegrationId, setBusyIntegrationId] = useState<IntegrationId | null>(null);
 	const [integrationNotices, setIntegrationNotices] = useState<
 		Partial<Record<IntegrationId, { kind: "restart" | "warning" | "error"; message: string }>>
 	>({});
+	const [toolsPillPhase, setToolsPillPhase] = useState<PillPhase>("idle");
+
+	// Step 3: Local Workers setup state
+	const [workerMode, setWorkerMode] = useState<WorkerExecutionMode>("worktree");
+	const [workerAgents, setWorkerAgents] = useState<WorkerAgentInfo[]>([]);
+	const [selectedAgent, setSelectedAgent] = useState<string>("claude");
+	const [workerPillPhase, setWorkerPillPhase] = useState<PillPhase>("idle");
+
+	// Ready step staggered checklist reveal
+	const [readyTickCount, setReadyTickCount] = useState(0);
+	const transitionTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+	const clearTimers = useCallback(() => {
+		for (const t of transitionTimersRef.current) clearTimeout(t);
+		transitionTimersRef.current = [];
+	}, []);
+
+	useEffect(() => clearTimers, [clearTimers]);
+
+	const schedule = useCallback((fn: () => void, ms: number) => {
+		const id = setTimeout(fn, ms);
+		transitionTimersRef.current.push(id);
+	}, []);
 
 	useEffect(() => {
 		if (isDark) {
@@ -270,42 +511,94 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		})();
 	}, [loadProjects]);
 
-	const proceedAfterProjectReady = useCallback(
-		async (project: WorkspaceProject) => {
-			if (!isDesktop) {
+	// Load integrations & worker agents lazily when entering step 2/3
+	const loadIntegrations = useCallback(async () => {
+		setLoadingIntegrations(true);
+		try {
+			const data = await integrationsApi.list();
+			setIntegrations(sortIntegrations(data.integrations ?? []));
+		} catch {
+			setIntegrations([]);
+		} finally {
+			setLoadingIntegrations(false);
+		}
+	}, []);
+
+	const loadWorkerDefaults = useCallback(async () => {
+		try {
+			const [agentsRes, statusRes] = await Promise.all([
+				workersApi.agents().catch(() => ({ agents: [] as WorkerAgentInfo[] })),
+				workersApi.status().catch(() => null),
+			]);
+			const list = agentsRes.agents ?? [];
+			setWorkerAgents(list);
+			if (statusRes?.preferences?.defaultExecutionMode) {
+				setWorkerMode(statusRes.preferences.defaultExecutionMode);
+			}
+			const savedAgent = statusRes?.preferences?.defaultAgent;
+			const firstInstalled = list.find((a) => a.installed && a.id !== "custom")?.id;
+			setSelectedAgent(savedAgent || firstInstalled || "claude");
+		} catch {
+			// Safe defaults remain active
+		}
+	}, []);
+
+	useEffect(() => {
+		if (stage === "tools" && integrations.length === 0) {
+			void loadIntegrations();
+		}
+		if (stage === "workers" && workerAgents.length === 0) {
+			void loadWorkerDefaults();
+		}
+		if (stage === "ready") {
+			setReadyTickCount(0);
+			schedule(() => setReadyTickCount(1), 160);
+			schedule(() => setReadyTickCount(2), 360);
+			schedule(() => setReadyTickCount(3), 560);
+			schedule(() => setReadyTickCount(4), 780);
+		}
+	}, [stage, integrations.length, workerAgents.length, loadIntegrations, loadWorkerDefaults, schedule]);
+
+	const goToStage = useCallback(
+		(next: OnboardingStage) => {
+			clearTimers();
+			setProjectPillPhase("idle");
+			setToolsPillPhase("idle");
+			setWorkerPillPhase("idle");
+			setStage(next);
+		},
+		[clearTimers],
+	);
+
+	const completeProjectStep = useCallback(
+		(project: WorkspaceProject, instantOpen = false) => {
+			setReadyProject(project);
+			if (instantOpen) {
 				onProjectSelected();
 				return;
 			}
-			setReadyProject(project);
-			setLoadingIntegrations(true);
-			try {
-				const data = await integrationsApi.list();
-				const sorted = sortIntegrations(data.integrations ?? []);
-				setIntegrations(sorted);
-				if (sorted.some((tool) => tool.connected)) {
-					onProjectSelected();
-				} else {
-					setStep(2);
-				}
-			} catch {
-				onProjectSelected();
-			} finally {
-				setLoadingIntegrations(false);
-			}
+			setProjectPillPhase("done");
+			void loadIntegrations();
+			schedule(() => {
+				setProjectPillPhase("idle");
+				setStage("tools");
+			}, 520);
 		},
-		[isDesktop, onProjectSelected],
+		[loadIntegrations, onProjectSelected, schedule],
 	);
 
-	const handleSwitchById = async (project: WorkspaceProject) => {
-		setSwitching(project.id);
+	const handleSelectProject = async (project: WorkspaceProject, instantOpen = false) => {
+		setSwitchingId(project.id);
 		setFolderWarning(null);
+		if (!instantOpen) setProjectPillPhase("working");
 		try {
 			const active = await workspaceApi.switchProject(project.id);
-			await proceedAfterProjectReady(active?.name ? active : project);
+			completeProjectStep(active?.name ? active : project, instantOpen);
 		} catch (err) {
+			setProjectPillPhase("idle");
 			setFolderWarning(err instanceof Error ? err.message : "Could not open this project.");
 		} finally {
-			setSwitching(null);
+			setSwitchingId(null);
 		}
 	};
 
@@ -320,9 +613,10 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 			return;
 		}
 
+		setProjectPillPhase("working");
 		try {
 			const switched = await workspaceApi.switchByPath(selectedPath);
-			await proceedAfterProjectReady(
+			completeProjectStep(
 				switched?.name
 					? switched
 					: {
@@ -333,6 +627,7 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 						},
 			);
 		} catch (err) {
+			setProjectPillPhase("idle");
 			if (isNotInitializedSwitchError(err)) {
 				setPendingInitPath(selectedPath);
 				return;
@@ -341,10 +636,10 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		}
 	};
 
-	const handleNativePickFolder = async () => {
+	const handleNativePickFolder = useCallback(async () => {
 		setFolderWarning(null);
 		if (!hasTauriIpc()) {
-			setShowBrowserFallback((open) => !open);
+			setShowFolderTree((open) => !open);
 			return;
 		}
 		setPickingFolder(true);
@@ -355,7 +650,7 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		} finally {
 			setPickingFolder(false);
 		}
-	};
+	}, []);
 
 	const handleConfirmInit = async () => {
 		if (!pendingInitPath) return;
@@ -364,12 +659,10 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		try {
 			const result = await workspaceApi.init(pendingInitPath);
 			setPendingInitPath(null);
-			await proceedAfterProjectReady(result.project);
+			completeProjectStep(result.project);
 		} catch (err) {
 			setPendingInitPath(null);
-			if (err instanceof WorkspaceInitError && err.code === "BLOCKED_SYSTEM_DIRECTORY") {
-				setFolderWarning(err.message);
-			} else if (err instanceof WorkspaceInitError) {
+			if (err instanceof WorkspaceInitError) {
 				setFolderWarning(err.message);
 			} else {
 				setFolderWarning(err instanceof Error ? err.message : "Could not initialize this folder.");
@@ -426,9 +719,31 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		}
 	};
 
-	const handleSwitchByPathBrowser = async (path: string) => {
-		await workspaceApi.switchByPath(path);
-		onProjectSelected();
+	const handleAdvanceFromTools = () => {
+		setToolsPillPhase("done");
+		void loadWorkerDefaults();
+		schedule(() => {
+			setToolsPillPhase("idle");
+			setStage("workers");
+		}, 460);
+	};
+
+	const handleSaveWorkers = async () => {
+		setWorkerPillPhase("working");
+		try {
+			await workersApi.updatePreferences({
+				onboardingCompleted: true,
+				defaultExecutionMode: workerMode,
+				defaultAgent: selectedAgent,
+			});
+		} catch {
+			// Non-fatal: still let user finish onboarding smoothly
+		}
+		setWorkerPillPhase("done");
+		schedule(() => {
+			setWorkerPillPhase("idle");
+			setStage("ready");
+		}, 540);
 	};
 
 	const handleBrowserInitCurrent = async () => {
@@ -441,77 +756,232 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		}
 	};
 
+	const curatedProjects = useMemo(() => {
+		const real = projects.filter((p) => !isEphemeralTempPath(p.path));
+		const source = real.length > 0 ? real : projects;
+		const sorted = [...source].sort((a, b) => {
+			const ta = Date.parse(a.lastUsed || "") || 0;
+			const tb = Date.parse(b.lastUsed || "") || 0;
+			return tb - ta;
+		});
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return sorted;
+		return sorted.filter(
+			(p) => p.name.toLowerCase().includes(q) || formatDisplayPath(p.path).toLowerCase().includes(q),
+		);
+	}, [projects, searchQuery]);
+
 	const connectedCount = useMemo(
 		() => integrations.filter((item) => item.connected).length,
 		[integrations],
 	);
+
+	const activeStageIndex = STAGE_ORDER.indexOf(stage);
 	const version = import.meta.env.APP_VERSION;
 
+	const handleRescan = async () => {
+		setScanning(true);
+		try {
+			await workspaceApi.autoScan();
+			await loadProjects();
+		} finally {
+			setScanning(false);
+		}
+	};
+
 	return (
-		<div className="relative flex min-h-screen flex-col items-center justify-center bg-[var(--analysis-canvas)] px-6 py-12">
-			{/* Native draggable titlebar strip in Desktop mode; web links only in CLI browser */}
-			<div
-				data-tauri-drag-region={isDesktop ? "" : undefined}
-				className="absolute inset-x-0 top-0 flex h-11 items-center justify-end gap-2 px-4 select-none"
-			>
-				{!isDesktop && (
-					<>
-						<button
-							type="button"
-							onClick={() => void openExternalUrl("https://github.com/knowns-dev/knowns")}
-							className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-						>
-							<Github className="h-4 w-4" />
-							GitHub
-						</button>
-						{version && (
-							<button
-								type="button"
-								onClick={() => void openExternalUrl("https://knowns.sh/changelog")}
-								className="cursor-pointer text-xs font-mono text-muted-foreground transition-colors hover:text-foreground"
-							>
-								{version}
-							</button>
-						)}
-					</>
-				)}
-				<ThemeToggle isDark={isDark} onToggle={() => setIsDark((d) => !d)} size="sm" />
+		<div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-6 py-14 text-foreground">
+			{/* ── Full-bleed Colour-Shifting Top Gradient Layers (600ms GPU opacity crossfade) ── */}
+			<div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+				{/* Intro: Subtle warm obsidian-slate mist */}
+				<div
+					className={cn(
+						"absolute inset-x-0 top-0 h-[54vh] transition-opacity duration-600 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity] motion-reduce:transition-none",
+						"bg-[linear-gradient(180deg,rgba(120,113,108,0.16)_0%,rgba(168,162,158,0.07)_42%,transparent_100%)] dark:bg-[linear-gradient(180deg,rgba(255,255,255,0.08)_0%,rgba(255,255,255,0.02)_45%,transparent_100%)]",
+						stage === "intro" ? "opacity-100" : "opacity-0",
+					)}
+				/>
+				{/* Step 1 — Project: Luminous Cyan -> Sky -> White/Surface */}
+				<div
+					className={cn(
+						"absolute inset-x-0 top-0 h-[56vh] transition-opacity duration-600 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity] motion-reduce:transition-none",
+						"bg-[linear-gradient(180deg,rgba(6,198,244,0.52)_0%,rgba(56,189,248,0.22)_40%,transparent_92%)] dark:bg-[linear-gradient(180deg,rgba(6,182,212,0.34)_0%,rgba(14,165,233,0.12)_42%,transparent_90%)]",
+						stage === "project" ? "opacity-100" : "opacity-0",
+					)}
+				/>
+				{/* Step 2 — AI Tools: Luminous Warm Amber -> Coral Pink -> Surface */}
+				<div
+					className={cn(
+						"absolute inset-x-0 top-0 h-[56vh] transition-opacity duration-600 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity] motion-reduce:transition-none",
+						"bg-[linear-gradient(180deg,rgba(249,132,16,0.54)_0%,rgba(251,113,133,0.26)_42%,transparent_92%)] dark:bg-[linear-gradient(180deg,rgba(234,88,12,0.34)_0%,rgba(244,63,94,0.14)_44%,transparent_90%)]",
+						stage === "tools" ? "opacity-100" : "opacity-0",
+					)}
+				/>
+				{/* Step 3 — Local Workers: Luminous Soft Violet -> Lavender -> Surface */}
+				<div
+					className={cn(
+						"absolute inset-x-0 top-0 h-[56vh] transition-opacity duration-600 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity] motion-reduce:transition-none",
+						"bg-[linear-gradient(180deg,rgba(139,92,246,0.50)_0%,rgba(192,132,252,0.22)_42%,transparent_92%)] dark:bg-[linear-gradient(180deg,rgba(124,58,237,0.34)_0%,rgba(168,85,247,0.14)_44%,transparent_90%)]",
+						stage === "workers" ? "opacity-100" : "opacity-0",
+					)}
+				/>
+				{/* Step 4 — Ready: all gradient layers fade out cleanly to pure crisp surface */}
 			</div>
 
-			<div className="w-full max-w-[520px] space-y-5">
-				{/* Desktop: quiet native macOS/Windows launcher */}
-				{isDesktop ? (
-					<div className="space-y-4">
-						{step === 1 && (
-							<>
-								<div className="flex items-center justify-between gap-4">
-									<div className="flex items-center gap-3 min-w-0">
-										<img
-											src={logoImage}
-											alt="Knowns"
-											className="h-9 w-9 shrink-0 rounded-[9px] object-contain"
-										/>
-										<div className="min-w-0">
-											<h1 className="text-[19px] font-semibold tracking-tight text-foreground leading-tight">
-												Knowns
-											</h1>
-											<p className="text-xs text-muted-foreground">
-												Open a project folder to begin.
-											</p>
-										</div>
-									</div>
-									<Button
-										size="sm"
-										variant="primary"
-										icon={<FolderPlus />}
-										loading={pickingFolder || loadingIntegrations}
-										onClick={() => void handleNativePickFolder()}
-										className="shrink-0"
-									>
-										Open folder
-									</Button>
-								</div>
+			{/* ── Native Draggable Titlebar Strip ── */}
+			<div
+				data-tauri-drag-region={isDesktop ? "" : undefined}
+				className="fixed inset-x-0 top-0 z-20 flex h-12 items-center justify-between px-5 select-none"
+			>
+				<div className="flex items-center gap-2.5 pl-[68px]">
+					{stage !== "intro" && stage !== "ready" && (
+						<button
+							type="button"
+							onClick={() => goToStage("intro")}
+							className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-background/70 px-3 py-1 text-xs font-medium text-foreground/85 ring-1 ring-border/50 transition-colors hover:bg-background"
+						>
+							<img src={logoImage} alt="Knowns" className="size-3.5 rounded-sm object-contain" />
+							<span>Setup Knowns</span>
+						</button>
+					)}
+				</div>
 
+				<div className="flex items-center gap-2.5">
+					{!isDesktop && (
+						<>
+							<button
+								type="button"
+								onClick={() => void openExternalUrl("https://github.com/knowns-dev/knowns")}
+								className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+							>
+								<Github className="h-3.5 w-3.5" />
+								GitHub
+							</button>
+							{version && (
+								<button
+									type="button"
+									onClick={() => void openExternalUrl("https://knowns.sh/changelog")}
+									className="cursor-pointer font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+								>
+									v{version}
+								</button>
+							)}
+						</>
+					)}
+					<ThemeToggle isDark={isDark} onToggle={() => setIsDark((d) => !d)} size="sm" />
+				</div>
+			</div>
+
+			{/* ── STAGE 0: INTRO ("What is Knowns?" + Fast Recent Launch) ── */}
+			{stage === "intro" && (
+				<div className="relative z-10 w-full max-w-[780px] animate-in fade-in slide-in-from-bottom-3 duration-500">
+					<div className="mx-auto max-w-[560px] text-center">
+						<div className="mx-auto mb-5 flex size-14 items-center justify-center rounded-2xl border border-border/70 bg-card p-2.5 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.18)]">
+							<img src={logoImage} alt="Knowns" className="h-full w-full object-contain" />
+						</div>
+
+						<h1 className="text-[34px] font-semibold leading-[1.12] tracking-[-0.035em] text-foreground sm:text-[38px]">
+							One local hub for your repos, specs, and AI workers.
+						</h1>
+						<p className="mx-auto mt-3 max-w-[480px] text-[14.5px] leading-relaxed text-muted-foreground">
+							Knowns keeps tasks, specs, and decisions as plain markdown inside your git repositories, and connects every AI coding tool on your machine in three quick steps.
+						</p>
+
+						<div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+							<MorphActionPill
+								phase="idle"
+								idleLabel="Start guided setup"
+								workingLabel="Opening..."
+								doneLabel="Ready"
+								idleIcon={<Sparkles className="size-4" />}
+								onClick={() => goToStage("project")}
+							/>
+							{curatedProjects.length > 0 && (
+								<button
+									type="button"
+									onClick={() => void handleSelectProject(curatedProjects[0], true)}
+									disabled={switchingId !== null}
+									className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-border/80 bg-card/90 px-5 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted/60 disabled:opacity-50"
+								>
+									{switchingId === curatedProjects[0].id ? (
+										<Loader2 className="size-3.5 animate-spin" />
+									) : (
+										<FolderOpen className="size-3.5 text-muted-foreground" />
+									)}
+									<span>Jump to {curatedProjects[0].name}</span>
+								</button>
+							)}
+						</div>
+					</div>
+
+					{/* 3 quiet capability columns (no card-in-card) */}
+					<div className="mt-12 grid grid-cols-1 gap-6 border-t border-border/60 pt-8 sm:grid-cols-3">
+						<div className="space-y-1.5">
+							<div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+								<Layers className="size-4 text-sky-600 dark:text-sky-400" />
+								<span>Multi-Project Hub</span>
+							</div>
+							<p className="text-[12.5px] leading-relaxed text-muted-foreground">
+								Switch across all local repositories instantly from one sidebar with cross-project task and doc views.
+							</p>
+						</div>
+						<div className="space-y-1.5">
+							<div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+								<BookOpen className="size-4 text-amber-600 dark:text-amber-400" />
+								<span>Specs &amp; Memory in Git</span>
+							</div>
+							<p className="text-[12.5px] leading-relaxed text-muted-foreground">
+								Every task, spec, and decision lives in lightweight <code className="font-mono text-[11px]">.knowns/</code> files so your AI tools stay aligned.
+							</p>
+						</div>
+						<div className="space-y-1.5">
+							<div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+								<Terminal className="size-4 text-violet-600 dark:text-violet-400" />
+								<span>Isolated Local Workers</span>
+							</div>
+							<p className="text-[12.5px] leading-relaxed text-muted-foreground">
+								Run Claude Code, Codex, or Antigravity in safe git worktrees with interactive terminal control when needed.
+							</p>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{/* ── STAGES 1–3: COLOUR-SHIFTING GUIDED STEPS SPINE ── */}
+			{(stage === "project" || stage === "tools" || stage === "workers") && (
+				<div className="relative z-10 w-full max-w-[600px] pt-10">
+					{/* Subtle progress pill bar */}
+					<div className="mb-6 flex items-center gap-1.5">
+						{(["project", "tools", "workers"] as const).map((s, idx) => {
+							const sIdx = STAGE_ORDER.indexOf(s);
+							const active = activeStageIndex === sIdx;
+							const done = activeStageIndex > sIdx;
+							return (
+								<div
+									key={s}
+									className={cn(
+										"h-1 rounded-full transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+										active ? "w-10 bg-foreground" : done ? "w-5 bg-emerald-500" : "w-5 bg-foreground/15",
+									)}
+									aria-label={`Step ${idx + 1}`}
+								/>
+							);
+						})}
+					</div>
+
+					<div className="space-y-1">
+						{/* STEP 1: Choose Project (Cyan) */}
+						<OnboardingStepRow
+							stepIndex={1}
+							activeIndex={activeStageIndex}
+							icon={<FolderOpen className="size-4" />}
+							accentClass="border-sky-400/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+							title="Choose your project"
+							completedSummary={readyProject?.name}
+							description="Pick an existing repository or open any folder on your computer. Knowns stores tasks and docs locally without modifying your source code."
+							onJump={() => goToStage("project")}
+						>
+							<div className="space-y-3.5">
 								{folderWarning && (
 									<div
 										role="alert"
@@ -519,319 +989,384 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 										className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-900 dark:text-amber-200"
 									>
 										<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-										<div className="min-w-0 flex-1 space-y-1">
+										<div className="min-w-0 flex-1 space-y-0.5">
 											<p className="font-medium">Choose a specific project folder</p>
-											<p className="text-xs leading-relaxed opacity-90">{folderWarning}</p>
+											<p className="text-xs opacity-90">{folderWarning}</p>
 										</div>
 									</div>
 								)}
 
-								{!hasTauriIpc() && showBrowserFallback && (
-									<div className="rounded-2xl border border-border bg-card overflow-hidden max-h-64 overflow-y-auto">
+								<div className="overflow-hidden rounded-2xl border border-border/80 bg-card/95 shadow-[0_12px_36px_-18px_rgba(0,0,0,0.12)]">
+									<div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5">
+										<span className="text-xs font-medium text-muted-foreground">
+											Recent repositories ({curatedProjects.length})
+										</span>
+										<div className="flex items-center gap-2">
+											{projects.length > 4 && (
+												<div className="relative flex items-center">
+													<Search className="pointer-events-none absolute left-2 size-3 text-muted-foreground/70" />
+													<input
+														type="text"
+														value={searchQuery}
+														onChange={(e) => setSearchQuery(e.target.value)}
+														placeholder="Filter..."
+														className="h-7 w-36 rounded-md bg-muted/50 pl-6 pr-2 text-xs outline-none focus:bg-background focus:ring-1 focus:ring-border"
+													/>
+												</div>
+											)}
+											<button
+												type="button"
+												onClick={() => void handleRescan()}
+												disabled={scanning}
+												className="inline-flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+											>
+												<RefreshCw className={cn("size-3", scanning && "animate-spin")} />
+												Rescan
+											</button>
+										</div>
+									</div>
+
+									{scanning ? (
+										<div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+											<Loader2 className="size-3.5 animate-spin" /> Scanning local repositories...
+										</div>
+									) : curatedProjects.length === 0 ? (
+										<div className="px-5 py-9 text-center text-xs text-muted-foreground">
+											No Knowns projects detected yet. Open a folder below to initialize one in 1 click.
+										</div>
+									) : (
+										<ul className="max-h-[240px] divide-y divide-border/50 overflow-y-auto">
+											{curatedProjects.slice(0, 8).map((p) => {
+												const isOpening = switchingId === p.id;
+												const relTime = formatRelativeLastUsed(p.lastUsed);
+												return (
+													<li key={p.id}>
+														<button
+															type="button"
+															disabled={switchingId !== null}
+															onClick={() => void handleSelectProject(p, false)}
+															className="group flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-muted/45 disabled:opacity-50"
+														>
+															<span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/50 text-[11px] font-semibold text-foreground/80">
+																{isOpening ? (
+																	<Loader2 className="size-3.5 animate-spin" />
+																) : (
+																	projectMonogram(p.name)
+																)}
+															</span>
+															<div className="min-w-0 flex-1">
+																<div className="flex items-center justify-between gap-2">
+																	<span className="truncate text-[13.5px] font-medium text-foreground">
+																		{p.name}
+																	</span>
+																	{relTime && (
+																		<span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground/80">
+																			{relTime}
+																		</span>
+																	)}
+																</div>
+																<div className="truncate font-mono text-[11px] text-muted-foreground" title={p.path}>
+																	{formatDisplayPath(p.path)}
+																</div>
+															</div>
+															<ChevronRight className="size-4 shrink-0 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground/80" />
+														</button>
+													</li>
+												);
+											})}
+										</ul>
+									)}
+								</div>
+
+								{showFolderTree && !hasTauriIpc() && (
+									<div className="max-h-52 overflow-y-auto rounded-2xl border border-border/80 bg-card">
 										<FolderTree onSelect={handleOpenSelectedPath} />
 									</div>
 								)}
 
-								{/* Single flat hairline surface for recent projects (no box-in-box) */}
-								<section className="rounded-2xl border border-border bg-card overflow-hidden">
-									<div className="flex items-center justify-between border-b border-border/60 px-4 py-2.5">
-										<span className="text-xs font-medium text-muted-foreground">
-											Recent projects
-										</span>
+								<div className="flex flex-wrap items-center gap-3 pt-1">
+									<MorphActionPill
+										phase={projectPillPhase}
+										idleLabel={hasTauriIpc() ? "Open project folder" : "Browse local folders"}
+										workingLabel="Opening project..."
+										doneLabel="Project connected"
+										idleIcon={<FolderPlus className="size-4" />}
+										disabled={pickingFolder}
+										onClick={() => void handleNativePickFolder()}
+									/>
+									{!isDesktop && (
 										<button
 											type="button"
-											className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-											onClick={async () => {
-												setScanning(true);
-												try {
-													await workspaceApi.autoScan();
-													await loadProjects();
-												} finally {
-													setScanning(false);
-												}
-											}}
-											disabled={scanning}
+											onClick={() => void handleBrowserInitCurrent()}
+											className="inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card px-4 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
 										>
-											<RefreshCw className={cn("h-3 w-3", scanning && "animate-spin")} />
-											Rescan
+											<Plus className="size-3.5" />
+											Initialize current folder
 										</button>
-									</div>
+									)}
+								</div>
+							</div>
+						</OnboardingStepRow>
 
-									{scanning ? (
-										<div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-											<Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking projects...
-										</div>
-									) : projects.length === 0 ? (
-										<div className="px-4 py-8 text-center">
-											<p className="text-[13px] font-medium text-foreground">No projects yet</p>
-											<p className="mt-1 text-xs text-muted-foreground">
-												Click Open folder above to add an existing repo or initialize a new folder.
-											</p>
+						{/* STEP 2: Connect AI Tools (Warm Amber -> Coral) */}
+						<OnboardingStepRow
+							stepIndex={2}
+							activeIndex={activeStageIndex}
+							icon={<Plug className="size-4" />}
+							accentClass="border-orange-400/40 bg-orange-500/12 text-orange-700 dark:text-orange-300"
+							title="Connect your AI tools"
+							completedSummary={connectedCount > 0 ? `${connectedCount} connected` : "Skipped for now"}
+							description="Link Cursor, Claude Code, Codex, or Antigravity in one click so they automatically share your project tasks, specs, and memory via MCP."
+							onJump={() => goToStage("tools")}
+						>
+							<div className="space-y-4">
+								<div className="overflow-hidden rounded-2xl border border-border/80 bg-card/95 shadow-[0_12px_36px_-18px_rgba(0,0,0,0.12)]">
+									{loadingIntegrations ? (
+										<div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+											<Loader2 className="size-3.5 animate-spin" /> Detecting installed AI tools...
 										</div>
 									) : (
-										<ul className="divide-y divide-border/60">
-											{projects.slice(0, 6).map((p) => (
-												<li key={p.id}>
-													<button
-														type="button"
-														className="flex w-full cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50 disabled:opacity-50"
-														onClick={() => void handleSwitchById(p)}
-														disabled={switching === p.id || loadingIntegrations}
-													>
-														{switching === p.id ? (
-															<Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
-														) : (
-															<FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
-														)}
-														<div className="min-w-0 flex-1">
-															<div className="truncate text-[13.5px] font-medium text-foreground">{p.name}</div>
-															<div
-																className="truncate font-mono text-[11px] text-muted-foreground"
-																title={p.path}
-															>
-																{p.path}
+										<ul className="divide-y divide-border/50">
+											{integrations.map((tool) => {
+												const statusMeta = STATUS_TEXT[tool.status];
+												const isBusy = busyIntegrationId === tool.id;
+												const notice = integrationNotices[tool.id];
+												return (
+													<li key={tool.id} className="px-4 py-3">
+														<div className="flex items-center justify-between gap-3">
+															<div className="flex min-w-0 flex-1 items-center gap-3">
+																<span className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-muted/40">
+																	<IntegrationIcon id={tool.id} className="size-4" />
+																</span>
+																<div className="min-w-0 flex-1">
+																	<div className="flex items-baseline gap-2">
+																		<span className="truncate text-[13.5px] font-medium text-foreground">
+																			{tool.name}
+																		</span>
+																		<span className={cn("shrink-0 text-[11px]", statusMeta.className)}>
+																			{statusMeta.label}
+																		</span>
+																	</div>
+																	<p className="truncate text-xs text-muted-foreground">{tool.description}</p>
+																</div>
 															</div>
+															<Button
+																size="xs"
+																variant={tool.connected ? "secondary" : tool.installed ? "primary" : "secondary"}
+																loading={isBusy}
+																disabled={busyIntegrationId !== null && !isBusy}
+																onClick={() => void handleToggleIntegration(tool)}
+																className="min-w-[88px] shrink-0"
+															>
+																{tool.connected ? "Connected" : "Connect"}
+															</Button>
 														</div>
-														<ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/70" />
-													</button>
-												</li>
-											))}
+														{notice && (
+															<p
+																className={cn(
+																	"mt-1.5 pl-11 text-xs",
+																	notice.kind === "restart"
+																		? "text-muted-foreground"
+																		: "text-amber-800 dark:text-amber-300",
+																)}
+															>
+																{notice.message}
+															</p>
+														)}
+													</li>
+												);
+											})}
 										</ul>
 									)}
-								</section>
-							</>
-						)}
-
-						{step === 2 && (
-							<>
-								<div className="flex items-center justify-between gap-4">
-									<div className="min-w-0">
-										<h1 className="text-[19px] font-semibold tracking-tight text-foreground leading-tight">
-											Connect your AI tool
-										</h1>
-										<p className="mt-1 text-xs text-muted-foreground">
-											{readyProject
-												? `Project ready: ${readyProject.name}. Connect an AI coding tool in one click.`
-												: "Connect an AI coding tool so it can read your project context."}
-										</p>
-									</div>
 								</div>
 
-								<section className="rounded-2xl border border-border bg-card overflow-hidden">
-									<ul className="divide-y divide-border/60">
-										{integrations.map((tool) => {
-											const statusMeta = STATUS_TEXT[tool.status];
-											const isBusy = busyIntegrationId === tool.id;
-											const notice = integrationNotices[tool.id];
-											return (
-												<li key={tool.id} className="px-4 py-3">
-													<div className="flex items-center justify-between gap-3">
-														<div className="flex min-w-0 flex-1 items-center gap-3">
-															<span
-																aria-hidden="true"
-																className="inline-flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-border/70 bg-muted/30 text-foreground/85 select-none"
-															>
-																<IntegrationIcon id={tool.id} className="size-4" />
-															</span>
-															<div className="min-w-0 flex-1">
-																<div className="flex items-baseline gap-2">
-																	<span className="truncate text-[13.5px] font-medium text-foreground">
-																		{tool.name}
-																	</span>
-																	<span className={cn("shrink-0 text-xs", statusMeta.className)}>
-																		{statusMeta.label}
-																	</span>
-																</div>
-																<p className="mt-0.5 truncate text-xs text-muted-foreground">
-																	{tool.description}
-																</p>
-															</div>
-														</div>
-														<Button
-															size="sm"
-															variant={tool.connected ? "secondary" : tool.installed ? "primary" : "secondary"}
-															loading={isBusy}
-															disabled={busyIntegrationId !== null && !isBusy}
-															onClick={() => void handleToggleIntegration(tool)}
-															className="min-w-[100px] shrink-0"
-														>
-															{isBusy
-																? tool.connected
-																	? "Disconnecting"
-																	: "Connecting"
-																: tool.connected
-																	? "Disconnect"
-																	: "Connect"}
-														</Button>
-													</div>
-
-													{notice && (
-														<div
-															role={notice.kind === "error" ? "alert" : "status"}
-															className={cn(
-																"mt-2 pl-10 text-xs",
-																notice.kind === "restart"
-																	? "text-muted-foreground"
-																	: "text-amber-800 dark:text-amber-300",
-															)}
-														>
-															{notice.message}
-														</div>
-													)}
-												</li>
-											);
-										})}
-									</ul>
-								</section>
-
-								<div className="flex items-center justify-between gap-3 pt-1">
-									<span className="text-xs text-muted-foreground">
-										{connectedCount > 0
-											? `${connectedCount} connected. Manage anytime in AI Connect.`
-											: "You can connect tools later in AI Connect."}
-									</span>
-									<Button
-										size="sm"
-										variant={connectedCount > 0 ? "primary" : "secondary"}
-										iconRight={<ArrowRight />}
-										onClick={onProjectSelected}
-										className="min-w-[136px]"
-									>
-										{connectedCount > 0 ? "Open workspace" : "Skip for now"}
-									</Button>
+								<div className="flex items-center gap-3">
+									<MorphActionPill
+										phase={toolsPillPhase}
+										idleLabel={connectedCount > 0 ? "Continue to worker setup" : "Skip & continue"}
+										workingLabel="Saving..."
+										doneLabel="Tools configured"
+										onClick={handleAdvanceFromTools}
+									/>
 								</div>
-							</>
-						)}
-					</div>
-				) : (
-					/* Browser mode (CLI `knowns browser`) */
-					<>
-						<div className="text-center space-y-3">
-							<img
-								src={logoImage}
-								alt="Knowns"
-								className="mx-auto h-14 w-14 rounded-2xl object-contain"
-							/>
-							<div className="space-y-1">
-								<h1 className="text-2xl font-semibold tracking-tight">Knowns</h1>
-								<p className="text-sm text-muted-foreground">
-									Your project memory, always within reach.
-								</p>
 							</div>
-						</div>
-						<div className="flex gap-1 border-b">
-							{(["saved", "browse"] as const).map((t) => (
-								<button
-									key={t}
-									type="button"
-									className={cn(
-										"px-4 py-2 text-sm font-medium capitalize transition-colors border-b-2 -mb-px",
-										tab === t
-											? "border-primary text-foreground"
-											: "border-transparent text-muted-foreground hover:text-foreground",
-									)}
-									onClick={() => setTab(t)}
-								>
-									{t === "saved" ? "Projects" : "Browse"}
-								</button>
-							))}
-						</div>
+						</OnboardingStepRow>
 
-						{folderWarning && (
-							<div
-								role="alert"
-								className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200"
-							>
-								{folderWarning}
-							</div>
-						)}
-
-						{tab === "saved" && (
-							<div className="space-y-3">
-								<div className="flex items-center justify-between">
-									<span className="text-xs text-muted-foreground tabular-nums">
-										{scanning
-											? "Scanning..."
-											: `${projects.length} project${projects.length !== 1 ? "s" : ""} found`}
-									</span>
+						{/* STEP 3: Local Workers Setup (Violet -> Lavender) */}
+						<OnboardingStepRow
+							stepIndex={3}
+							activeIndex={activeStageIndex}
+							icon={<Terminal className="size-4" />}
+							accentClass="border-violet-400/40 bg-violet-500/12 text-violet-700 dark:text-violet-300"
+							title="Local worker mode"
+							completedSummary={workerMode === "worktree" ? "Git worktree" : "Direct repo"}
+							description="Choose how local AI workers execute tasks on your machine. You can always override this per task."
+							onJump={() => goToStage("workers")}
+						>
+							<div className="space-y-4">
+								<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 									<button
 										type="button"
-										className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-										onClick={async () => {
-											setScanning(true);
-											await workspaceApi.autoScan();
-											await loadProjects();
-											setScanning(false);
-										}}
-										disabled={scanning}
+										onClick={() => setWorkerMode("worktree")}
+										className={cn(
+											"flex cursor-pointer flex-col items-start gap-2 rounded-2xl border p-4 text-left transition-all duration-200",
+											workerMode === "worktree"
+												? "border-violet-500/70 bg-violet-500/[0.06] ring-1 ring-violet-500/30"
+												: "border-border/80 bg-card/90 hover:bg-muted/40",
+										)}
 									>
-										<RefreshCw className={cn("h-3 w-3", scanning && "animate-spin")} />
-										Rescan
+										<div className="flex w-full items-center justify-between gap-2">
+											<span className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-foreground">
+												<GitBranch className="size-4 text-violet-600 dark:text-violet-400" />
+												Isolated worktree
+											</span>
+											<span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[10.5px] font-medium text-violet-700 dark:text-violet-300">
+												Recommended
+											</span>
+										</div>
+										<p className="text-xs leading-relaxed text-muted-foreground">
+											Each worker gets its own clean branch and folder so parallel agents never touch your active edits.
+										</p>
+									</button>
+
+									<button
+										type="button"
+										onClick={() => setWorkerMode("direct")}
+										className={cn(
+											"flex cursor-pointer flex-col items-start gap-2 rounded-2xl border p-4 text-left transition-all duration-200",
+											workerMode === "direct"
+												? "border-violet-500/70 bg-violet-500/[0.06] ring-1 ring-violet-500/30"
+												: "border-border/80 bg-card/90 hover:bg-muted/40",
+										)}
+									>
+										<span className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-foreground">
+											<Folder className="size-4 text-muted-foreground" />
+											Direct in repository
+										</span>
+										<p className="text-xs leading-relaxed text-muted-foreground">
+											Run workers directly in your current project folder for quick, single-task edits.
+										</p>
 									</button>
 								</div>
 
-								<div className="rounded-xl border overflow-hidden">
-									{scanning ? (
-										<div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-											<Loader2 className="h-4 w-4 animate-spin" /> Scanning for projects...
-										</div>
-									) : projects.length === 0 ? (
-										<div className="flex flex-col items-center justify-center gap-3 py-12 text-muted-foreground">
-											<FolderOpen className="h-8 w-8 opacity-30" />
-											<span className="text-sm">No projects found</span>
-											<Button variant="secondary" size="sm" onClick={() => setTab("browse")}>
-												Browse filesystem
-											</Button>
-										</div>
-									) : (
-										<ul className="divide-y">
-											{projects.map((p) => (
-												<li key={p.id}>
+								{workerAgents.length > 0 && (
+									<div className="space-y-2">
+										<span className="text-xs font-medium text-muted-foreground">Default CLI agent</span>
+										<div className="flex flex-wrap gap-2">
+											{workerAgents.map((agent) => {
+												const active = selectedAgent === agent.id;
+												return (
 													<button
+														key={agent.id}
 														type="button"
-														className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-muted/50 transition-colors disabled:opacity-50"
-														onClick={() => void handleSwitchById(p)}
-														disabled={switching === p.id}
-													>
-														{switching === p.id ? (
-															<Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
-														) : (
-															<FolderOpen className="h-4 w-4 shrink-0 text-primary" />
+														onClick={() => setSelectedAgent(agent.id)}
+														className={cn(
+															"inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors",
+															active
+																? "border-foreground bg-foreground text-background"
+																: "border-border/80 bg-card text-foreground hover:bg-muted/50",
 														)}
-														<div className="min-w-0 flex-1">
-															<div className="font-medium text-sm truncate">{p.name}</div>
-															<div className="text-xs text-muted-foreground truncate" title={p.path}>
-																{p.path}
-															</div>
-														</div>
-														<ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+													>
+														<span>{agent.name}</span>
+														{agent.installed && agent.id !== "custom" && (
+															<span
+																className={cn(
+																	"size-1.5 rounded-full",
+																	active ? "bg-emerald-400" : "bg-emerald-500",
+																)}
+															/>
+														)}
 													</button>
-												</li>
-											))}
-										</ul>
-									)}
+												);
+											})}
+										</div>
+									</div>
+								)}
+
+								<div className="pt-1">
+									<MorphActionPill
+										phase={workerPillPhase}
+										idleLabel="Finish setup"
+										workingLabel="Configuring workspace..."
+										doneLabel="Setup complete"
+										onClick={() => void handleSaveWorkers()}
+									/>
 								</div>
+							</div>
+						</OnboardingStepRow>
+					</div>
+				</div>
+			)}
 
-								<Button
-									variant="secondary"
-									size="sm"
-									className="w-full"
-									icon={<Plus />}
-									onClick={() => void handleBrowserInitCurrent()}
+			{/* ── STAGE 4: READY (Pure Clean Surface + Staggered Checklist) ── */}
+			{stage === "ready" && (
+				<div className="relative z-10 w-full max-w-[440px] space-y-6">
+					<ul className="space-y-3">
+						{[
+							{ label: `Project workspace · ${readyProject?.name ?? "Ready"}`, tick: 1 },
+							{
+								label: connectedCount > 0 ? `AI coding tools · ${connectedCount} connected` : "AI coding tools · Ready anytime",
+								tick: 2,
+							},
+							{
+								label: `Local workers · ${workerMode === "worktree" ? "Isolated git worktree" : "Direct repo"}`,
+								tick: 3,
+							},
+						].map((item) => {
+							const shown = readyTickCount >= item.tick;
+							return (
+								<li
+									key={item.label}
+									className={cn(
+										"flex items-center gap-3 text-[14px] text-muted-foreground transition-[opacity,transform] duration-400 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+										shown ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0",
+									)}
 								>
-									Initialize current folder as project
-								</Button>
-							</div>
-						)}
+									<span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-foreground/75">
+										<Check className="size-3 stroke-[2.5]" />
+									</span>
+									<span>{item.label}</span>
+								</li>
+							);
+						})}
+					</ul>
 
-						{tab === "browse" && (
-							<div className="rounded-xl border overflow-hidden max-h-96 overflow-y-auto">
-								<FolderTree onSelect={handleSwitchByPathBrowser} />
-							</div>
+					<div
+						className={cn(
+							"flex items-start gap-3.5 border-t border-border/60 pt-5 transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+							readyTickCount >= 4 ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0",
 						)}
-					</>
-				)}
-			</div>
+					>
+						<span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white shadow-[0_6px_18px_-4px_rgba(16,185,129,0.55)]">
+							<Check className="size-4 stroke-[2.75]" />
+						</span>
+						<div className="space-y-1">
+							<h1 className="text-[22px] font-semibold tracking-[-0.025em] text-foreground">
+								Your workspace is ready
+							</h1>
+							<p className="text-[13.5px] leading-relaxed text-muted-foreground">
+								Everything is local, git-tracked, and ready for your tasks, specs, and AI workers.
+							</p>
+						</div>
+					</div>
+
+					<div
+						className={cn(
+							"pt-2 transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+							readyTickCount >= 4 ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0",
+						)}
+					>
+						<MorphActionPill
+							phase="idle"
+							idleLabel="Open Knowns"
+							workingLabel="Opening..."
+							doneLabel="Opened"
+							onClick={onProjectSelected}
+							className="w-full"
+						/>
+					</div>
+				</div>
+			)}
 
 			{/* 1-click init confirmation modal */}
 			<Dialog
@@ -864,8 +1399,8 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 				}
 			>
 				{pendingInitPath && (
-					<div className="rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground break-all">
-						{pendingInitPath}
+					<div className="break-all rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground">
+						{formatDisplayPath(pendingInitPath)}
 					</div>
 				)}
 			</Dialog>

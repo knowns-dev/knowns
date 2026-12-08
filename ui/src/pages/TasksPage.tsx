@@ -112,9 +112,12 @@ export default function TasksPage({
 	const [hubTasks, setHubTasks] = useState<HubTask[]>([]);
 	const [hubProjects, setHubProjects] = useState<Array<{ id: string; name: string }>>([]);
 	const [hubLoading, setHubLoading] = useState(false);
+	const [hubLoadedKey, setHubLoadedKey] = useState("");
 	const [hubError, setHubError] = useState<string | null>(null);
 	const [hubRefreshTick, setHubRefreshTick] = useState(0);
 	const hubFetchGenRef = useRef(0);
+	const hubScopeKey = isCrossProject ? `${crossViewKind}:${lifecycleFilter}` : "";
+	const hubEffectiveLoading = isCrossProject && (hubLoading || hubLoadedKey !== hubScopeKey);
 
 	const triggerHubRefresh = useCallback(() => {
 		setHubRefreshTick((tick) => tick + 1);
@@ -124,10 +127,12 @@ export default function TasksPage({
 		if (!isCrossProject) {
 			setCrossSelected(null);
 			setProjectFilter(ALL_PROJECTS);
+			setHubLoadedKey("");
 			return;
 		}
 		const controller = new AbortController();
 		const gen = ++hubFetchGenRef.current;
+		const requestKey = `${crossViewKind}:${lifecycleFilter}`;
 		setHubLoading(true);
 		setHubError(null);
 		hubApi
@@ -140,11 +145,13 @@ export default function TasksPage({
 				if (hubFetchGenRef.current !== gen) return;
 				setHubTasks(res.tasks);
 				setHubProjects(res.projects);
+				setHubLoadedKey(requestKey);
 				setHubError(null);
 			})
 			.catch((err) => {
 				if (err instanceof DOMException && err.name === "AbortError") return;
 				if (hubFetchGenRef.current !== gen) return;
+				setHubLoadedKey(requestKey);
 				setHubError(err instanceof Error ? err.message : "Failed to load tasks across projects");
 			})
 			.finally(() => {
@@ -194,6 +201,9 @@ export default function TasksPage({
 	const { counts: shownCounts } = useTaskCounts(filters, !isCrossProject);
 	const shownTotal = shownCounts?.total ?? null;
 	const [viewTotal, setViewTotal] = useState<number | null>(null);
+	useEffect(() => {
+		setViewTotal(null);
+	}, [isCrossProject, workScope.kind, viewMode]);
 
 	const filteredCrossTasks = useMemo<HubTask[]>(() => {
 		if (!isCrossProject) return [];
@@ -657,7 +667,12 @@ export default function TasksPage({
 					viewMode === "board" ? "pt-3 pb-0" : "py-3",
 				)}
 			>
-				{viewMode !== "board" && lifecycleFilter === "current" && assigneeFilter === ALL_ASSIGNEES && (!isCrossProject || projectFilter === ALL_PROJECTS) && viewTotal === 0 ? (
+				{viewMode !== "board" &&
+				lifecycleFilter === "current" &&
+				assigneeFilter === ALL_ASSIGNEES &&
+				(isCrossProject
+					? projectFilter === ALL_PROJECTS && !hubEffectiveLoading && !hubError && filteredCrossTasks.length === 0
+					: viewTotal === 0) ? (
 					// The board keeps its empty columns (they are drop targets); the header owns "New Task".
 					<div className="flex flex-1 items-center justify-center" data-testid="tasks-empty">
 						<NoRuns
@@ -671,7 +686,7 @@ export default function TasksPage({
 						onTaskClick={handleTaskClick}
 						onChanged={refreshVisibleData}
 						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
-						crossProjectLoading={hubLoading}
+						crossProjectLoading={hubEffectiveLoading}
 						crossProjectError={hubError}
 						onCrossProjectRetry={triggerHubRefresh}
 					/>
@@ -682,7 +697,7 @@ export default function TasksPage({
 						onTaskClick={handleTaskClick}
 						onArchiveSelected={(ids) => void handleBatchArchivePreview(0, SELECTED_ARCHIVE_LABEL, ids)}
 						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
-						crossProjectLoading={hubLoading}
+						crossProjectLoading={hubEffectiveLoading}
 						crossProjectError={hubError}
 						onCrossProjectRetry={triggerHubRefresh}
 					/>
@@ -693,7 +708,7 @@ export default function TasksPage({
 						onTaskClick={handleTaskClick}
 						onNewTask={onNewTask}
 						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
-						crossProjectLoading={hubLoading}
+						crossProjectLoading={hubEffectiveLoading}
 						crossProjectError={hubError}
 						onCrossProjectRetry={triggerHubRefresh}
 					/>

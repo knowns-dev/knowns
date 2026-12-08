@@ -551,20 +551,30 @@ export default function AppShell() {
 			</div>
 		) : null;
 
+	const isWelcomeRoute = location.pathname.startsWith("/welcome");
+
 	return (
 		<ThemeContext.Provider value={{ isDark, toggle: toggleTheme }}>
-			{projectActive === null && (
+			{projectActive === null && !isWelcomeRoute && (
 				<div className="flex flex-1 items-center justify-center min-h-screen">
 					<Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
 				</div>
 			)}
-			{projectActive === false && (
+			{(projectActive === false || isWelcomeRoute) && (
 				<div className="flex min-h-screen flex-col">
 					{updateBanner}
-					<WelcomePage onProjectSelected={() => window.location.reload()} />
+					<WelcomePage
+						onProjectSelected={() => {
+							if (isWelcomeRoute) {
+								void refreshAfterWorkspaceSwitch().then(() => navigate({ to: "/tasks" }));
+							} else {
+								window.location.reload();
+							}
+						}}
+					/>
 				</div>
 			)}
-			{projectActive === true && (
+			{projectActive === true && !isWelcomeRoute && (
 			<SidebarProvider
 				storageKey={SIDEBAR_STORAGE_KEY}
 				defaultCollapsed={sidebarStartsCollapsed}

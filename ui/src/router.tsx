@@ -42,6 +42,12 @@ const inboxRoute = createRoute({
 	component: EmptyRoute,
 });
 
+const welcomeRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/welcome",
+	component: EmptyRoute,
+});
+
 const kanbanRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/kanban",
@@ -180,6 +186,7 @@ const routeTree = rootRoute.addChildren([
 	dashboardRoute,
 	agentsRoute,
 	inboxRoute,
+	welcomeRoute,
 	kanbanRoute,
 	kanbanTaskRoute,
 	tasksRoute,
