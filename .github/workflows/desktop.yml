@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - label: macOS Apple Silicon (.dmg)
-            os: macos-latest
+            os: macos-14
             target: aarch64-apple-darwin
             bundles: dmg
             artifact_name: knowns-desktop-macos-arm64
@@ -37,7 +37,7 @@ jobs:
             herdr_url_var: KNOWNS_HERDR_CORE_URL_MACOS_ARM64
             herdr_sha256_var: KNOWNS_HERDR_CORE_SHA256_MACOS_ARM64
           - label: macOS Intel (.dmg)
-            os: macos-latest
+            os: macos-14
             target: x86_64-apple-darwin
             bundles: dmg
             artifact_name: knowns-desktop-macos-x64
@@ -187,9 +187,11 @@ jobs:
           if-no-files-found: error
 
       - name: Attach installers to published GitHub Release
-        if: github.event_name == 'release' && github.event.action == 'published'
+        if: (github.event_name == 'release' && github.event.action == 'published') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" desktop-artifacts/* --clobber
+          TAG="v${RELEASE_TAG#v}"
+          gh release upload "$TAG" desktop-artifacts/* --clobber
