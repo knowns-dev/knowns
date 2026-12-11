@@ -78,4 +78,38 @@ describe("opt-in RAG semantic search config state", () => {
 		expect(clearedDimensionsPatch.provider).toBe("api");
 		expect("dimensions" in clearedDimensionsPatch).toBe(false);
 	});
+
+	test("auto-disables legacy Ollama/Qdrant/local configs and strips legacy fields on re-enable", () => {
+		const legacyState = ragStateFromConfig({
+			semanticSearch: {
+				enabled: true,
+				provider: "ollama",
+				model: "qwen3-embedding:0.6b",
+				dimensions: 1024,
+				vectorStore: { backend: "qdrant", mode: "managed" },
+			} as never,
+		});
+		expect(legacyState.enabled).toBe(false);
+		expect(legacyState.model).toBe("");
+
+		const reenabled = buildSemanticSearchPatch(
+			{
+				enabled: true,
+				provider: "ollama",
+				huggingFaceId: "Xenova/gte-small",
+				vectorStore: { backend: "qdrant", mode: "managed" },
+			} as never,
+			{
+				enabled: true,
+				apiBase: "https://api.openai.com/v1",
+				apiKey: "$OPENAI_API_KEY",
+				model: "text-embedding-3-small",
+				dimensions: "1536",
+			},
+		) as Record<string, unknown>;
+		expect(reenabled.enabled).toBe(true);
+		expect(reenabled.provider).toBe("api");
+		expect("vectorStore" in reenabled).toBe(false);
+		expect("huggingFaceId" in reenabled).toBe(false);
+	});
 });

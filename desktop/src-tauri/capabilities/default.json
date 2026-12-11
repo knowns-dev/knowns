@@ -12,6 +12,18 @@
   "permissions": [
     "core:default",
     "dialog:default",
-    "opener:default"
+    "opener:default",
+    "allow-get-desktop-info",
+    "allow-get-desktop-settings",
+    "allow-update-desktop-settings",
+    "allow-pick-project-folder",
+    "allow-update-recent-projects",
+    "allow-update-tray-status",
+    "allow-check-for-updates",
+    "allow-install-app-update",
+    "allow-cancel-app-update",
+    "allow-open-logs-folder",
+    "allow-restart-mcp-sessions",
+    "allow-open-external-url"
   ]
 }

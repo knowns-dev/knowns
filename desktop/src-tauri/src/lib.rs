@@ -1,25 +1,35 @@
 pub mod commands;
+pub mod settings;
 pub mod sidecar;
 pub mod sync;
 pub mod tray;
 pub mod update;
 
 use commands::RecentProject;
+use settings::DesktopSettings;
 use sidecar::SidecarManager;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{AppHandle, Manager, RunEvent, Url, WindowEvent};
+use tray::TrayRuntimeStatus;
+use update::UpdateCheckResult;
 
 pub struct AppState {
     pub sidecar: Mutex<Option<SidecarManager>>,
     pub server_url: Mutex<String>,
     pub synced_binary_path: Mutex<String>,
+    pub cli_sync_status: Mutex<String>,
     pub herdr_core_available: AtomicBool,
     pub app_version: String,
     pub is_quitting: AtomicBool,
     pub recent_projects: Mutex<Vec<RecentProject>>,
+    pub tray_status: Mutex<TrayRuntimeStatus>,
+    pub desktop_settings: Mutex<DesktopSettings>,
+    pub latest_update: Mutex<Option<UpdateCheckResult>>,
+    pub update_in_progress: AtomicBool,
+    pub update_cancel_flag: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -28,10 +38,16 @@ impl AppState {
             sidecar: Mutex::new(None),
             server_url: Mutex::new(String::new()),
             synced_binary_path: Mutex::new(String::new()),
+            cli_sync_status: Mutex::new(String::new()),
             herdr_core_available: AtomicBool::new(false),
             app_version,
             is_quitting: AtomicBool::new(false),
             recent_projects: Mutex::new(Vec::new()),
+            tray_status: Mutex::new(TrayRuntimeStatus::default()),
+            desktop_settings: Mutex::new(settings::load_settings()),
+            latest_update: Mutex::new(None),
+            update_in_progress: AtomicBool::new(false),
+            update_cancel_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -97,6 +113,7 @@ fn spawn_sidecar_bootstrap(app: AppHandle) {
             Ok(manager) => {
                 let server_url = manager.server_url().to_string();
                 let synced_path = manager.synced_binary_path().to_string_lossy().into_owned();
+                let cli_sync_status = manager.cli_sync_status().to_string();
                 let herdr_core_available = manager.herdr_core_bin().is_some();
 
                 let state = app.state::<AppState>();
@@ -110,6 +127,9 @@ fn spawn_sidecar_bootstrap(app: AppHandle) {
                 }
                 if let Ok(mut guard) = state.synced_binary_path.lock() {
                     *guard = synced_path;
+                }
+                if let Ok(mut guard) = state.cli_sync_status.lock() {
+                    *guard = cli_sync_status;
                 }
                 state
                     .herdr_core_available
@@ -156,26 +176,52 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_desktop_info,
+            commands::get_desktop_settings,
+            commands::update_desktop_settings,
             commands::pick_project_folder,
             commands::update_recent_projects,
+            commands::update_tray_status,
             commands::check_for_updates,
+            commands::install_app_update,
+            commands::cancel_app_update,
+            commands::open_logs_folder,
+            commands::restart_mcp_sessions,
             commands::open_external_url,
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<AppState>();
-                    if !state.is_quitting.load(Ordering::SeqCst) {
+                    let close_to_tray = state
+                        .desktop_settings
+                        .lock()
+                        .map(|g| g.close_to_tray)
+                        .unwrap_or(true);
+                    if !state.is_quitting.load(Ordering::SeqCst) && close_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                    } else if !state.is_quitting.load(Ordering::SeqCst) {
+                        state.is_quitting.store(true, Ordering::SeqCst);
+                        state.shutdown_sidecar();
                     }
                 }
             }
         })
         .setup(|app| {
             let version = app.package_info().version.to_string();
-            app.manage(AppState::new(version));
+            let state = AppState::new(version);
+            let start_minimized = state
+                .desktop_settings
+                .lock()
+                .map(|g| g.start_minimized)
+                .unwrap_or(false);
+            app.manage(state);
             tray::setup_tray(app.handle())?;
+            if start_minimized {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
             spawn_sidecar_bootstrap(app.handle().clone());
             Ok(())
         });

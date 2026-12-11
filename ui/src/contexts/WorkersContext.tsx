@@ -249,6 +249,10 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 	}, [refresh]);
 
 	useSSEEvent("workers:updated", scheduleRefresh, [scheduleRefresh]);
+	// External CLI / MCP worker launches mutate the linked task file on disk; refreshing here
+	// attaches the server's lazy herdr-core stream immediately so live badges & tray counts appear.
+	useSSEEvent("tasks:updated", scheduleRefresh, [scheduleRefresh]);
+	useSSEEvent("tasks:refresh", scheduleRefresh, [scheduleRefresh]);
 
 	useSSEEvent(
 		"worker:auto-started",

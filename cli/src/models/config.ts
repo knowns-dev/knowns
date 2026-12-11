@@ -214,9 +214,28 @@ function mergeVectorStoreSettings(
 }
 
 /**
+ * Identifies pre-v0.37 semanticSearch configs tied to retired managed Qdrant / Ollama / local
+ * ONNX pipelines. Treated as disabled automatically so upgraded repos fall back cleanly to
+ * zero-dependency BM25 + graph search without failing background indexing jobs until the user
+ * explicitly re-enables OpenAI-compatible API RAG.
+ */
+export function isLegacySemanticSearchConfig(s: SemanticSearchSettings | undefined): boolean {
+  if (!s) return false;
+  const provider = (s.provider ?? "").trim().toLowerCase();
+  const backend = (s.vectorStore?.backend ?? "").trim().toLowerCase();
+  return (
+    provider === "ollama" ||
+    provider === "local" ||
+    backend === "qdrant" ||
+    Boolean(s.huggingFaceId && s.huggingFaceId.trim() !== "")
+  );
+}
+
+/**
  * ResolveSemanticVectorStore: env override > project config > global settings > defaults.
  * Embedded SQLite (`.knowns/.search/index.db`) is the only active vector store backend; legacy
- * `"qdrant"` entries in older config files normalize to `"sqlite"`.
+ * Ollama / local / Qdrant configs are automatically treated as disabled so users opt back in
+ * explicitly via Settings or `knowns provider add`.
  */
 export function resolveSemanticVectorStore(
   project: SemanticSearchSettings | undefined,
@@ -226,10 +245,19 @@ export function resolveSemanticVectorStore(
   const get = (k: string) => (lookup(k) ?? "").trim();
   const vs = defaultSemanticVectorStoreSettings();
 
+  const effectiveSource = project ?? global;
+  const legacyDisabled = isLegacySemanticSearchConfig(effectiveSource);
+
   let enabled = false;
   let optedOut = false;
-  if (project) enabled = project.enabled ?? false;
-  else if (global) enabled = global.enabled ?? false;
+  if (legacyDisabled) {
+    enabled = false;
+    optedOut = true;
+  } else if (project) {
+    enabled = project.enabled ?? false;
+  } else if (global) {
+    enabled = global.enabled ?? false;
+  }
 
   if (project && !(project.enabled ?? false)) optedOut = true;
   else if (!project && global && !(global.enabled ?? false)) optedOut = true;

@@ -280,17 +280,144 @@ function renderRetry(
   return out;
 }
 
+export interface StopMcpResult {
+  stopped: number[];
+  stillRunning: number[];
+}
+
+export interface StopMcpDeps {
+  loadClients?: () => Array<{ clientKind: string; pid?: number }>;
+  isAlive?: (pid: number) => boolean;
+  kill?: (pid: number, signal?: NodeJS.Signals) => void;
+  selfPid?: number;
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Gracefully terminates active `knowns mcp` server processes registered in runtime leases.
+ * Host AI tools (Claude Code, Cursor, Antigravity, Codex) respawn the MCP server automatically
+ * on the next tool call using the newly installed CLI binary, and Windows releases `.exe` locks.
+ */
+export async function stopMcpClients(deps: StopMcpDeps = {}): Promise<StopMcpResult> {
+  const q = await import("../../runtime/queue.ts");
+  const clients = deps.loadClients ? deps.loadClients() : q.loadStatus().clients;
+  const isAlive = deps.isAlive ?? q.isProcessAlive;
+  const kill =
+    deps.kill ??
+    ((pid: number, signal?: NodeJS.Signals) => {
+      if (process.platform === "win32") process.kill(pid);
+      else process.kill(pid, signal ?? "SIGTERM");
+    });
+  const selfPid = deps.selfPid ?? process.pid;
+  const timeoutMs = deps.timeoutMs ?? 3000;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  const pids = new Set<number>();
+  for (const c of clients) {
+    if (c.clientKind !== "mcp") continue;
+    if (typeof c.pid !== "number" || !Number.isInteger(c.pid) || c.pid <= 0 || c.pid === selfPid) {
+      continue;
+    }
+    if (isAlive(c.pid)) pids.add(c.pid);
+  }
+  if (pids.size === 0) return { stopped: [], stillRunning: [] };
+
+  const signaled: number[] = [];
+  for (const pid of pids) {
+    try {
+      kill(pid, "SIGTERM");
+      signaled.push(pid);
+    } catch {
+      // Process may have exited between check and signal.
+    }
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signaled.every((pid) => !isAlive(pid))) break;
+    await sleep(50);
+  }
+
+  const stopped: number[] = [];
+  const stillRunning: number[] = [];
+  for (const pid of signaled) {
+    if (isAlive(pid)) stillRunning.push(pid);
+    else stopped.push(pid);
+  }
+  return { stopped, stillRunning };
+}
+
 const stop = defineCommand({
   use: "stop",
-  short: "Request the shared runtime to shut down gracefully",
+  short: "Request the shared runtime (and optionally active MCP sessions) to shut down gracefully",
+  flags: [
+    {
+      type: "bool",
+      name: "mcp",
+      usage: "Stop active knowns MCP server processes so AI tools reload the latest CLI binary",
+      default: false,
+    },
+    {
+      type: "bool",
+      name: "all",
+      usage: "Stop both active MCP server processes and the shared runtime daemon",
+      default: false,
+    },
+  ],
   async run(ctx) {
     const q = await import("../../runtime/queue.ts");
-    if (!q.isRunning()) {
-      ctx.print("Runtime is not running.\n");
+    const stopAll = ctx.flags.bool("all");
+    const stopMcp = stopAll || ctx.flags.bool("mcp");
+    const stopDaemon = stopAll || !stopMcp;
+
+    let mcpResult: StopMcpResult | undefined;
+    if (stopMcp) {
+      mcpResult = await stopMcpClients();
+    }
+
+    let daemonStopped = false;
+    let daemonWasRunning = false;
+    if (stopDaemon) {
+      daemonWasRunning = q.isRunning();
+      if (daemonWasRunning) {
+        q.requestShutdown(10_000);
+        daemonStopped = true;
+      }
+    }
+
+    if (ctx.json) {
+      ctx.printJSON({
+        ...(stopDaemon ? { daemon: { wasRunning: daemonWasRunning, stopped: daemonStopped } } : {}),
+        ...(mcpResult ? { mcp: mcpResult } : {}),
+      });
       return;
     }
-    q.requestShutdown(10_000);
-    ctx.print("Runtime stopped.\n");
+
+    if (mcpResult) {
+      if (mcpResult.stopped.length === 0 && mcpResult.stillRunning.length === 0) {
+        ctx.print("No active MCP server processes found.\n");
+      } else {
+        if (mcpResult.stopped.length > 0) {
+          ctx.print(
+            `Stopped ${mcpResult.stopped.length} MCP server process(es) (PID: ${mcpResult.stopped.join(", ")}).\n`,
+          );
+        }
+        if (mcpResult.stillRunning.length > 0) {
+          ctx.print(
+            `${StyleWarning.render("Warning:")} ${mcpResult.stillRunning.length} MCP process(es) did not exit within timeout (PID: ${mcpResult.stillRunning.join(", ")}).\n`,
+          );
+        }
+      }
+    }
+
+    if (stopDaemon) {
+      if (!daemonWasRunning) {
+        ctx.print("Runtime is not running.\n");
+      } else {
+        ctx.print("Runtime stopped.\n");
+      }
+    }
   },
 });
 

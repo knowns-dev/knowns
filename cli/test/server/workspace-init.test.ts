@@ -377,7 +377,11 @@ describe("POST /api/workspaces/init", () => {
     expect(existsSync(join(noAgentsDir, ".knowns", ".gitignore"))).toBe(false);
 
     // Blocked directories MUST STILL be rejected even with createIfMissing=true!
-    for (const blocked of [join(fakeHome, "Desktop"), fakeHome, "/etc/knowns-blocked-test"]) {
+    const blockedSystemPath =
+      process.platform === "win32"
+        ? "C:\\Windows\\knowns-blocked-test"
+        : "/etc/knowns-blocked-test";
+    for (const blocked of [join(fakeHome, "Desktop"), fakeHome, blockedSystemPath]) {
       const badRes = await postInit(server, {
         path: blocked,
         createIfMissing: true,

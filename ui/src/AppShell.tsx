@@ -20,6 +20,7 @@ import {
 	WorkerProfilesDialog,
 } from "./components/organisms";
 import { WorkspacePicker } from "./components/organisms/WorkspacePicker";
+import { DesktopUpdateDialog } from "./components/organisms/DesktopUpdateDialog";
 import { WelcomePage } from "./pages/WelcomePage";
 import { ErrorBoundary } from "./components/atoms";
 import { HeaderTimeTracker } from "./components/molecules";
@@ -33,13 +34,19 @@ import { useConfig } from "./contexts/ConfigContext";
 import { useGlobalTask } from "./contexts/GlobalTaskContext";
 import { useHub } from "./contexts/HubContext";
 import { useUiMode } from "./contexts/UiModeContext";
+import { useWorkersOptional } from "./contexts/WorkersContext";
 import {
 	checkForUpdates,
+	getDesktopSettings,
 	hasTauriIpc,
+	listenOpenUpdateDialog,
 	listenSwitchProject,
-	openExternalUrl,
+	listenTrayNavigate,
+	listenUpdateCheckResult,
 	pickProjectFolder,
+	updateDesktopSettings,
 	updateRecentProjects,
+	updateTrayStatus,
 	type UpdateCheckResult,
 } from "./lib/desktop";
 import {
@@ -180,6 +187,8 @@ export default function AppShell() {
 	const [serverVersion, setServerVersion] = useState<string>("");
 	const [desktopUpdate, setDesktopUpdate] = useState<UpdateCheckResult | null>(null);
 	const [updateDismissed, setUpdateDismissed] = useState(false);
+	const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+	const workersCtx = useWorkersOptional();
 	const [showCreateForm, setShowCreateForm] = useState(false);
 	const [tasksRefreshTrigger, setTasksRefreshTrigger] = useState(0);
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
@@ -363,19 +372,91 @@ export default function AppShell() {
 		};
 	}, [isDesktop, switchProject, refreshProjectStatus, refreshAfterWorkspaceSwitch]);
 
-	// Non-blocking startup update check in Desktop mode (silent on offline or error).
+	// Sync live worker counts & active project to the Desktop Menu Bar / System Tray.
+	useEffect(() => {
+		if (!isDesktop) return;
+		const runningWorkers = workersCtx?.counts.running ?? 0;
+		const attentionWorkers = workersCtx?.counts.waitingApproval ?? 0;
+		const activeName = activeProject?.name || config.name || null;
+		void updateTrayStatus({
+			runningWorkers,
+			attentionWorkers,
+			activeProject: activeName,
+		});
+	}, [isDesktop, workersCtx?.counts.running, workersCtx?.counts.waitingApproval, activeProject?.name, config.name]);
+
+	// Listen for Tray navigation & update check / dialog events.
+	useEffect(() => {
+		if (!isDesktop) return;
+		let active = true;
+		const unsubs: Array<() => void> = [];
+
+		void Promise.all([
+			listenTrayNavigate(({ path }) => {
+				if (!active) return;
+				void navigateTo(path);
+			}),
+			listenOpenUpdateDialog((payload) => {
+				if (!active) return;
+				if (payload?.hasUpdate) {
+					setDesktopUpdate(payload);
+					setUpdateDismissed(false);
+				}
+				setUpdateDialogOpen(true);
+			}),
+			listenUpdateCheckResult((result) => {
+				if (!active) return;
+				if (result.hasUpdate) {
+					setDesktopUpdate(result);
+					setUpdateDismissed(false);
+				} else {
+					toast.success("Knowns Desktop is up to date", {
+						description: result.currentVersion ? `Running v${result.currentVersion}` : undefined,
+					});
+				}
+			}),
+		]).then((fns) => {
+			if (!active) {
+				for (const fn of fns) fn();
+			} else {
+				unsubs.push(...fns);
+			}
+		});
+
+		return () => {
+			active = false;
+			for (const fn of unsubs) fn();
+		};
+	}, [isDesktop]);
+
+	// Non-blocking startup & periodic (4h) update check in Desktop mode, honoring autoCheckUpdates & skippedVersion.
 	useEffect(() => {
 		if (!isDesktop) return;
 		let cancelled = false;
-		void checkForUpdates()
-			.then((result) => {
-				if (!cancelled && result.hasUpdate) {
-					setDesktopUpdate(result);
-				}
-			})
-			.catch(() => {});
+
+		const runBackgroundCheck = async () => {
+			try {
+				const prefs = await getDesktopSettings();
+				if (cancelled || !prefs.autoCheckUpdates) return;
+				const result = await checkForUpdates();
+				if (cancelled || !result.hasUpdate) return;
+				const latestClean = (result.latestVersion ?? "").replace(/^v/, "");
+				const skippedClean = (prefs.skippedVersion ?? "").replace(/^v/, "");
+				if (skippedClean && latestClean && skippedClean === latestClean) return;
+				setDesktopUpdate(result);
+			} catch {
+				// Silent on offline or error.
+			}
+		};
+
+		void runBackgroundCheck();
+		const intervalId = window.setInterval(() => {
+			void runBackgroundCheck();
+		}, 4 * 60 * 60 * 1000);
+
 		return () => {
 			cancelled = true;
+			window.clearInterval(intervalId);
 		};
 	}, [isDesktop]);
 
@@ -607,16 +688,14 @@ export default function AppShell() {
 					<span className="truncate font-medium">
 						Update available: Knowns {desktopUpdate.latestVersion ? `v${desktopUpdate.latestVersion.replace(/^v/, "")}` : "new release"}
 					</span>
-					{desktopUpdate.releaseUrl && (
-						<button
-							type="button"
-							onClick={() => void openExternalUrl(desktopUpdate.releaseUrl as string)}
-							className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
-						>
-							Download
-							<ArrowUpRight className="h-3 w-3" />
-						</button>
-					)}
+					<button
+						type="button"
+						onClick={() => setUpdateDialogOpen(true)}
+						className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
+					>
+						{desktopUpdate.canAutoInstall ? "Install update" : "View release"}
+						<ArrowUpRight className="h-3 w-3" />
+					</button>
 				</div>
 				<button
 					type="button"
@@ -641,9 +720,14 @@ export default function AppShell() {
 				</div>
 			)}
 			{showWelcome && (
-				<div className="flex min-h-screen flex-col">
-					{updateBanner}
+				<div className="flex h-dvh flex-col overflow-hidden">
 					<WelcomePage
+						updateAvailableVersion={
+							desktopUpdate?.hasUpdate && !updateDismissed
+								? (desktopUpdate.latestVersion ?? null)
+								: null
+						}
+						onOpenUpdate={() => setUpdateDialogOpen(true)}
 						onBack={
 							(projectActive === true || onboardingSkipped) && isWelcomeRoute
 								? () => {
@@ -810,6 +894,15 @@ export default function AppShell() {
 				<WorkerProfilesDialog />
 			</SidebarProvider>
 			)}
+			<DesktopUpdateDialog
+				open={updateDialogOpen}
+				onOpenChange={setUpdateDialogOpen}
+				update={desktopUpdate}
+				onSkipVersion={(ver) => {
+					setUpdateDismissed(true);
+					void updateDesktopSettings({ skippedVersion: ver }).catch(() => {});
+				}}
+			/>
 			<Toaster />
 		</ThemeContext.Provider>
 	);

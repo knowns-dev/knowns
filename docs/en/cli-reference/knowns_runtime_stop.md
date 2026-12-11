@@ -1,12 +1,19 @@
 # knowns runtime stop
 
-Request the shared runtime to shut down gracefully
+Request the shared runtime (and optionally active MCP sessions) to shut down gracefully
 
 ## Usage
 
 ```
-knowns runtime stop
+knowns runtime stop [flags]
 ```
+
+## Flags
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--all` | `bool` | — | Stop both active MCP server processes and the shared runtime daemon |
+| `--mcp` | `bool` | — | Stop active knowns MCP server processes so AI tools reload the latest CLI binary |
 
 ## Inherited flags
 

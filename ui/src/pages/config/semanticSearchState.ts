@@ -16,17 +16,32 @@ export const DEFAULT_RAG_STATE: RagConfigState = {
 	dimensions: "",
 };
 
-/** Reads opt-in RAG settings from project config, defaulting to disabled (OFF). */
+/** Legacy pre-v0.37 configs (Ollama, local ONNX, managed Qdrant) auto-disable until explicitly re-enabled. */
+export function isLegacySemanticConfig(semantic: Config["semanticSearch"]): boolean {
+	if (!semantic) return false;
+	const raw = semantic as Record<string, unknown>;
+	const provider = typeof raw.provider === "string" ? raw.provider.trim().toLowerCase() : "";
+	const vectorStore = raw.vectorStore as Record<string, unknown> | undefined;
+	const backend = typeof vectorStore?.backend === "string" ? vectorStore.backend.trim().toLowerCase() : "";
+	const hf = typeof raw.huggingFaceId === "string" ? raw.huggingFaceId.trim() : "";
+	return provider === "ollama" || provider === "local" || backend === "qdrant" || hf !== "";
+}
+
+/** Reads opt-in RAG settings from project config, defaulting to disabled (OFF) including legacy Ollama/Qdrant configs. */
 export function ragStateFromConfig(config: Config): RagConfigState {
 	const semantic = config.semanticSearch;
 	if (!semantic) return { ...DEFAULT_RAG_STATE };
+	const legacy = isLegacySemanticConfig(semantic);
 	return {
-		enabled: semantic.enabled === true,
+		enabled: !legacy && semantic.enabled === true,
 		apiBase: typeof semantic.apiBase === "string" ? semantic.apiBase : "",
 		apiKey: typeof semantic.apiKey === "string" ? semantic.apiKey : "",
-		model: typeof semantic.model === "string" ? semantic.model : "",
+		model: legacy ? "" : typeof semantic.model === "string" ? semantic.model : "",
 		dimensions:
-			typeof semantic.dimensions === "number" && Number.isInteger(semantic.dimensions) && semantic.dimensions > 0
+			!legacy &&
+			typeof semantic.dimensions === "number" &&
+			Number.isInteger(semantic.dimensions) &&
+			semantic.dimensions > 0
 				? String(semantic.dimensions)
 				: "",
 	};
@@ -51,8 +66,15 @@ export function buildSemanticSearchPatch(
 	const apiKey = next.apiKey.trim();
 	const model = next.model.trim();
 
+	const cleanCurrent = { ...(current ?? {}) } as Record<string, unknown>;
+	delete cleanCurrent.huggingFaceId;
+	const vs = cleanCurrent.vectorStore as Record<string, unknown> | undefined;
+	if (typeof vs?.backend === "string" && vs.backend.toLowerCase() === "qdrant") {
+		delete cleanCurrent.vectorStore;
+	}
+
 	const patch: NonNullable<Config["semanticSearch"]> = {
-		...(current ?? {}),
+		...cleanCurrent,
 		enabled: next.enabled,
 		provider: "api",
 		apiBase,

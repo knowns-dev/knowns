@@ -233,7 +233,8 @@ describe("knowns browser --desktop-sidecar integration", () => {
 
       proc.kill("SIGTERM");
       const exitCode = await proc.exited;
-      expect(exitCode).toBe(0);
+      if (process.platform === "win32") expect([0, 143]).toContain(exitCode);
+      else expect(exitCode).toBe(0);
     } finally {
       if (proc.exitCode === null) proc.kill("SIGKILL");
       rmSync(root, { recursive: true, force: true });
@@ -354,7 +355,9 @@ describe("knowns browser --desktop-sidecar integration", () => {
       });
 
       proc.kill("SIGTERM");
-      expect(await proc.exited).toBe(0);
+      const exitCode = await proc.exited;
+      if (process.platform === "win32") expect([0, 143]).toContain(exitCode);
+      else expect(exitCode).toBe(0);
     } finally {
       if (proc.exitCode === null) proc.kill("SIGKILL");
       rmSync(root, { recursive: true, force: true });

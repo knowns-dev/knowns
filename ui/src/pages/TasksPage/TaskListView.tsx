@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, Columns3, FileText, Search } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Archive, Columns3, FileText } from "lucide-react";
 import type { Task } from "@/ui/models/task";
 import type { SortRule } from "@/ui/components/ui/knowns/data-table/table-utils";
 import { Button } from "@/ui/components/ui/knowns/button";
-import { Input } from "@/ui/components/ui/knowns/input";
 import { Menu, type MenuItem, type MenuSection } from "@/ui/components/ui/knowns/menu";
 import { SegmentedControl } from "@/ui/components/ui/knowns/segmented-control";
 import {
@@ -17,7 +17,6 @@ import { ListTail } from "@/ui/components/molecules/ListTail";
 import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
 import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
-import { useDebouncedValue } from "@/ui/hooks/useDebouncedValue";
 import type { HubTask, TaskFilters } from "@/ui/api/client";
 import { sortCrossProjectTasks } from "@/ui/components/organisms/specInspectorHelpers";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
@@ -44,6 +43,8 @@ interface TaskListViewProps {
 	crossProjectLoading?: boolean;
 	crossProjectError?: string | null;
 	onCrossProjectRetry?: () => void;
+	/** Optional portal container in the shared filter bar so view controls sit on the same row. */
+	controlsSlot?: HTMLDivElement | null;
 }
 
 type Grouping = "flat" | "status";
@@ -138,6 +139,7 @@ export function TaskListView({
 	crossProjectLoading = false,
 	crossProjectError = null,
 	onCrossProjectRetry,
+	controlsSlot,
 }: TaskListViewProps) {
 	const { config } = useConfig();
 	const isCrossProject = crossProjectTasks !== undefined;
@@ -147,8 +149,6 @@ export function TaskListView({
 	const [density, setDensity] = useState<Density>(() =>
 		readStored(DENSITY_STORAGE_KEY, ["compact", "default", "comfortable"] as const, "default"),
 	);
-	const [query, setQuery] = useState("");
-	const searchTerm = useDebouncedValue(query.trim(), 250);
 	const [sort, setSort] = useState<SortRule[]>(DEFAULT_SORT);
 	const [hidden, setHidden] = useState<Set<string>>(() => new Set(DEFAULT_LIST_HIDDEN_COLUMNS));
 	const [selected, setSelected] = useState<string[]>([]);
@@ -160,11 +160,12 @@ export function TaskListView({
 
 	// Search, sort, grouping and the page's filters all run on the server; this view only holds the
 	// pages it has fetched so far and asks for the next one as the scroll nears the end.
-	const baseFilters = useMemo<TaskFilters>(
-		() => ({ ...filters, ...(searchTerm ? { query: searchTerm } : {}) }),
-		[filters, searchTerm],
+	const baseFilters = filters;
+	const visibleStatuses = useMemo(
+		() => (baseFilters.status ? statuses.filter((s) => s === baseFilters.status) : statuses),
+		[statuses, baseFilters.status],
 	);
-	const keys = useMemo(() => (grouping === "status" ? statuses : [""]), [grouping, statuses]);
+	const keys = useMemo(() => (grouping === "status" ? visibleStatuses : [""]), [grouping, visibleStatuses]);
 	const filtersFor = useCallback(
 		(key: string): TaskFilters => (key ? { ...baseFilters, status: key } : baseFilters),
 		[baseFilters],
@@ -175,20 +176,9 @@ export function TaskListView({
 
 	const filteredSortedCrossTasks = useMemo<HubTask[]>(() => {
 		if (!crossProjectTasks) return [];
-		const needle = searchTerm.toLowerCase();
-		const matching = needle
-			? crossProjectTasks.filter(
-					(t) =>
-						t.id.toLowerCase().includes(needle) ||
-						t.title.toLowerCase().includes(needle) ||
-						t.projectName.toLowerCase().includes(needle) ||
-						(t.assignee ?? "").toLowerCase().includes(needle) ||
-						(t.labels ?? []).some((label) => label.toLowerCase().includes(needle)),
-				)
-			: crossProjectTasks;
 		const rule = sort[0] ?? DEFAULT_SORT[0];
-		return sortCrossProjectTasks(matching, rule?.id ?? "updated", rule?.desc ?? true, statuses);
-	}, [crossProjectTasks, searchTerm, sort, statuses]);
+		return sortCrossProjectTasks(crossProjectTasks, rule?.id ?? "updated", rule?.desc ?? true, statuses);
+	}, [crossProjectTasks, sort, statuses]);
 
 	const statusColumnVisible = !hidden.has("status");
 
@@ -397,7 +387,7 @@ export function TaskListView({
 		? Boolean(crossProjectError && all.length === 0)
 		: keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
 	// A failed first page is not an empty project: report "unknown" so the page shows the error, not "No Tasks yet".
-	useEffect(() => onTotal?.(failed || searchTerm ? null : emptyTotal), [emptyTotal, failed, searchTerm, onTotal]);
+	useEffect(() => onTotal?.(failed || filters.query ? null : emptyTotal), [emptyTotal, failed, filters.query, onTotal]);
 
 	// Keep the selection to Tasks that still exist (archived rows leave the list).
 	const settled = isCrossProject ? true : keys.every((k) => feeds.column(k).status === "ready");
@@ -434,7 +424,7 @@ export function TaskListView({
 	);
 	const empty = (
 		<span>
-			{searchTerm || Object.keys(filters).length > 0
+			{Object.keys(filters).length > 0
 				? "No Tasks match the current filters."
 				: "No Tasks yet."}
 		</span>
@@ -466,61 +456,57 @@ export function TaskListView({
 		"[&>div:first-child]:px-3.5 [&>div:first-child]:py-2.5",
 	);
 
+	const viewControls = (
+		<>
+			{!isCrossProject && selected.length > 0 && (
+				<Button
+					size="sm"
+					variant="secondary"
+					icon={<Archive className="size-3.5" />}
+					onClick={() => onArchiveSelected(selected)}
+				>
+					Archive {selected.length} selected
+				</Button>
+			)}
+			<SegmentedControl
+				size="sm"
+				aria-label="Group Tasks"
+				options={GROUP_OPTIONS}
+				value={grouping}
+				onValueChange={changeGrouping}
+			/>
+			<Menu
+				aria-label="Columns and display"
+				align="end"
+				items={displayMenuSections}
+				onSelect={(item) => {
+					if (item.id.startsWith(DENSITY_PREFIX)) {
+						changeDensity(item.id.slice(DENSITY_PREFIX.length) as Density);
+						return;
+					}
+					setHidden((current) => {
+						const next = new Set(current);
+						if (next.has(item.id)) next.delete(item.id);
+						else next.add(item.id);
+						return next;
+					});
+				}}
+				trigger={
+					<Button size="sm" variant="secondary" icon={<Columns3 className="size-3.5" />}>
+						Columns
+					</Button>
+				}
+			/>
+		</>
+	);
+
 	return (
 		<div className="flex h-full min-h-0 flex-col gap-2.5" data-testid="task-list-view">
-			<div className="flex flex-wrap items-center gap-2">
-				<span className="w-full max-w-full sm:w-64">
-					<Input
-						size="sm"
-						type="search"
-						icon={<Search className="size-3.5" />}
-						placeholder="Search Tasks"
-						aria-label="Search Tasks"
-						value={query}
-						onChange={(event) => setQuery(event.target.value)}
-					/>
-				</span>
-				<span className="flex-1" />
-				{!isCrossProject && selected.length > 0 && (
-					<Button
-						size="sm"
-						variant="secondary"
-						icon={<Archive className="size-3.5" />}
-						onClick={() => onArchiveSelected(selected)}
-					>
-						Archive {selected.length} selected
-					</Button>
-				)}
-				<SegmentedControl
-					size="sm"
-					aria-label="Group Tasks"
-					options={GROUP_OPTIONS}
-					value={grouping}
-					onValueChange={changeGrouping}
-				/>
-				<Menu
-					aria-label="Columns and display"
-					align="end"
-					items={displayMenuSections}
-					onSelect={(item) => {
-						if (item.id.startsWith(DENSITY_PREFIX)) {
-							changeDensity(item.id.slice(DENSITY_PREFIX.length) as Density);
-							return;
-						}
-						setHidden((current) => {
-							const next = new Set(current);
-							if (next.has(item.id)) next.delete(item.id);
-							else next.add(item.id);
-							return next;
-						});
-					}}
-					trigger={
-						<Button size="sm" variant="secondary" icon={<Columns3 className="size-3.5" />}>
-							Columns
-						</Button>
-					}
-				/>
-			</div>
+			{controlsSlot ? (
+				createPortal(viewControls, controlsSlot)
+			) : (
+				<div className="flex flex-wrap items-center justify-end gap-2">{viewControls}</div>
+			)}
 
 			<div
 				className="min-h-0 flex-1 overflow-auto"

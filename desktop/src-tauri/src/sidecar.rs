@@ -78,7 +78,19 @@ pub struct SidecarManager {
     inner: Mutex<Option<RunningSidecar>>,
     server_url: String,
     synced_binary_path: PathBuf,
+    cli_sync_status: String,
     herdr_core_bin: Option<PathBuf>,
+}
+
+fn format_sync_status(status: &sync::SyncStatus) -> String {
+    match status {
+        sync::SyncStatus::Synced => "synced".to_string(),
+        sync::SyncStatus::UpToDate => "up_to_date".to_string(),
+        sync::SyncStatus::SkippedNewerInstalled { installed, .. } => {
+            format!("newer_installed:{installed}")
+        }
+        sync::SyncStatus::SkippedLocked { .. } => "locked".to_string(),
+    }
 }
 
 impl SidecarManager {
@@ -96,13 +108,16 @@ impl SidecarManager {
         let sidecar_bin = locate_sidecar_binary(exe_dir, resource_dir)?;
         let sync_outcome =
             sync::sync_binary(&sidecar_bin, app_version).map_err(SidecarError::SyncFailed)?;
+        let cli_sync_status = format_sync_status(&sync_outcome.status);
         let herdr_core_bin = resolve_herdr_core_binary(exe_dir, resource_dir);
-        Self::spawn_and_wait_with_herdr_core(
+        let mut mgr = Self::spawn_and_wait_with_herdr_core(
             &sidecar_bin,
             sync_outcome.path,
             herdr_core_bin,
             STARTUP_TIMEOUT,
-        )
+        )?;
+        mgr.cli_sync_status = cli_sync_status;
+        Ok(mgr)
     }
 
     /// Lower-level startup entry point used by tests (without bundled `herdr-core`).
@@ -206,6 +221,7 @@ impl SidecarManager {
             })),
             server_url,
             synced_binary_path,
+            cli_sync_status: "synced".to_string(),
             herdr_core_bin,
         })
     }
@@ -216,6 +232,10 @@ impl SidecarManager {
 
     pub fn synced_binary_path(&self) -> &Path {
         &self.synced_binary_path
+    }
+
+    pub fn cli_sync_status(&self) -> &str {
+        &self.cli_sync_status
     }
 
     pub fn herdr_core_bin(&self) -> Option<&Path> {

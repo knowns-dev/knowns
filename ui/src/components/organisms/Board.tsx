@@ -1,6 +1,7 @@
 // The Tasks board, on Knowns UI's KanbanBoard: keyboard and touch drag that saves status and order,
 // swimlanes per assignee that reassign, quick add, canonical 5-status columns, and compact 3-row cards.
 import { useCallback, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Columns3 } from "lucide-react";
 import type { Task, TaskStatus } from "@/ui/models/task";
 import { cn } from "@/ui/lib/utils";
@@ -17,6 +18,7 @@ import { toast } from "../ui/sonner";
 import { useIsMobile } from "../../hooks/useMobile";
 import { Button } from "../ui/button";
 import { Menu, type MenuItem, type MenuSection } from "../ui/knowns/menu";
+import { SegmentedControl } from "../ui/knowns/segmented-control";
 import { KanbanBoard } from "../ui/knowns/kanban/kanban-board";
 import type {
 	KanbanCard,
@@ -31,6 +33,7 @@ import {
 	toggleBoardColumn,
 } from "./boardHelpers";
 import { TaskCard } from "./TaskCard";
+import { TaskStatusIcon } from "../atoms/TaskStatusIcon";
 
 type Tone = NonNullable<KanbanColumn["tone"]>;
 
@@ -76,7 +79,7 @@ const BOARD_CANVAS_CLASS = cn(
 	"[&>section>header]:shrink-0 [&>section>header]:pb-2",
 	// Single-lane [data-lane="__all"] height & per-column scroll rules live in index.css
 	// so Tailwind never rewrites "__all" underscores into spaces.
-	"[&_[data-kb-list]]:gap-2",
+	"[&_[data-kb-list]]:gap-2.5",
 	"[&_[data-kb-list]:not(:has([data-kb-card],[data-kb-slot]))]:min-h-0",
 	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>[data-kb-list]+div]:mt-0",
 	"[@media(hover:hover)]:[&_[data-kb-cell]>button]:opacity-0",
@@ -130,6 +133,8 @@ interface BoardProps {
 	crossProjectLoading?: boolean;
 	crossProjectError?: string | null;
 	onCrossProjectRetry?: () => void;
+	/** Optional portal container in the shared filter bar so board controls sit on the same row. */
+	controlsSlot?: HTMLDivElement | null;
 }
 
 const NO_FILTERS: TaskFilters = {};
@@ -142,11 +147,13 @@ export default function Board({
 	crossProjectLoading = false,
 	crossProjectError = null,
 	onCrossProjectRetry,
+	controlsSlot,
 }: BoardProps) {
 	const { config, updateConfig } = useConfig();
 	const hub = useHubOptional();
 	const isMobile = useIsMobile();
 	const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+	const [groupBy, setGroupBy] = useState<"status" | "assignee">("status");
 	const isCrossProject = crossProjectTasks !== undefined;
 	const projectScopedEnabled = !isCrossProject && (!hub || Boolean(hub.activeProjectId));
 
@@ -331,6 +338,7 @@ export default function Board({
 			visibleStatuses.map((status) => ({
 				id: status,
 				title: columnLabel(status),
+				icon: <TaskStatusIcon status={status} className="size-3.5" />,
 				tone: TONE_BY_COLOR[statusColors[status] ?? "gray"] ?? "neutral",
 			})),
 		[visibleStatuses, statusColors],
@@ -595,13 +603,34 @@ export default function Board({
 		);
 	}
 
+	const boardToolbarControls = (
+		<>
+			{people.length > 0 && (
+				<SegmentedControl
+					aria-label="Group by"
+					size="sm"
+					value={groupBy}
+					onValueChange={(v) => setGroupBy(v as "status" | "assignee")}
+					options={[
+						{ value: "status", label: "Status" },
+						{ value: "assignee", label: "Assignee" },
+					]}
+				/>
+			)}
+			{columnControls}
+		</>
+	);
+
 	return (
 		<div data-board-canvas className={BOARD_CANVAS_CLASS}>
+			{controlsSlot && createPortal(boardToolbarControls, controlsSlot)}
 			<KanbanBoard
 				columns={columns}
 				people={people}
 				cards={cards}
 				columnCounts={columnCounts}
+				groupBy={groupBy}
+				onGroupByChange={setGroupBy}
 				renderCard={renderCard}
 				renderColumnFooter={renderColumnFooter}
 				onCardsChange={handleCardsChange}
@@ -612,10 +641,11 @@ export default function Board({
 					if (task) onTaskClick(task);
 				}}
 				summary={null}
-				actions={columnControls}
+				actions={controlsSlot ? undefined : columnControls}
+				hideHeader={Boolean(controlsSlot)}
 				surface="none"
 				// On phones a column takes most of the screen so a card reads whole; swipe for the next one.
-				columnMinWidth={isMobile ? 280 : 232}
+				columnMinWidth={isMobile ? 288 : 284}
 				className="h-full min-h-0 flex-1"
 				aria-label="Task board"
 			/>
