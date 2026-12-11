@@ -9,6 +9,7 @@ use crate::transport_unix as imp;
 #[derive(Debug)]
 pub enum DialError {
     UnsupportedKind(String),
+    #[cfg_attr(not(windows), allow(dead_code))]
     BadServerPid { expected: u32, actual: u32 },
     Io(io::Error),
 }

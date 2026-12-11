@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::bridge::{handshake_with_descriptor, ConnectedSession};
 use crate::engine;
 use crate::engine_mgr::{resolve_engine_idle_timeout, EngineManager};
+use crate::fast_path::{try_handle_request, FastPathOutcome, ToolsManifestCache};
 use crate::paths;
 use crate::protocol::{
     build_pong_frame, classify_daemon_control, read_line_capped, ControlAction, EndpointDescriptor,
@@ -21,6 +22,7 @@ use crate::rpc::{
     build_lost_error_response, classify_request, dispatch_request, parse_response_meta,
     DispatchDecision,
 };
+use crate::store::{locate_project_from, resolve_cache_ttl, KnowledgeCache};
 use crate::transport::DaemonStream;
 
 #[cfg(unix)]
@@ -53,6 +55,7 @@ struct InflightReq {
     line: Vec<u8>,
     read_only: bool,
     is_project: bool,
+    is_tools_list: bool,
     params_json: Option<String>,
     retried: bool,
 }
@@ -67,6 +70,7 @@ struct SessionInner {
     init_params: Option<String>,
     initialized_seen: bool,
     last_project_params: Option<String>,
+    active_project_root: Option<PathBuf>,
     inflight: HashMap<String, InflightReq>,
     order: Vec<String>,
     backend: Option<BackendHandle>,
@@ -150,6 +154,8 @@ struct HubState {
     version: String,
     token: String,
     engine_mgr: EngineManager,
+    knowledge_cache: KnowledgeCache,
+    tools_manifest: ToolsManifestCache,
     sessions: Mutex<HashMap<String, Arc<SessionRecord>>>,
     unauthenticated: AtomicUsize,
     stopping: AtomicBool,
@@ -268,17 +274,20 @@ pub fn run_hub(cfg: HubConfig) -> i32 {
 
     let engine_idle = resolve_engine_idle_timeout();
     let hub_idle = resolve_hub_idle_timeout();
+    let cache_ttl = resolve_cache_ttl();
     let hub = Arc::new(HubState {
         version: version.clone(),
         token: token.clone(),
         engine_mgr: EngineManager::new(rt_root.clone(), version.clone(), engine_bin, engine_idle),
+        knowledge_cache: KnowledgeCache::new(),
+        tools_manifest: ToolsManifestCache::new(&mcp_dir, &version),
         sessions: Mutex::new(HashMap::new()),
         unauthenticated: AtomicUsize::new(0),
         stopping: AtomicBool::new(false),
         next_session_seq: AtomicUsize::new(1),
     });
 
-    // Background monitor: 1s engine idle-sleep check, 15s owner PID check, hub idle exit.
+    // Background monitor: engine idle-sleep, cache TTL eviction, owner PID check, hub idle exit.
     let stop_handle = listener.stop_handle();
     let mon_hub = Arc::clone(&hub);
     let mon_stop = stop_handle.clone();
@@ -287,6 +296,7 @@ pub fn run_hub(cfg: HubConfig) -> i32 {
         .stack_size(WORKER_STACK_BYTES)
         .spawn(move || {
             let mut last_owner_check = Instant::now();
+            let mut last_cache_sweep = Instant::now();
             let mut hub_empty_since: Option<Instant> = None;
 
             while !mon_hub.stopping.load(Ordering::SeqCst) {
@@ -300,6 +310,12 @@ pub fn run_hub(cfg: HubConfig) -> i32 {
                 let _ = mon_hub.engine_mgr.sleep_if_idle(|gen| {
                     h_ref.detach_all_backends_for_sleep(gen);
                 });
+
+                // 2. Evict expired stat-validated project cache entries (Phase 2B D2 / NFR-2).
+                if !cache_ttl.is_zero() && last_cache_sweep.elapsed() >= Duration::from_secs(2) {
+                    last_cache_sweep = Instant::now();
+                    let _ = mon_hub.knowledge_cache.evict_expired(cache_ttl);
+                }
 
                 // 2. Evict sessions whose proxy PID died (FR-7).
                 if last_owner_check.elapsed() >= OWNER_CHECK_INTERVAL {
@@ -540,6 +556,8 @@ fn handle_connection(hub: Arc<HubState>, stream: DaemonStream) {
         }
     }
 
+    let initial_project_root =
+        locate_project_from(&hello.project).or_else(|| locate_project_from(&hello.cwd));
     let session = Arc::new(SessionRecord {
         id: session_id.clone(),
         owner_pid: hello.pid,
@@ -550,6 +568,7 @@ fn handle_connection(hub: Arc<HubState>, stream: DaemonStream) {
             init_params: None,
             initialized_seen: false,
             last_project_params: None,
+            active_project_root: initial_project_root,
             inflight: HashMap::new(),
             order: Vec::new(),
             backend: None,
@@ -658,13 +677,71 @@ fn handle_client_jsonrpc(
     line: &[u8],
 ) -> Result<(), ()> {
     let parsed = classify_request(line);
-
-    match dispatch_request(&parsed) {
-        DispatchDecision::ForwardToEngine => {}
-    }
-
     let is_init_call = parsed.method.as_deref() == Some("initialize");
     let is_initialized_notif = parsed.method.as_deref() == Some("notifications/initialized");
+    let is_tools_list = parsed.method.as_deref() == Some("tools/list");
+
+    // Phase 2B native fast-path: answer lifecycle + core read-only calls directly in Rust
+    // without waking the Bun engine, while keeping replay state in sync for future writes.
+    if dispatch_request(&parsed) == DispatchDecision::TryFastPath {
+        let (closed, has_backend, current_project_root) = {
+            let inner = session.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                inner.closed,
+                inner.backend.is_some(),
+                inner.active_project_root.clone(),
+            )
+        };
+        if closed {
+            return Err(());
+        }
+
+        // If a Bun backend is already attached and the client changes project or re-initializes,
+        // forward to Bun so backend session state never diverges from Hub state.
+        let allow_fast_path =
+            !(has_backend && (parsed.is_project || is_init_call || is_initialized_notif));
+        if allow_fast_path {
+            match try_handle_request(
+                line,
+                &hub.version,
+                current_project_root.as_deref(),
+                &hub.knowledge_cache,
+                &hub.tools_manifest,
+            ) {
+                FastPathOutcome::HandledNoResponse => {
+                    if is_initialized_notif {
+                        let mut inner = session.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        inner.initialized_seen = true;
+                    }
+                    return Ok(());
+                }
+                FastPathOutcome::Responded {
+                    frame,
+                    updated_project_root,
+                } => {
+                    {
+                        let mut inner = session.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if is_init_call {
+                            if let Some(ref params) = parsed.params_json {
+                                inner.init_params = Some(params.clone());
+                            }
+                        }
+                        if let Some(new_root) = updated_project_root {
+                            inner.active_project_root = Some(new_root);
+                            if parsed.is_project {
+                                inner.last_project_params = parsed.params_json.clone();
+                            }
+                        }
+                    }
+                    if session.write_front(&frame).is_err() {
+                        return Err(());
+                    }
+                    return Ok(());
+                }
+                FastPathOutcome::ForwardToEngine => {}
+            }
+        }
+    }
 
     {
         let mut inner = session.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -694,6 +771,7 @@ fn handle_client_jsonrpc(
                     line: line.to_vec(),
                     read_only: parsed.read_only,
                     is_project: parsed.is_project,
+                    is_tools_list,
                     params_json: parsed.params_json.clone(),
                     retried: false,
                 },
@@ -908,15 +986,37 @@ fn backend_read_loop(
                     continue;
                 }
 
-                // Match response against in-flight requests and capture successful project switch.
+                // Match response against in-flight requests, capture successful project switch,
+                // and cache `tools/list` manifest for future zero-Bun-wake cold starts.
                 if let Some((key, is_err)) = parse_response_meta(&line) {
                     let mut inner = session.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(req) = inner.inflight.remove(&key) {
                         inner.order.retain(|k| k != &key);
+                        let cache_manifest = req.is_tools_list && !is_err;
                         if req.is_project && !is_err {
+                            if let Some(ref pjson) = req.params_json {
+                                if let Ok(pval) = serde_json::from_str::<Value>(pjson) {
+                                    if let Some(root_str) = pval
+                                        .get("arguments")
+                                        .and_then(|a| a.get("projectRoot"))
+                                        .and_then(Value::as_str)
+                                    {
+                                        if let Some(located) = locate_project_from(root_str) {
+                                            inner.active_project_root = Some(located);
+                                        }
+                                    }
+                                }
+                            }
                             inner.last_project_params = req.params_json;
                         }
                         drop(inner);
+                        if cache_manifest {
+                            if let Ok(resp_val) = serde_json::from_slice::<Value>(&line) {
+                                if let Some(res) = resp_val.get("result") {
+                                    hub.tools_manifest.save(res);
+                                }
+                            }
+                        }
                         hub.engine_mgr.dec_inflight();
                     } else {
                         drop(inner);

@@ -1,6 +1,7 @@
 mod bridge;
 mod engine;
 mod engine_mgr;
+mod fast_path;
 mod hub;
 mod paths;
 mod protocol;
@@ -9,6 +10,7 @@ mod rpc;
 mod server_unix;
 #[cfg(windows)]
 mod server_windows;
+mod store;
 mod transport;
 #[cfg(unix)]
 mod transport_unix;

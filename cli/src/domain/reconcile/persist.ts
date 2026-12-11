@@ -2,10 +2,10 @@
 //
 // Go marshals the manifest and the intents file with encoding/json: struct fields in declaration
 // order, map keys sorted. The objects built here follow that order, so the bytes match.
-import { closeSync, fsyncSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GO_ZERO_TIME } from "../../models/common.ts";
-import { readFileRetrying, renameRetrying } from "../../storage/core/fs-retry.ts";
+import { readFileRetrying, renameRetrying, rmRetrying } from "../../storage/core/fs-retry.ts";
 import { goJsonStringify } from "../../storage/core/util.ts";
 import { goTime } from "../../storage/history/go-json.ts";
 import { syncDirectory } from "../../storage/history/history-store.ts";
@@ -22,6 +22,7 @@ export function writeFileDurable(path: string, text: string, tmpPrefix: string):
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   const tmp = join(dir, `${tmpPrefix}${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}.tmp`);
+  let renamed = false;
   try {
     const fd = openSync(tmp, "wx", 0o600);
     try {
@@ -31,8 +32,15 @@ export function writeFileDurable(path: string, text: string, tmpPrefix: string):
       closeSync(fd);
     }
     renameRetrying(tmp, path);
+    renamed = true;
   } finally {
-    rmSync(tmp, { force: true });
+    if (!renamed) {
+      try {
+        rmRetrying(tmp);
+      } catch {
+        // Best-effort cleanup so a busy-file error never masks the original write error.
+      }
+    }
   }
   syncDirectory(dir);
 }

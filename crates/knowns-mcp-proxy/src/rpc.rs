@@ -12,14 +12,27 @@ pub struct ParsedRequest {
     pub is_project: bool,
 }
 
-/// Phase 2B native dispatch seam: in Phase 2A every JSON-RPC request forwards to the
-/// on-demand Bun engine; Phase 2B can intercept read-only calls directly inside Rust.
+/// Phase 2B native dispatch seam: routes read-only & lifecycle calls to the Rust fast-path
+/// (which may still fall back to `ForwardToEngine` for complex flags or active semantic search).
 #[derive(Debug, PartialEq, Eq)]
 pub enum DispatchDecision {
+    TryFastPath,
     ForwardToEngine,
 }
 
-pub fn dispatch_request(_req: &ParsedRequest) -> DispatchDecision {
+pub fn dispatch_request(req: &ParsedRequest) -> DispatchDecision {
+    let Some(ref method) = req.method else {
+        return DispatchDecision::ForwardToEngine;
+    };
+    if matches!(
+        method.as_str(),
+        "initialize" | "notifications/initialized" | "ping" | "tools/list"
+    ) {
+        return DispatchDecision::TryFastPath;
+    }
+    if method == "tools/call" && req.read_only {
+        return DispatchDecision::TryFastPath;
+    }
     DispatchDecision::ForwardToEngine
 }
 

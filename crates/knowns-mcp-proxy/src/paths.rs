@@ -21,28 +21,33 @@ pub fn version_token(version: &str) -> String {
         .collect()
 }
 
-/// Mirrors `cli/src/runtime/queue.ts` (`globalRoot`) and `proxy/paths.go`:
-/// `$HOME` first, then platform home (`USERPROFILE` on Windows), then temp dir.
-pub fn global_root() -> PathBuf {
+/// Resolves the user's home directory (`$HOME`, then Windows `USERPROFILE`/`HOMEDRIVE+HOMEPATH`, then temp dir).
+pub fn home_dir() -> PathBuf {
     if let Ok(home) = env::var("HOME") {
         if !home.is_empty() {
-            return PathBuf::from(home).join(".knowns");
+            return PathBuf::from(home);
         }
     }
     #[cfg(windows)]
     {
         if let Ok(profile) = env::var("USERPROFILE") {
             if !profile.is_empty() {
-                return PathBuf::from(profile).join(".knowns");
+                return PathBuf::from(profile);
             }
         }
         if let (Ok(drive), Ok(path)) = (env::var("HOMEDRIVE"), env::var("HOMEPATH")) {
             if !drive.is_empty() && !path.is_empty() {
-                return PathBuf::from(format!("{drive}{path}")).join(".knowns");
+                return PathBuf::from(format!("{drive}{path}"));
             }
         }
     }
-    env::temp_dir().join(".knowns")
+    env::temp_dir()
+}
+
+/// Mirrors `cli/src/runtime/queue.ts` (`globalRoot`) and `proxy/paths.go`:
+/// `$HOME` first, then platform home (`USERPROFILE` on Windows), then temp dir.
+pub fn global_root() -> PathBuf {
+    home_dir().join(".knowns")
 }
 
 /// Mirrors `runtimeRoot`: `$KNOWNS_RUNTIME_ROOT` when non-empty, else `<global_root>/runtime`.

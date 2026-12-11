@@ -1,10 +1,10 @@
 // Port of internal/storage/util.go: atomic writes, Go-compatible JSON, frontmatter and section
 // helpers shared by every entity store.
 
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AcceptanceCriterion } from "../../models/task.ts";
-import { readUtf8Retrying, renameRetrying } from "./fs-retry.ts";
+import { readUtf8Retrying, renameRetrying, rmRetrying } from "./fs-retry.ts";
 
 // --- text helpers ------------------------------------------------------------------------------
 
@@ -123,11 +123,19 @@ export function atomicWrite(dst: string, data: string | Uint8Array): void {
   const dir = dirname(dst);
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   const tmp = join(dir, `.tmp-knowns-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`);
+  let renamed = false;
   try {
     writeFileSync(tmp, data, { mode: 0o600, flag: "wx" });
     renameRetrying(tmp, dst);
+    renamed = true;
   } catch (e) {
-    rmSync(tmp, { force: true });
+    if (!renamed) {
+      try {
+        rmRetrying(tmp);
+      } catch {
+        // Best-effort cleanup so a busy-file error never masks the original write error.
+      }
+    }
     throw e;
   }
 }

@@ -28,6 +28,7 @@ import {
   renameRetrying,
   retryWhileBusy,
 } from "../storage/core/fs-retry.ts";
+import { sweepGlobalMemoryLocks, sweepHistoryJunk } from "../storage/core/locks.ts";
 import { statSignature, statSignatureStrict } from "../storage/core/stat-signature.ts";
 import { VERSION } from "../version.ts";
 import {
@@ -954,6 +955,9 @@ function projectRootMissing(storeRoot: string): boolean {
   return !projectRootExists(storeRoot);
 }
 
+const HISTORY_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const lastHistorySweepAt = new Map<string, number>();
+
 /**
  * Periodic daemon housekeeping: unregister roots missing past the grace period and delete queue
  * files that no registered project owns, hold no jobs, and have not changed for a week.
@@ -1002,6 +1006,35 @@ export function pruneRuntimeFiles(now: number = Date.now()): void {
     }
   }
   if (removed > 0) goLogf(`[runtime] removed ${removed} orphan queue files`);
+
+  // Best-effort periodic sweep of stale .tmp files and legacy per-entity .lock files.
+  for (const project of registered) {
+    const prev = lastHistorySweepAt.get(project) ?? 0;
+    if (now - prev < HISTORY_SWEEP_INTERVAL_MS) continue;
+    lastHistorySweepAt.set(project, now);
+    try {
+      const swept = sweepHistoryJunk(project, { now });
+      if (swept.removedTmp > 0 || swept.removedLegacyLocks > 0) {
+        goLogf(
+          `[runtime] swept history junk in ${project}: ${swept.removedTmp} stale tmp, ${swept.removedLegacyLocks} legacy locks`,
+        );
+      }
+    } catch {
+      // Never let housekeeping disrupt daemon tick.
+    }
+  }
+  const prevGlobal = lastHistorySweepAt.get("__global_memories__") ?? 0;
+  if (now - prevGlobal >= HISTORY_SWEEP_INTERVAL_MS) {
+    lastHistorySweepAt.set("__global_memories__", now);
+    try {
+      const removedMem = sweepGlobalMemoryLocks();
+      if (removedMem > 0) {
+        goLogf(`[runtime] swept ${removedMem} legacy global memory locks`);
+      }
+    } catch {
+      // Ignore housekeeping failure.
+    }
+  }
 }
 
 function registerProject(storeRoot: string): void {
