@@ -30,17 +30,23 @@ function embedBatchSize(total: number): number {
   return Math.min(batch, total);
 }
 
-/** Embeds in batches; a failed batch falls back to one by one and a failed chunk is skipped. */
+/**
+ * Embeds in batches; a failed batch falls back to one by one.
+ * Chunks that fail to embed are omitted instead of forwarded with empty vectors,
+ * and if every chunk fails, the underlying embedding error is rethrown directly.
+ */
 export async function embedChunks(embedder: EmbedderProvider, chunks: Chunk[]): Promise<Chunk[]> {
   if (chunks.length === 0) return chunks;
   const batch = embedBatchSize(chunks.length);
   const texts = chunks.map((c) => c.content);
+  let lastErr: Error | undefined;
   for (let start = 0; start < chunks.length; start += batch) {
     const end = Math.min(start + batch, chunks.length);
     let vecs: Float32Array[] | undefined;
     try {
       vecs = await embedder.embedDocumentBatch(texts.slice(start, end));
-    } catch {
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
       vecs = undefined;
     }
     if (!vecs || vecs.length !== end - start) {
@@ -49,15 +55,22 @@ export async function embedChunks(embedder: EmbedderProvider, chunks: Chunk[]): 
           (chunks[i] as Chunk).embedding = await embedder.embedDocument(
             (chunks[i] as Chunk).content,
           );
-        } catch {
-          // skip failed chunks
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
         }
       }
       continue;
     }
     for (let i = start; i < end; i++) (chunks[i] as Chunk).embedding = vecs[i - start];
   }
-  return chunks;
+  const embedded = chunks.filter((c) => c.embedding && c.embedding.length > 0);
+  if (embedded.length === 0) {
+    throw new Error(
+      `embed chunks failed: ${lastErr?.message ?? "embedding API returned empty vectors"}`,
+      lastErr ? { cause: lastErr } : undefined,
+    );
+  }
+  return embedded;
 }
 
 function allTasksForIndex(storage: Storage): Task[] {

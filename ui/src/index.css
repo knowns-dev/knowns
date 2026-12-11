@@ -1171,3 +1171,27 @@ body {
     animation-timeline: scroll(self inline);
 	}
 }
+
+/* Full-height single-lane Kanban board (kept in CSS so literal "__all" is never turned into spaces by Tailwind arbitrary variants) */
+[data-board-canvas] > section > div:has([data-lane="__all"]) {
+  min-height: 0;
+  flex: 1 1 0%;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  padding-bottom: 1rem !important;
+}
+
+[data-board-canvas] > section > div:has([data-lane="__all"]) > div {
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+[data-board-canvas] [data-kb-cell][data-lane="__all"] {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
