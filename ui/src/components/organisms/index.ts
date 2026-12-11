@@ -16,4 +16,6 @@ export { default as VersionDiffViewer } from "./VersionDiffViewer";
 export { default as AssigneeDropdown } from "./AssigneeDropdown";
 export { WorkerOnboardingDialog } from "./WorkerOnboardingDialog";
 export { WorkerLaunchDialog } from "./WorkerLaunchDialog";
+export { WorkerProfilesDialog } from "./WorkerProfilesDialog";
 export { WorkerTerminalDrawer } from "./WorkerTerminalDrawer";
+export { InitRepoDialog } from "./InitRepoDialog";

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
 	Activity,
@@ -29,15 +29,12 @@ import {
 	PinOff,
 	Plug,
 	Plus,
-	ScrollText,
 	Search,
 	Settings,
 	Sparkles,
 	Sun,
 } from "lucide-react";
 import {
-	hubApi,
-	type HubKnowledgeItem,
 	type HubProjectSummary,
 	type WorkerRecord,
 } from "@/ui/api/client";
@@ -47,7 +44,6 @@ import { Sheet } from "@/ui/components/ui/knowns/sheet";
 import { Tooltip } from "@/ui/components/ui/knowns/tooltip";
 import { useConfig } from "@/ui/contexts/ConfigContext";
 import { useHubOptional } from "@/ui/contexts/HubContext";
-import { useSSEEvent } from "@/ui/contexts/SSEContext";
 import { useUiMode } from "@/ui/contexts/UiModeContext";
 import { useWorkersOptional } from "@/ui/contexts/WorkersContext";
 import { openExternalUrl } from "@/ui/lib/desktop";
@@ -69,11 +65,14 @@ import {
 	formatActiveTasksPreview,
 	formatWorkspaceTooltip,
 	hasOverflowProjects,
+	resolveDefaultKnowledgeScope,
+	resolveDefaultWorkScope,
 	resolveRailSection,
 	resolveSidebarMode,
 	selectHiddenProjects,
 	selectVisibleSidebarProjects,
 } from "./hubHelpers";
+import { SidebarOnboardingCard } from "./SidebarOnboardingCard";
 
 export interface HubSidebarProps {
 	currentPage: string;
@@ -167,6 +166,7 @@ function ProjectRow({
 	onPinToggle,
 	onHide,
 }: ProjectRowProps) {
+	const [menuOpen, setMenuOpen] = useState(false);
 	const previews = mode === "work" ? formatActiveTasksPreview(project.activeTasksPreview) : [];
 	const canExpand = mode === "work" && previews.length > 0;
 	const countValue = mode === "work" ? project.counts.openTasks : project.counts.docs;
@@ -191,7 +191,9 @@ function ProjectRow({
 					"group/proj relative flex h-8 w-full min-w-0 items-center gap-1 rounded-lg px-1.5 text-[13px] transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)",
 					isSelected
 						? "bg-[color-mix(in_srgb,var(--foreground)_8%,transparent)] font-medium text-foreground"
-						: "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+						: menuOpen
+							? "bg-muted/60 text-foreground"
+							: "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
 				)}
 			>
 				{mode === "work" ? (
@@ -247,7 +249,12 @@ function ProjectRow({
 					{isSwitching ? (
 						<Loader2 className="size-3.5 animate-spin text-muted-foreground" />
 					) : (
-						<span className="px-1 text-[11px] font-medium tabular-nums text-muted-foreground group-hover/proj:hidden group-focus-within/proj:hidden">
+						<span
+							className={cn(
+								"px-1 text-[11px] font-medium tabular-nums text-muted-foreground group-hover/proj:hidden group-focus-within/proj:hidden",
+								menuOpen && "hidden",
+							)}
+						>
 							{countValue}
 						</span>
 					)}
@@ -255,6 +262,8 @@ function ProjectRow({
 						aria-label={`Actions for ${project.name}`}
 						align="end"
 						side="bottom"
+						open={menuOpen}
+						onOpenChange={setMenuOpen}
 						items={menuItems}
 						onSelect={(item) => {
 							if (item.id === "pin" || item.id === "unpin") onPinToggle();
@@ -266,9 +275,11 @@ function ProjectRow({
 								onClick={(e) => e.stopPropagation()}
 								aria-label={`Project options for ${project.name}`}
 								className={cn(
-									"hidden size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none",
+									"size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none",
 									"hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
-									"group-hover/proj:inline-flex group-focus-within/proj:inline-flex",
+									menuOpen
+										? "inline-flex bg-muted text-foreground"
+										: "hidden group-hover/proj:inline-flex group-focus-within/proj:inline-flex aria-[expanded=true]:inline-flex",
 									isSwitching && "hidden!",
 								)}
 							>
@@ -346,35 +357,12 @@ export function HubSidebar({
 
 	const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set());
 	const [showHiddenProjects, setShowHiddenProjects] = useState(false);
-	const [draftDecisions, setDraftDecisions] = useState<HubKnowledgeItem[]>([]);
 	const [inboxReadKeys, setInboxReadKeys] = useState<Set<string>>(() =>
 		loadInboxKeySet(INBOX_READ_STORAGE_KEY),
 	);
 	const [inboxDismissedKeys, setInboxDismissedKeys] = useState<Set<string>>(() =>
 		loadInboxKeySet(INBOX_DISMISSED_STORAGE_KEY),
 	);
-	const decisionsGenRef = useRef(0);
-
-	const loadDecisionsForBadge = useCallback(async (signal?: AbortSignal) => {
-		const gen = ++decisionsGenRef.current;
-		try {
-			const res = await hubApi.getKnowledge({ kind: "decisions", signal });
-			if (decisionsGenRef.current !== gen) return;
-			setDraftDecisions(res.items ?? []);
-		} catch {
-			// Best-effort badge refresh
-		}
-	}, []);
-
-	useEffect(() => {
-		const controller = new AbortController();
-		void loadDecisionsForBadge(controller.signal);
-		return () => controller.abort();
-	}, [loadDecisionsForBadge]);
-
-	useSSEEvent("refresh", () => void loadDecisionsForBadge(), [loadDecisionsForBadge]);
-	useSSEEvent("hub:refresh", () => void loadDecisionsForBadge(), [loadDecisionsForBadge]);
-	useSSEEvent("inbox:updated", () => void loadDecisionsForBadge(), [loadDecisionsForBadge]);
 
 	useEffect(() => {
 		const syncInboxKeys = () => {
@@ -393,9 +381,9 @@ export function HubSidebar({
 	const liveAgentCount =
 		(workersCtx?.counts.running ?? 0) + (workersCtx?.counts.waitingApproval ?? 0);
 	const inboxBadgeCount = useMemo(() => {
-		const items = buildInboxItems(workersList, draftDecisions);
+		const items = buildInboxItems(workersList);
 		return countUnreadInboxItems(items, inboxReadKeys, inboxDismissedKeys);
-	}, [workersList, draftDecisions, inboxReadKeys, inboxDismissedKeys]);
+	}, [workersList, inboxReadKeys, inboxDismissedKeys]);
 
 	const isInboxPage = currentPage === "inbox";
 	const railSection = isInboxPage ? "inbox" : resolveRailSection(currentPage);
@@ -407,8 +395,8 @@ export function HubSidebar({
 	const activeProjectId = hub?.activeProjectId ?? null;
 	const activeProject = hub?.activeProject ?? null;
 	const switchingProjectId = hub?.switchingProjectId ?? null;
-	const workScope = hub?.workScope ?? { kind: "project", projectId: activeProjectId ?? "" };
-	const knowledgeScope = hub?.knowledgeScope ?? { kind: "project", projectId: activeProjectId ?? "" };
+	const workScope = hub?.workScope ?? resolveDefaultWorkScope(activeProjectId);
+	const knowledgeScope = hub?.knowledgeScope ?? resolveDefaultKnowledgeScope(activeProjectId);
 	const showAllProjects = hub?.showAllProjects ?? false;
 
 	const visibleProjects = selectVisibleSidebarProjects(projects, showAllProjects);
@@ -486,12 +474,10 @@ export function HubSidebar({
 		navigate({ to: `/tasks/${encodeURIComponent(taskId)}` });
 	};
 
-	const handleSelectKnowledgeLibrary = (kind: "all" | "specs" | "decisions" | "memory") => {
+	const handleSelectKnowledgeLibrary = (kind: "all" | "specs" | "memory") => {
 		hub?.setKnowledgeScope({ kind });
 		closeMobile();
-		if (kind === "decisions") {
-			navigate({ to: "/decisions" });
-		} else if (kind === "memory") {
+		if (kind === "memory") {
 			navigate({ to: "/memory" });
 		} else {
 			navigate({ to: "/docs" });
@@ -514,7 +500,6 @@ export function HubSidebar({
 	const proOverflowItems: MenuItem[] = [
 		{ id: "dashboard", label: "Dashboard", icon: <LayoutDashboard /> },
 		{ id: "graph", label: "Graph", icon: <Network /> },
-		{ id: "decisions", label: "Decisions", icon: <ScrollText /> },
 		{ id: "memory", label: "Memories", icon: <Brain /> },
 		{ id: "context", label: "Context pack", icon: <Layers /> },
 		{ id: "imports", label: "Imports", icon: <Download /> },
@@ -530,10 +515,6 @@ export function HubSidebar({
 				break;
 			case "graph":
 				navigate({ to: "/graph" });
-				break;
-			case "decisions":
-				hub?.setKnowledgeScope({ kind: "decisions" });
-				navigate({ to: "/decisions" });
 				break;
 			case "memory":
 				hub?.setKnowledgeScope({ kind: "memory" });
@@ -849,16 +830,6 @@ export function HubSidebar({
 							</button>
 							<button
 								type="button"
-								onClick={() => handleSelectKnowledgeLibrary("decisions")}
-								aria-current={currentPage === "decisions" ? "page" : undefined}
-								className={CONTEXTUAL_ROW}
-							>
-								<ScrollText className="size-4 shrink-0" />
-								<span className="min-w-0 flex-1 truncate">Decisions</span>
-								{totals && <CountPill value={totals.decisions} />}
-							</button>
-							<button
-								type="button"
 								onClick={() => handleSelectKnowledgeLibrary("memory")}
 								aria-current={currentPage === "memory" ? "page" : undefined}
 								className={CONTEXTUAL_ROW}
@@ -897,6 +868,22 @@ export function HubSidebar({
 					</>
 				)}
 			</div>
+
+			{/* Bottom-docked resumable workspace setup checklist (expanded sidebar only) */}
+			{(isMobile ? mobileOpen : !collapsed) && (
+				<SidebarOnboardingCard
+					onAddProject={() => {
+						closeMobile();
+						onAddProjectClick();
+					}}
+					onCreateTask={() => {
+						closeMobile();
+						navigate({ to: "/tasks" });
+					}}
+					onNavigate={closeMobile}
+					className="mx-2 mb-2 shrink-0"
+				/>
+			)}
 
 			{/* Subtle web footer */}
 			{!isDesktop && (

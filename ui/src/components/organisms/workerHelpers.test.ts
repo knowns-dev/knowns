@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { WorkerAgentInfo, WorkerRecord } from "@/ui/api/client";
 import {
+	buildWorkerProfileId,
 	buildWorkerPtyWsUrl,
 	classifyWorkerInboxCategory,
 	copyTextSafe,
@@ -13,7 +14,10 @@ import {
 	getWorkerInboxLabel,
 	getWorkerStatePresentation,
 	isActionableWorker,
+	isProfileAutoStartEnabled,
+	isWorkerWaitingForReply,
 	needsWorkerOnboarding,
+	normalizeProfileAssignee,
 	resolveDefaultWorkerAgent,
 } from "./workerHelpers";
 
@@ -113,23 +117,40 @@ describe("workerHelpers elapsed & relative time formatting", () => {
 });
 
 describe("workerHelpers inbox classification", () => {
+	it("detects live idle workers with turn > 0 as waiting for reply", () => {
+		expect(isWorkerWaitingForReply({ state: "idle", rawState: "live", turn: 1 })).toBe(true);
+		expect(isWorkerWaitingForReply({ state: "idle", rawState: "live", turn: 3 })).toBe(true);
+		expect(isWorkerWaitingForReply({ state: "idle", rawState: "live", turn: 0 })).toBe(false);
+		expect(isWorkerWaitingForReply({ state: "idle", rawState: "finished", turn: 2 })).toBe(false);
+		expect(isWorkerWaitingForReply({ state: "running", rawState: "live", turn: 2 })).toBe(false);
+		expect(isWorkerWaitingForReply({ state: "waiting_approval", rawState: "live", turn: 2 })).toBe(false);
+		expect(isWorkerWaitingForReply({ state: "idle" })).toBe(false);
+	});
+
 	it("identifies actionable worker states for Inbox", () => {
 		expect(isActionableWorker({ state: "waiting_approval" })).toBe(true);
+		expect(isActionableWorker({ state: "idle", rawState: "live", turn: 1 })).toBe(true);
 		expect(isActionableWorker({ state: "done" })).toBe(true);
 		expect(isActionableWorker({ state: "error" })).toBe(true);
 		expect(isActionableWorker({ state: "running" })).toBe(false);
 		expect(isActionableWorker({ state: "idle" })).toBe(false);
+		expect(isActionableWorker({ state: "idle", rawState: "live", turn: 0 })).toBe(false);
+		expect(isActionableWorker({ state: "idle", rawState: "finished", turn: 2 })).toBe(false);
 	});
 
 	it("maps actionable states to categories and labels", () => {
 		expect(classifyWorkerInboxCategory({ state: "waiting_approval" })).toBe("approval");
+		expect(classifyWorkerInboxCategory({ state: "idle", rawState: "live", turn: 1 })).toBe("reply");
 		expect(classifyWorkerInboxCategory({ state: "done" })).toBe("finished");
 		expect(classifyWorkerInboxCategory({ state: "error" })).toBe("error");
 		expect(classifyWorkerInboxCategory({ state: "running" })).toBeNull();
+		expect(classifyWorkerInboxCategory({ state: "idle", rawState: "live", turn: 0 })).toBeNull();
 
 		expect(getWorkerInboxLabel({ state: "waiting_approval" })).toBe("Approval needed");
+		expect(getWorkerInboxLabel({ state: "idle", rawState: "live", turn: 1 })).toBe("Waiting for reply");
 		expect(getWorkerInboxLabel({ state: "done" })).toBe("Worker finished");
 		expect(getWorkerInboxLabel({ state: "error" })).toBe("Worker failed");
+		expect(getWorkerInboxLabel({ state: "idle", rawState: "live", turn: 0 })).toBe("Idle");
 	});
 
 	it("counts actionable workers across a mixed list", () => {
@@ -138,9 +159,10 @@ describe("workerHelpers inbox classification", () => {
 			makeWorker({ id: "2", state: "waiting_approval" }),
 			makeWorker({ id: "3", state: "done" }),
 			makeWorker({ id: "4", state: "error" }),
-			makeWorker({ id: "5", state: "idle" }),
+			makeWorker({ id: "5", state: "idle", rawState: "live", turn: 1 }),
+			makeWorker({ id: "6", state: "idle", rawState: "live", turn: 0 }),
 		];
-		expect(countActionableWorkers(list)).toBe(3);
+		expect(countActionableWorkers(list)).toBe(4);
 	});
 });
 
@@ -242,5 +264,28 @@ describe("workerHelpers copyTextSafe", () => {
 			throw new Error("should not be called");
 		});
 		expect(empty).toBe(false);
+	});
+});
+
+describe("workerHelpers profile helpers", () => {
+	it("normalizes assignee handles with leading @ and no whitespace", () => {
+		expect(normalizeProfileAssignee("antigravity")).toBe("@antigravity");
+		expect(normalizeProfileAssignee("@@claude code")).toBe("@claude-code");
+		expect(normalizeProfileAssignee("   ")).toBe("");
+	});
+
+	it("builds unique slug-safe profile IDs", () => {
+		expect(buildWorkerProfileId("Antigravity (UI Polish)")).toBe("antigravity-ui-polish");
+		expect(buildWorkerProfileId("Antigravity (UI Polish)", ["antigravity-ui-polish"])).toBe(
+			"antigravity-ui-polish-2",
+		);
+		expect(buildWorkerProfileId("   ")).toBe("worker-profile");
+	});
+
+	it("evaluates effective auto-start state from profile and global flags", () => {
+		expect(isProfileAutoStartEnabled({}, undefined)).toBe(true);
+		expect(isProfileAutoStartEnabled({ autoStartOnInProgress: true }, true)).toBe(true);
+		expect(isProfileAutoStartEnabled({ autoStartOnInProgress: false }, true)).toBe(false);
+		expect(isProfileAutoStartEnabled({ autoStartOnInProgress: true }, false)).toBe(false);
 	});
 });

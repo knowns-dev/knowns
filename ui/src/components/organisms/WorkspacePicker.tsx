@@ -7,18 +7,17 @@ import {
 	DialogTitle,
 	DialogDescription,
 } from "@/ui/components/ui/dialog";
-import { Dialog as ConfirmDialog } from "@/ui/components/ui/knowns/dialog";
 import { Button } from "@/ui/components/ui/button";
 import { Button as KnButton } from "@/ui/components/ui/knowns/button";
-import { workspaceApi, WorkspaceInitError, type WorkspaceProject, type DirEntry } from "@/ui/api/client";
+import { workspaceApi, type WorkspaceProject, type DirEntry } from "@/ui/api/client";
 import { useUiMode } from "@/ui/contexts/UiModeContext";
 import { hasTauriIpc, pickProjectFolder } from "@/ui/lib/desktop";
 import {
 	checkBlockedSystemFolder,
-	extractFolderName,
 	isNotInitializedSwitchError,
 } from "@/ui/lib/onboardingFlow";
 import { cn } from "@/ui/lib/utils";
+import { InitRepoDialog } from "./InitRepoDialog";
 
 interface WorkspacePickerProps {
 	open: boolean;
@@ -268,8 +267,8 @@ function BrowseTab({ onSwitch }: { onSwitch: (path: string) => Promise<void> }) 
 							{n.entry.name}
 						</span>
 
-						{/* Open button for projects */}
-						{n.entry.isProject && (
+						{/* Open button for projects, or subtle Init button for regular folders */}
+						{n.entry.isProject ? (
 							<Button
 								size="sm"
 								variant="default"
@@ -278,6 +277,16 @@ function BrowseTab({ onSwitch }: { onSwitch: (path: string) => Promise<void> }) 
 								onClick={() => handleSwitch(n.entry.path)}
 							>
 								{switching === n.entry.path ? <Loader2 className="h-3 w-3 animate-spin" /> : "Open"}
+							</Button>
+						) : (
+							<Button
+								size="sm"
+								variant="outline"
+								className="h-6 px-2 text-xs opacity-0 group-hover:opacity-100 shrink-0"
+								disabled={switching === n.entry.path}
+								onClick={() => handleSwitch(n.entry.path)}
+							>
+								{switching === n.entry.path ? <Loader2 className="h-3 w-3 animate-spin" /> : "Init"}
 							</Button>
 						)}
 					</div>
@@ -330,7 +339,6 @@ export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePic
 	const [switching, setSwitching] = useState(false);
 	const [pickingFolder, setPickingFolder] = useState(false);
 	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
-	const [initializing, setInitializing] = useState(false);
 	const [folderWarning, setFolderWarning] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -355,8 +363,16 @@ export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePic
 	};
 
 	const handleSwitchByPath = async (path: string) => {
-		setSwitching(true);
 		setFolderWarning(null);
+		const precheck = checkBlockedSystemFolder(path);
+		if (precheck.blocked) {
+			setFolderWarning(
+				precheck.message ||
+					"System and top-level personal folders cannot be initialized as Knowns projects. Please choose a specific project subfolder.",
+			);
+			return;
+		}
+		setSwitching(true);
 		try {
 			await workspaceApi.switchByPath(path);
 			onOpenChange(false);
@@ -392,25 +408,10 @@ export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePic
 		}
 	};
 
-	const handleConfirmInit = async () => {
-		if (!pendingInitPath) return;
-		setInitializing(true);
-		setFolderWarning(null);
-		try {
-			await workspaceApi.init(pendingInitPath);
-			setPendingInitPath(null);
-			onOpenChange(false);
-			onSwitched?.();
-		} catch (err) {
-			setPendingInitPath(null);
-			if (err instanceof WorkspaceInitError) {
-				setFolderWarning(err.message);
-			} else {
-				setFolderWarning(err instanceof Error ? err.message : "Could not initialize this folder.");
-			}
-		} finally {
-			setInitializing(false);
-		}
+	const handleInitialized = () => {
+		setPendingInitPath(null);
+		onOpenChange(false);
+		onSwitched?.();
 	};
 
 	return (
@@ -484,41 +485,13 @@ export function WorkspacePicker({ open, onOpenChange, onSwitched }: WorkspacePic
 				</DialogContent>
 			</Dialog>
 
-			<ConfirmDialog
-				open={pendingInitPath !== null}
+			<InitRepoDialog
+				path={pendingInitPath}
 				onOpenChange={(nextOpen) => {
-					if (!nextOpen && !initializing) setPendingInitPath(null);
+					if (!nextOpen) setPendingInitPath(null);
 				}}
-				title={`Initialize Knowns in ${pendingInitPath ? extractFolderName(pendingInitPath) : "this folder"}?`}
-				description="This creates a lightweight .knowns folder locally without modifying your source code."
-				footer={
-					<>
-						<KnButton
-							size="sm"
-							variant="secondary"
-							disabled={initializing}
-							onClick={() => setPendingInitPath(null)}
-						>
-							Cancel
-						</KnButton>
-						<KnButton
-							size="sm"
-							variant="primary"
-							loading={initializing}
-							onClick={() => void handleConfirmInit()}
-							className="min-w-[144px]"
-						>
-							{initializing ? "Initializing" : "Initialize project"}
-						</KnButton>
-					</>
-				}
-			>
-				{pendingInitPath && (
-					<div className="rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground break-all">
-						{pendingInitPath}
-					</div>
-				)}
-			</ConfirmDialog>
+				onInitialized={handleInitialized}
+			/>
 		</>
 	);
 }

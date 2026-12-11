@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import {
 	AlertTriangle,
 	ArrowUpRight,
@@ -15,8 +14,8 @@ import {
 	Loader2,
 	Mail,
 	MailOpen,
+	MessageSquare,
 	RefreshCw,
-	ScrollText,
 	Send,
 	Square,
 	Terminal,
@@ -25,22 +24,22 @@ import {
 	Zap,
 } from "lucide-react";
 import {
-	hubApi,
 	workersApi,
 	type GitDiffSummary,
-	type HubKnowledgeItem,
+	type WorkerRecord,
 	type WorkerState,
 } from "@/ui/api/client";
+import { WorkerAgentIcon } from "@/ui/components/atoms/WorkerAgentIcon";
 import { WorkerTerminalDrawer } from "@/ui/components/organisms/WorkerTerminalDrawer";
 import {
 	formatRelativeWorkerTime,
 	formatWorkerElapsed,
 	getAgentDisplayName,
+	isWorkerWaitingForReply,
 } from "@/ui/components/organisms/workerHelpers";
 import { Button } from "@/ui/components/ui/button";
 import { Textarea } from "@/ui/components/ui/textarea";
 import { toast } from "@/ui/components/ui/sonner";
-import { useHubOptional } from "@/ui/contexts/HubContext";
 import { useSSEEvent } from "@/ui/contexts/SSEContext";
 import { useWorkers } from "@/ui/contexts/WorkersContext";
 import { navigateTo } from "@/ui/lib/navigation";
@@ -65,13 +64,12 @@ const FILTER_TABS: Array<{ id: InboxFilterTab; label: string }> = [
 	{ id: "all", label: "All" },
 	{ id: "approvals", label: "Approvals" },
 	{ id: "finished", label: "Finished" },
-	{ id: "decisions", label: "Decisions" },
 ];
 
-// Lightweight SWR cache so switching back to Inbox renders immediately without a blank flash.
-let cachedInboxDecisions: HubKnowledgeItem[] | null = null;
-
-function getWorkerBadgeMeta(state: WorkerState): {
+function getWorkerBadgeMeta(
+	state: WorkerState,
+	worker?: Pick<WorkerRecord, "state" | "rawState" | "turn">,
+): {
 	label: string;
 	dotClass: string;
 	pillClass: string;
@@ -106,6 +104,14 @@ function getWorkerBadgeMeta(state: WorkerState): {
 					"border-rose-500/25 bg-rose-500/10 text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300",
 			};
 		default:
+			if (worker && isWorkerWaitingForReply(worker)) {
+				return {
+					label: "Waiting for reply",
+					dotClass: "bg-violet-500",
+					pillClass:
+						"border-violet-500/30 bg-violet-500/10 text-violet-700 dark:border-violet-400/30 dark:bg-violet-400/10 dark:text-violet-300",
+				};
+			}
 			return {
 				label: "Idle",
 				dotClass: "bg-stone-400 dark:bg-stone-500",
@@ -118,10 +124,10 @@ function getItemDotClass(item: InboxItem): string {
 	switch (item.kind) {
 		case "worker_approval":
 			return "bg-amber-500";
+		case "worker_reply":
+			return "bg-violet-500";
 		case "worker_error":
 			return "bg-rose-500";
-		case "decision_draft":
-			return "bg-blue-500";
 		case "worker_done":
 			return "bg-emerald-500";
 	}
@@ -139,11 +145,7 @@ export default function InboxPage() {
 		stopWorker,
 		removeWorker,
 	} = useWorkers();
-	const hub = useHubOptional();
-	const navigate = useNavigate();
 
-	const [decisions, setDecisions] = useState<HubKnowledgeItem[]>(() => cachedInboxDecisions ?? []);
-	const [decisionsLoading, setDecisionsLoading] = useState(() => cachedInboxDecisions === null);
 	const [activeTab, setActiveTab] = useState<InboxFilterTab>("all");
 	const [readKeys, setReadKeys] = useState<Set<string>>(() =>
 		loadInboxKeySet(INBOX_READ_STORAGE_KEY),
@@ -159,53 +161,18 @@ export default function InboxPage() {
 	const [interrupting, setInterrupting] = useState(false);
 	const [stopping, setStopping] = useState(false);
 	const [removing, setRemoving] = useState(false);
-	const [openingDecision, setOpeningDecision] = useState(false);
 	const [nowMs, setNowMs] = useState(() => Date.now());
 
 	const [workerOutput, setWorkerOutput] = useState("");
 	const [workerDiff, setWorkerDiff] = useState<GitDiffSummary | undefined>(undefined);
 	const [workerDetailLoading, setWorkerDetailLoading] = useState(false);
 
-	const decisionsGenRef = useRef(0);
 	const workerDetailGenRef = useRef(0);
-
-	const loadDraftDecisions = useCallback(async (signal?: AbortSignal) => {
-		const gen = ++decisionsGenRef.current;
-		if (cachedInboxDecisions === null) {
-			setDecisionsLoading(true);
-		}
-		try {
-			const res = await hubApi.getKnowledge({ kind: "decisions", signal });
-			if (decisionsGenRef.current !== gen) return;
-			const nextItems = res.items ?? [];
-			cachedInboxDecisions = nextItems;
-			setDecisions(nextItems);
-		} catch (err) {
-			if (err instanceof DOMException && err.name === "AbortError") return;
-			if (decisionsGenRef.current !== gen) return;
-			if (cachedInboxDecisions === null) {
-				setDecisions([]);
-			}
-		} finally {
-			if (decisionsGenRef.current === gen) {
-				setDecisionsLoading(false);
-			}
-		}
-	}, []);
-
-	useEffect(() => {
-		const controller = new AbortController();
-		void loadDraftDecisions(controller.signal);
-		return () => controller.abort();
-	}, [loadDraftDecisions]);
 
 	const refreshAll = useCallback(() => {
 		void refreshWorkers();
-		void loadDraftDecisions();
-	}, [refreshWorkers, loadDraftDecisions]);
+	}, [refreshWorkers]);
 
-	useSSEEvent("refresh", () => void loadDraftDecisions(), [loadDraftDecisions]);
-	useSSEEvent("hub:refresh", () => void loadDraftDecisions(), [loadDraftDecisions]);
 	useSSEEvent("inbox:updated", refreshAll, [refreshAll]);
 
 	// Keep relative timestamps fresh
@@ -214,10 +181,7 @@ export default function InboxPage() {
 		return () => clearInterval(timer);
 	}, []);
 
-	const allItems = useMemo(
-		() => buildInboxItems(workers, decisions),
-		[workers, decisions],
-	);
+	const allItems = useMemo(() => buildInboxItems(workers), [workers]);
 	const tabCounts = useMemo(
 		() => countInboxTabs(allItems, dismissedKeys),
 		[allItems, dismissedKeys],
@@ -419,25 +383,11 @@ export default function InboxPage() {
 		}
 	};
 
-	const handleReviewDecision = async (item: InboxItem) => {
-		if (openingDecision) return;
-		setOpeningDecision(true);
-		try {
-			if (hub && item.projectId && item.projectId !== hub.activeProjectId) {
-				await hub.switchProject(item.projectId);
-			}
-			hub?.setKnowledgeScope({ kind: "decisions" });
-			navigate({ to: "/decisions" });
-		} catch (err) {
-			toast.error(err instanceof Error ? err.message : "Could not switch project");
-		} finally {
-			setOpeningDecision(false);
-		}
-	};
-
-	const isInitialLoading = workersLoading && decisionsLoading && allItems.length === 0;
+	const isInitialLoading = workersLoading && allItems.length === 0;
 	const activeDiff = workerDiff ?? selectedWorker?.diffSummary;
-	const selectedWorkerPill = selectedWorker ? getWorkerBadgeMeta(selectedWorker.state) : null;
+	const selectedWorkerPill = selectedWorker
+		? getWorkerBadgeMeta(selectedWorker.state, selectedWorker)
+		: null;
 	const isSelectedWorkerLive = selectedWorker?.rawState === "live";
 
 	return (
@@ -479,7 +429,7 @@ export default function InboxPage() {
 							<RefreshCw
 								className={cn(
 									"size-3.5",
-									(workersLoading || decisionsLoading) && "animate-spin",
+									workersLoading && "animate-spin",
 								)}
 							/>
 						</Button>
@@ -531,7 +481,7 @@ export default function InboxPage() {
 						</h2>
 						<p className="mt-1 text-xs leading-relaxed text-muted-foreground">
 							{activeTab === "all"
-								? "Worker approvals, finished runs, errors, and draft System Decisions across all repositories appear here."
+								? "All caught up — worker approvals, replies, and completions will show up here."
 								: `No items in ${FILTER_TABS.find((t) => t.id === activeTab)?.label ?? "this view"}.`}
 						</p>
 						{activeTab !== "all" && tabCounts.all > 0 && (
@@ -652,11 +602,9 @@ export default function InboxPage() {
 					</aside>
 
 					{/* Right Detail Pane */}
-					{selectedItem && (
+					{selectedItem && selectedItem.worker && selectedWorkerPill && (
 						<section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-							{selectedItem.worker && selectedWorkerPill ? (
-								<>
-									{/* Worker Item Header */}
+							{/* Worker Item Header */}
 									<div className="flex shrink-0 flex-wrap items-start justify-between gap-3 px-5 py-3.5">
 										<div className="min-w-0 flex-1 space-y-1">
 											<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -733,10 +681,20 @@ export default function InboxPage() {
 									<div className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5 border-y border-border/60 bg-muted/20 px-5 py-2 text-xs text-muted-foreground">
 										<div className="flex items-center gap-1.5">
 											<span className="text-muted-foreground/80">Agent</span>
-											<span className="font-medium text-foreground">
+											<span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+												<WorkerAgentIcon agent={selectedItem.worker.agent} className="size-3.5 shrink-0" />
 												{getAgentDisplayName(selectedItem.worker.agent, agents)}
 											</span>
 										</div>
+
+										{selectedItem.worker.model && (
+											<div className="flex items-center gap-1.5">
+												<span className="text-muted-foreground/80">Model</span>
+												<span className="rounded border border-border/60 bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+													{selectedItem.worker.model}
+												</span>
+											</div>
+										)}
 
 										<div className="flex items-center gap-1.5">
 											<span className="text-muted-foreground/80">Mode</span>
@@ -796,52 +754,61 @@ export default function InboxPage() {
 												"flex flex-col gap-3 rounded-xl border p-4",
 												selectedItem.kind === "worker_approval"
 													? "border-amber-500/35 bg-amber-500/8 dark:border-amber-400/30 dark:bg-amber-400/8"
-													: selectedItem.kind === "worker_error"
-														? "border-rose-500/30 bg-rose-500/8 dark:border-rose-400/25 dark:bg-rose-400/8"
-														: "border-border/60 bg-muted/15",
+													: selectedItem.kind === "worker_reply"
+														? "border-violet-500/35 bg-violet-500/8 dark:border-violet-400/30 dark:bg-violet-400/8"
+														: selectedItem.kind === "worker_error"
+															? "border-rose-500/30 bg-rose-500/8 dark:border-rose-400/25 dark:bg-rose-400/8"
+															: "border-border/60 bg-muted/15",
 											)}
 										>
-											<div className="flex flex-wrap items-center justify-between gap-2">
-												<div className="flex min-w-0 items-center gap-2">
+											<div className="flex flex-wrap items-start justify-between gap-2">
+												<div className="flex min-w-0 flex-1 items-start gap-2">
 													{selectedItem.kind === "worker_approval" ? (
-														<AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+														<AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+													) : selectedItem.kind === "worker_reply" ? (
+														<MessageSquare className="mt-0.5 size-4 shrink-0 text-violet-600 dark:text-violet-400" />
 													) : selectedItem.kind === "worker_error" ? (
-														<AlertTriangle className="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
+														<AlertTriangle className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400" />
 													) : (
-														<CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+														<CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
 													)}
-													<div className="min-w-0">
+													<div className="min-w-0 flex-1">
 														<h3 className="text-xs font-semibold text-foreground">
 															{selectedItem.categoryLabel}
 														</h3>
-														<p className="truncate text-xs text-muted-foreground">
+														<p
+															className={cn(
+																"text-xs text-muted-foreground",
+																selectedItem.kind === "worker_reply"
+																	? "mt-0.5 whitespace-pre-wrap break-words leading-relaxed text-foreground/85"
+																	: "truncate",
+															)}
+														>
 															{selectedItem.summary}
 														</p>
 													</div>
 												</div>
 
-												<div className="flex flex-wrap items-center gap-1.5">
+												<div className="flex shrink-0 flex-wrap items-center gap-1.5">
 													{isSelectedWorkerLive ? (
 														<>
-															<Button
-																type="button"
-																size="sm"
-																variant={
-																	selectedItem.kind === "worker_approval"
-																		? "default"
-																		: "outline"
-																}
-																disabled={sendingApprove}
-																onClick={() => void handleApproveEnter()}
-																className="h-7 gap-1.5 px-2.5 text-xs font-medium"
-															>
-																{sendingApprove ? (
-																	<Loader2 className="size-3 animate-spin" />
-																) : (
-																	<CornerDownLeft className="size-3" />
-																)}
-																<span>Approve (Enter)</span>
-															</Button>
+															{selectedItem.kind === "worker_approval" && (
+																<Button
+																	type="button"
+																	size="sm"
+																	variant="default"
+																	disabled={sendingApprove}
+																	onClick={() => void handleApproveEnter()}
+																	className="h-7 gap-1.5 px-2.5 text-xs font-medium"
+																>
+																	{sendingApprove ? (
+																		<Loader2 className="size-3 animate-spin" />
+																	) : (
+																		<CornerDownLeft className="size-3" />
+																	)}
+																	<span>Approve (Enter)</span>
+																</Button>
+															)}
 															<Button
 																type="button"
 																size="sm"
@@ -938,7 +905,7 @@ export default function InboxPage() {
 													<Loader2 className="size-3 animate-spin text-muted-foreground" />
 												)}
 											</div>
-											<pre className="kn-scroll-auto max-h-[320px] min-h-[120px] flex-1 overflow-auto rounded-xl border border-border/60 bg-muted/25 p-3.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-foreground/90">
+											<pre className="kn-scroll-auto max-h-[320px] min-h-[120px] flex-1 overflow-auto rounded-xl border border-zinc-800/80 bg-zinc-950 p-3.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-zinc-100">
 												{workerOutput.trim()
 													? workerOutput
 													: workerDetailLoading
@@ -959,89 +926,6 @@ export default function InboxPage() {
 											/>
 										</div>
 									)}
-								</>
-							) : (
-								/* Draft System Decision Detail Pane */
-								<div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
-									<div className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-4">
-										<div className="min-w-0 flex-1 space-y-1.5">
-											<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-												<span className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-400/25 dark:bg-blue-400/10 dark:text-blue-300">
-													<ScrollText className="size-3" />
-													<span>Draft decision</span>
-												</span>
-												<span className="inline-flex items-center gap-1 font-medium text-foreground/85">
-													<Folder className="size-3.5 text-muted-foreground" />
-													{selectedItem.projectName}
-												</span>
-												{selectedItem.updatedAt && (
-													<span className="tabular-nums text-muted-foreground">
-														Updated {formatRelativeWorkerTime(selectedItem.updatedAt, nowMs)}
-													</span>
-												)}
-											</div>
-											<h2 className="text-base font-semibold tracking-tight text-foreground">
-												{selectedItem.title}
-											</h2>
-										</div>
-
-										<Button
-											type="button"
-											variant="ghost"
-											size="sm"
-											onClick={() => handleDismissItem(selectedItem)}
-											className="h-8 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-										>
-											<Check className="size-3.5" />
-											<span>Dismiss</span>
-										</Button>
-									</div>
-
-									<div className="mt-5 max-w-2xl space-y-4">
-										<div className="space-y-1.5">
-											<h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-												Summary
-											</h3>
-											<p className="text-sm leading-relaxed text-foreground/90">
-												{selectedItem.decision?.description?.trim() ||
-													"This draft System Decision candidate is awaiting review before becoming active project guidance."}
-											</p>
-										</div>
-
-										{selectedItem.decision?.tags &&
-											selectedItem.decision.tags.length > 0 && (
-												<div className="flex flex-wrap items-center gap-1.5">
-													{selectedItem.decision.tags.map((tag) => (
-														<span
-															key={tag}
-															className="rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
-														>
-															{tag}
-														</span>
-													))}
-												</div>
-											)}
-
-										<div className="flex flex-wrap items-center gap-2 pt-2">
-											<Button
-												type="button"
-												size="sm"
-												disabled={openingDecision}
-												onClick={() => void handleReviewDecision(selectedItem)}
-												className="h-8 gap-1.5 text-xs font-medium"
-											>
-												{openingDecision ? (
-													<Loader2 className="size-3.5 animate-spin" />
-												) : (
-													<ScrollText className="size-3.5" />
-												)}
-												<span>Review in Decisions</span>
-												<ArrowUpRight className="size-3.5" />
-											</Button>
-										</div>
-									</div>
-								</div>
-							)}
 						</section>
 					)}
 				</div>

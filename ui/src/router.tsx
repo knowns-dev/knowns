@@ -121,30 +121,6 @@ const memoryDetailRoute = createRoute({
 	component: EmptyRoute,
 });
 
-const decisionsRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/decisions",
-	component: EmptyRoute,
-});
-
-const decisionsReviewRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/decisions/review",
-	component: EmptyRoute,
-});
-
-const decisionsHistoryRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/decisions/history",
-	component: EmptyRoute,
-});
-
-const decisionDetailRoute = createRoute({
-	getParentRoute: () => rootRoute,
-	path: "/decisions/$decisionId",
-	component: EmptyRoute,
-});
-
 const auditRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/audit",
@@ -199,10 +175,6 @@ const routeTree = rootRoute.addChildren([
 	memoryReviewRoute,
 	memoryHistoryRoute,
 	memoryDetailRoute,
-	decisionsRoute,
-	decisionsReviewRoute,
-	decisionsHistoryRoute,
-	decisionDetailRoute,
 	auditRoute,
 	contextRoute,
 	runtimeRoute,

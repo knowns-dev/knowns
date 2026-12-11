@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Task } from "@/ui/models/task";
 import { api, type TaskFilters } from "../api/client";
+import { useHubOptional } from "../contexts/HubContext";
 import { useSSEEvent } from "../contexts/SSEContext";
 import { appendPage, applyUpdate, type FeedSort } from "../lib/taskFeed";
 
@@ -54,8 +55,10 @@ export interface TaskColumns {
  * resetting what was scrolled.
  */
 export function useTaskColumns({ keys, filtersFor, sort = "updated-desc", pageSize = 50, enabled = true }: Options): TaskColumns {
+	const hub = useHubOptional();
+	const effectiveEnabled = enabled && (!hub || Boolean(hub.activeProjectId));
 	const filtersJson = useMemo(() => JSON.stringify(keys.map((k) => [k, filtersFor(k)])), [keys, filtersFor]);
-	const restartKey = `${filtersJson}|${sort}|${pageSize}|${enabled}`;
+	const restartKey = `${filtersJson}|${sort}|${pageSize}|${effectiveEnabled}`;
 	const filtersForRef = useRef(filtersFor);
 	filtersForRef.current = filtersFor;
 	const sortRef = useRef(sort);
@@ -131,8 +134,8 @@ export function useTaskColumns({ keys, filtersFor, sort = "updated-desc", pageSi
 		for (const c of controllers.current) c.abort();
 		controllers.current.clear();
 		inFlight.current.clear();
-		setState(Object.fromEntries(keys.map((k) => [k, { ...EMPTY, status: enabled ? "loading" : "ready", hasMore: enabled }])));
-		if (!enabled) return;
+		setState(Object.fromEntries(keys.map((k) => [k, { ...EMPTY, status: effectiveEnabled ? "loading" : "ready", hasMore: effectiveEnabled }])));
+		if (!effectiveEnabled) return;
 		for (const k of keys) void fetchPage(k, "first");
 		return () => {
 			for (const c of controllers.current) c.abort();
@@ -142,27 +145,28 @@ export function useTaskColumns({ keys, filtersFor, sort = "updated-desc", pageSi
 	const loadMore = useCallback(
 		(key: string) => {
 			const c = stateRef.current[key];
-			if (!enabled || !c || c.exhausted || c.status === "error" || inFlight.current.has(key)) return;
+			if (!effectiveEnabled || !c || c.exhausted || c.status === "error" || inFlight.current.has(key)) return;
 			void fetchPage(key, "next");
 		},
-		[enabled, fetchPage],
+		[effectiveEnabled, fetchPage],
 	);
 	const retry = useCallback(
 		(key: string) => {
+			if (!effectiveEnabled) return;
 			const c = stateRef.current[key];
 			void fetchPage(key, c && c.items.length > 0 && c.cursor ? "next" : "first");
 		},
-		[fetchPage],
+		[effectiveEnabled, fetchPage],
 	);
 	const refresh = useCallback(() => {
-		if (!enabled) return;
+		if (!effectiveEnabled) return;
 		for (const k of keys) void fetchPage(k, "head");
-	}, [enabled, keys, fetchPage]);
+	}, [effectiveEnabled, keys, fetchPage]);
 	// Rows can leave a list (archive, restore, reorder): reload its first page instead of merging.
 	const reload = useCallback(() => {
-		if (!enabled) return;
+		if (!effectiveEnabled) return;
 		for (const k of keys) void fetchPage(k, "replace");
-	}, [enabled, keys, fetchPage]);
+	}, [effectiveEnabled, keys, fetchPage]);
 
 	const patch = useCallback(
 		(task: Task) => {
@@ -220,9 +224,9 @@ export function useTaskColumns({ keys, filtersFor, sort = "updated-desc", pageSi
 	const column = useCallback(
 		(key: string): ColumnState => {
 			const c = state[key] ?? EMPTY;
-			return { items: c.items, total: c.total, hasMore: enabled && !c.exhausted, status: c.status, error: c.error };
+			return { items: c.items, total: c.total, hasMore: effectiveEnabled && !c.exhausted, status: c.status, error: c.error };
 		},
-		[state, enabled],
+		[state, effectiveEnabled],
 	);
 	const all = useMemo(() => Object.values(state).flatMap((c) => c.items), [state]);
 

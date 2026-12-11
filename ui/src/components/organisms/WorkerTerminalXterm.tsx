@@ -14,6 +14,7 @@ export type TerminalConnectionStatus =
 export interface WorkerTerminalXtermProps {
 	workerId: string;
 	rawState: "live" | "finished";
+	readOnly?: boolean;
 	onStatusChange?: (status: TerminalConnectionStatus) => void;
 	onSendKeysReady?: (sendKeys: ((keys: string[]) => boolean) | null) => void;
 }
@@ -42,6 +43,13 @@ const OBSIDIAN_THEME = {
 	brightWhite: "#FFFFFF",
 } as const;
 
+function buildTerminalTheme(readOnly: boolean) {
+	return {
+		...OBSIDIAN_THEME,
+		cursor: readOnly ? "#151517" : "#EAE9E6",
+	};
+}
+
 interface ServerPtyMessage {
 	type?: string;
 	data?: string;
@@ -52,13 +60,18 @@ interface ServerPtyMessage {
 export default function WorkerTerminalXterm({
 	workerId,
 	rawState,
+	readOnly = false,
 	onStatusChange,
 	onSendKeysReady,
 }: WorkerTerminalXtermProps) {
 	const containerRef = useRef<HTMLDivElement | null>(null);
+	const termRef = useRef<Terminal | null>(null);
+	const performFitRef = useRef<((notifyServer: boolean) => void) | null>(null);
+	const readOnlyRef = useRef(readOnly);
 	const statusCbRef = useRef(onStatusChange);
 	const keysReadyCbRef = useRef(onSendKeysReady);
 
+	readOnlyRef.current = readOnly;
 	statusCbRef.current = onStatusChange;
 	keysReadyCbRef.current = onSendKeysReady;
 
@@ -67,27 +80,35 @@ export default function WorkerTerminalXterm({
 		if (!container) return;
 
 		let disposed = false;
+		let hasExited = false;
 		let ws: WebSocket | null = null;
 		let resizeRaf: number | null = null;
 		let lastCols = 0;
 		let lastRows = 0;
 
+		const initialReadOnly = Boolean(readOnlyRef.current);
+
 		const term = new Terminal({
-			cursorBlink: rawState === "live",
+			convertEol: true,
+			disableStdin: initialReadOnly,
+			cursorBlink: rawState === "live" && !initialReadOnly,
+			cursorInactiveStyle: initialReadOnly ? "none" : "outline",
 			cursorStyle: "bar",
 			fontFamily: '"Geist Mono Variable", "Geist Mono", "Roboto Mono", Menlo, monospace',
-			fontSize: 12,
-			lineHeight: 1.35,
+			fontSize: 12.5,
+			lineHeight: 1.45,
 			scrollback: 5000,
-			theme: OBSIDIAN_THEME,
+			theme: buildTerminalTheme(initialReadOnly),
 			allowProposedApi: false,
 		});
+
+		termRef.current = term;
 
 		const fitAddon = new FitAddon();
 		term.loadAddon(fitAddon);
 		term.open(container);
 
-		const performFit = (notifyServer: boolean) => {
+		const performFit = (notifyServer: boolean, force = false) => {
 			if (disposed) return;
 			try {
 				fitAddon.fit();
@@ -97,7 +118,7 @@ export default function WorkerTerminalXterm({
 			const cols = term.cols;
 			const rows = term.rows;
 			if (cols <= 0 || rows <= 0) return;
-			if (cols === lastCols && rows === lastRows) return;
+			if (!force && cols === lastCols && rows === lastRows) return;
 			lastCols = cols;
 			lastRows = rows;
 			if (notifyServer && ws && ws.readyState === WebSocket.OPEN) {
@@ -108,6 +129,8 @@ export default function WorkerTerminalXterm({
 				}
 			}
 		};
+
+		performFitRef.current = performFit;
 
 		performFit(false);
 		statusCbRef.current?.("connecting");
@@ -124,7 +147,9 @@ export default function WorkerTerminalXterm({
 			if (!ws || ws.readyState !== WebSocket.OPEN || keys.length === 0) return false;
 			try {
 				ws.send(JSON.stringify({ type: "keys", keys }));
-				term.focus();
+				if (!readOnlyRef.current) {
+					term.focus();
+				}
 				return true;
 			} catch {
 				return false;
@@ -137,8 +162,13 @@ export default function WorkerTerminalXterm({
 			keysReadyCbRef.current?.(sendKeys);
 			lastCols = 0;
 			lastRows = 0;
-			performFit(true);
-			if (rawState === "live") {
+			performFit(true, true);
+			if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
+			resizeRaf = requestAnimationFrame(() => {
+				resizeRaf = null;
+				performFit(true);
+			});
+			if (rawState === "live" && !readOnlyRef.current) {
 				term.focus();
 			}
 		};
@@ -153,6 +183,7 @@ export default function WorkerTerminalXterm({
 					return;
 				}
 				if (parsed.type === "exit") {
+					hasExited = true;
 					const codeSuffix =
 						typeof parsed.code === "number" ? ` (code ${parsed.code})` : "";
 					term.write(`\r\n\x1b[90m[worker exited${codeSuffix}]\x1b[0m\r\n`);
@@ -179,10 +210,11 @@ export default function WorkerTerminalXterm({
 		ws.onclose = () => {
 			if (disposed) return;
 			keysReadyCbRef.current?.(null);
-			statusCbRef.current?.(rawState === "finished" ? "exited" : "closed");
+			statusCbRef.current?.(rawState === "finished" || hasExited ? "exited" : "closed");
 		};
 
 		const dataDisposable = term.onData((data) => {
+			if (readOnlyRef.current) return;
 			if (disposed || !ws || ws.readyState !== WebSocket.OPEN) return;
 			try {
 				ws.send(JSON.stringify({ type: "input", data }));
@@ -191,9 +223,12 @@ export default function WorkerTerminalXterm({
 			}
 		});
 
-		// Isolate terminal keyboard events from global app hotkeys (e.g. Cmd+K / Ctrl+K).
+		// Isolate terminal keyboard events from global app hotkeys (e.g. Cmd+K / Ctrl+K)
+		// only while actively interactive; let global shortcuts pass through in read-only mode.
 		const stopKeyPropagation = (event: KeyboardEvent) => {
-			event.stopPropagation();
+			if (!readOnlyRef.current) {
+				event.stopPropagation();
+			}
 		};
 		container.addEventListener("keydown", stopKeyPropagation);
 
@@ -211,6 +246,8 @@ export default function WorkerTerminalXterm({
 
 		return () => {
 			disposed = true;
+			termRef.current = null;
+			performFitRef.current = null;
 			keysReadyCbRef.current?.(null);
 			if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
 			resizeObserver?.disconnect();
@@ -227,17 +264,48 @@ export default function WorkerTerminalXterm({
 		};
 	}, [workerId, rawState]);
 
+	// In-place toggle between read-only viewing and interactive steering without reconnecting WS.
+	useEffect(() => {
+		const isReadOnly = Boolean(readOnly);
+		readOnlyRef.current = isReadOnly;
+
+		const term = termRef.current;
+		if (term) {
+			term.options.disableStdin = isReadOnly;
+			term.options.cursorBlink = rawState === "live" && !isReadOnly;
+			term.options.cursorInactiveStyle = isReadOnly ? "none" : "outline";
+			term.options.theme = buildTerminalTheme(isReadOnly);
+
+			if (!isReadOnly && rawState === "live") {
+				term.focus();
+			} else if (isReadOnly) {
+				const textarea = containerRef.current?.querySelector("textarea");
+				if (textarea instanceof HTMLElement && document.activeElement === textarea) {
+					textarea.blur();
+				}
+			}
+		}
+
+		// Container height may change when a sibling steering bar opens or closes; refit cleanly.
+		const raf = requestAnimationFrame(() => {
+			performFitRef.current?.(true);
+		});
+		return () => cancelAnimationFrame(raf);
+	}, [readOnly, rawState]);
+
 	return (
 		<div
 			ref={containerRef}
 			data-worker-terminal="true"
+			data-read-only={readOnly ? "true" : "false"}
 			onClick={(event) => {
+				if (readOnly) return;
 				const textarea = event.currentTarget.querySelector("textarea");
 				if (textarea instanceof HTMLElement) {
 					textarea.focus({ preventScroll: true });
 				}
 			}}
-			className="h-full w-full overflow-hidden bg-[#151517] px-2.5 py-2"
+			className="h-full w-full overflow-hidden bg-[#151517] px-3.5 py-2.5"
 		/>
 	);
 }

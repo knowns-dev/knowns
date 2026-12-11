@@ -3,15 +3,16 @@ import {
 	formatWorkerTitle,
 	getAgentDisplayName,
 	isActionableWorker,
+	isWorkerWaitingForReply,
 } from "@/ui/components/organisms/workerHelpers";
 
-export type InboxFilterTab = "all" | "approvals" | "finished" | "decisions";
+export type InboxFilterTab = "all" | "approvals" | "finished";
 
 export type InboxItemKind =
 	| "worker_approval"
+	| "worker_reply"
 	| "worker_error"
-	| "worker_done"
-	| "decision_draft";
+	| "worker_done";
 
 export interface InboxItem {
 	id: string;
@@ -27,7 +28,6 @@ export interface InboxItem {
 	/** Persisted read/dismiss key that rotates whenever item activity/state changes. */
 	activityKey: string;
 	worker?: WorkerRecord;
-	decision?: HubKnowledgeItem;
 }
 
 export const INBOX_READ_STORAGE_KEY = "knowns.inbox.read.v1";
@@ -45,6 +45,10 @@ function parseTimeMs(iso: string | null | undefined): number {
 function summarizeWorker(worker: WorkerRecord): string {
 	const msg = worker.statusMessage?.trim();
 	if (msg) return msg;
+
+	if (isWorkerWaitingForReply(worker)) {
+		return `${getAgentDisplayName(worker.agent)} finished its turn and is waiting for your reply`;
+	}
 
 	const parts: string[] = [];
 	if (worker.taskId) {
@@ -86,6 +90,10 @@ function workerToInboxItem(worker: WorkerRecord): InboxItem | null {
 		kind = "worker_approval";
 		priority = 0;
 		categoryLabel = "Approval needed";
+	} else if (isWorkerWaitingForReply(worker)) {
+		kind = "worker_reply";
+		priority = 0;
+		categoryLabel = "Waiting for reply";
 	} else if (worker.state === "error") {
 		kind = "worker_error";
 		priority = 1;
@@ -113,60 +121,24 @@ function workerToInboxItem(worker: WorkerRecord): InboxItem | null {
 	};
 }
 
-function isDraftDecision(item: HubKnowledgeItem): boolean {
-	return (
-		item.kind === "decision" &&
-		(item.status ?? "").trim().toLowerCase() === "draft"
-	);
-}
-
-function decisionToInboxItem(decision: HubKnowledgeItem): InboxItem | null {
-	if (!isDraftDecision(decision)) return null;
-
-	const id = `decision:${decision.projectId}:${decision.id}`;
-	const updatedAt = decision.updatedAt || "";
-	const summary =
-		decision.description?.trim() || "Draft System Decision awaiting review";
-
-	return {
-		id,
-		kind: "decision_draft",
-		priority: 2,
-		title: decision.title?.trim() || decision.id,
-		summary,
-		categoryLabel: "Draft decision",
-		projectId: decision.projectId,
-		projectName: decision.projectName?.trim() || decision.projectId || "Workspace",
-		updatedAt,
-		activityKey: `${id}@${updatedAt}`,
-		decision,
-	};
-}
-
 /**
- * Consolidates actionable workers (`waiting_approval`, `error`, `done`) and
- * draft System Decisions across all projects into a single priority-sorted list.
+ * Consolidates actionable workers (`waiting_approval`, waiting for reply, `error`, `done`)
+ * across all projects into a single priority-sorted list.
  *
  * Priority order:
- * 1. `waiting_approval` workers (0)
+ * 1. `waiting_approval` and `worker_reply` workers (0)
  * 2. `error` workers (1)
- * 3. `draft` System Decisions (2)
- * 4. `done` workers (3)
+ * 3. `done` workers (3)
  * Ties break by newest `updatedAt` descending, then stable `id` order.
  */
 export function buildInboxItems(
 	workers: readonly WorkerRecord[],
-	decisions: readonly HubKnowledgeItem[],
+	_decisions?: readonly HubKnowledgeItem[],
 ): InboxItem[] {
 	const items: InboxItem[] = [];
 
 	for (const worker of workers) {
 		const mapped = workerToInboxItem(worker);
-		if (mapped) items.push(mapped);
-	}
-
-	for (const decision of decisions) {
-		const mapped = decisionToInboxItem(decision);
 		if (mapped) items.push(mapped);
 	}
 
@@ -183,11 +155,9 @@ export function matchesInboxTab(item: Pick<InboxItem, "kind">, tab: InboxFilterT
 		case "all":
 			return true;
 		case "approvals":
-			return item.kind === "worker_approval" || item.kind === "decision_draft";
+			return item.kind === "worker_approval" || item.kind === "worker_reply";
 		case "finished":
 			return item.kind === "worker_done" || item.kind === "worker_error";
-		case "decisions":
-			return item.kind === "decision_draft";
 	}
 }
 
@@ -210,7 +180,6 @@ export function countInboxTabs(
 		all: 0,
 		approvals: 0,
 		finished: 0,
-		decisions: 0,
 	};
 
 	for (const item of items) {
@@ -218,7 +187,6 @@ export function countInboxTabs(
 		counts.all++;
 		if (matchesInboxTab(item, "approvals")) counts.approvals++;
 		if (matchesInboxTab(item, "finished")) counts.finished++;
-		if (matchesInboxTab(item, "decisions")) counts.decisions++;
 	}
 
 	return counts;

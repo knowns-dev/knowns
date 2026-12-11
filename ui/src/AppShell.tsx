@@ -6,17 +6,18 @@ import {
 	getProjectStatus,
 	invalidateClientReadCaches,
 	workspaceApi,
-	WorkspaceInitError,
 } from "./api/client";
 import { useSSEEvent } from "./contexts/SSEContext";
 import {
 	HubSidebar,
+	InitRepoDialog,
 	TaskCreateForm,
 	SearchCommandDialog,
 	NotificationBell,
 	TaskDetailSheet,
 	WorkerLaunchDialog,
 	WorkerOnboardingDialog,
+	WorkerProfilesDialog,
 } from "./components/organisms";
 import { WorkspacePicker } from "./components/organisms/WorkspacePicker";
 import { WelcomePage } from "./pages/WelcomePage";
@@ -24,8 +25,6 @@ import { ErrorBoundary } from "./components/atoms";
 import { HeaderTimeTracker } from "./components/molecules";
 import { AppBreadcrumb } from "./components/molecules/AppBreadcrumb";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "./components/ui/knowns/blocks/sidebar/sidebar";
-import { Dialog as ConfirmDialog } from "./components/ui/knowns/dialog";
-import { Button as KnButton } from "./components/ui/knowns/button";
 import { SIDEBAR_STORAGE_KEY, rememberedSidebarCollapsed } from "./components/organisms/sidebarStorage";
 import { Separator } from "./components/ui/separator";
 import { Toaster, toast } from "./components/ui/sonner";
@@ -46,7 +45,6 @@ import {
 import {
 	buildTrayRecentProjects,
 	checkBlockedSystemFolder,
-	extractFolderName,
 	isNotInitializedSwitchError,
 } from "./lib/onboardingFlow";
 import { ArrowUpRight, Loader2, X } from "lucide-react";
@@ -81,7 +79,6 @@ const loadInboxPage = () => import("./pages/InboxPage");
 const loadTasksPage = () => import("./pages/TasksPage");
 const loadGraphPage = () => import("./pages/GraphPage");
 const loadMemoryPage = () => import("./pages/MemoryPage");
-const loadDecisionPage = () => import("./pages/DecisionPage");
 const loadAuditPage = () => import("./pages/AuditPage");
 const loadContextPage = () => import("./pages/ContextPage");
 const loadRuntimePage = () => import("./pages/RuntimePage");
@@ -96,7 +93,6 @@ const InboxPage = lazyWithRetry(loadInboxPage);
 const TasksPage = lazyWithRetry(loadTasksPage);
 const GraphPage = lazyWithRetry(loadGraphPage);
 const MemoryPage = lazyWithRetry(loadMemoryPage);
-const DecisionPage = lazyWithRetry(loadDecisionPage);
 const AuditPage = lazyWithRetry(loadAuditPage);
 const ContextPage = lazyWithRetry(loadContextPage);
 const RuntimePage = lazyWithRetry(loadRuntimePage);
@@ -115,7 +111,6 @@ function prefetchPrimaryPageChunks(): void {
 		loadIntegrationsPage,
 		loadConfigPage,
 		loadMemoryPage,
-		loadDecisionPage,
 	];
 	for (const load of loaders) {
 		void load().catch(() => {});
@@ -142,7 +137,7 @@ function getCurrentPage(pathname: string) {
 	if (pathname.startsWith("/imports")) return "imports";
 	if (pathname.startsWith("/graph")) return "graph";
 	if (pathname.startsWith("/memory")) return "memory";
-	if (pathname.startsWith("/decisions")) return "decisions";
+	if (pathname.startsWith("/decisions")) return "docs";
 	if (pathname.startsWith("/audit")) return "audit";
 	if (pathname.startsWith("/context")) return "context";
 	if (pathname.startsWith("/runtime")) return "runtime";
@@ -164,7 +159,15 @@ function getTaskIdFromLocation(pathname: string, searchStr: string, page?: strin
 export default function AppShell() {
 	const { config, refetch: refetchConfig } = useConfig();
 	const { currentTaskId, closeTask } = useGlobalTask();
-	const { summary: hubSummary, activeProject, activeProjectId, switchProject, refreshSummary } = useHub();
+	const {
+		summary: hubSummary,
+		activeProject,
+		activeProjectId,
+		switchProject,
+		refreshSummary,
+		setWorkScope,
+		setKnowledgeScope,
+	} = useHub();
 	const { isDesktop } = useUiMode();
 	const isMacDesktop =
 		isDesktop && typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
@@ -182,7 +185,13 @@ export default function AppShell() {
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
 	const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
 	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
-	const [initializingProject, setInitializingProject] = useState(false);
+	const [onboardingSkipped, setOnboardingSkipped] = useState(() => {
+		try {
+			return typeof sessionStorage !== "undefined" && sessionStorage.getItem("knowns_onboarding_skipped") === "1";
+		} catch {
+			return false;
+		}
+	});
 	// Read once, so the sidebar mounts as the remembered rail instead of animating to it.
 	const [sidebarStartsCollapsed] = useState(rememberedSidebarCollapsed);
 	const [isDark, setIsDark] = useState(() => {
@@ -201,6 +210,13 @@ export default function AppShell() {
 		: null;
 	const requestedDirectTaskId = currentTaskId || routeTaskId;
 
+	// Redirect legacy /decisions bookmarks cleanly to /docs
+	useEffect(() => {
+		if (location.pathname.startsWith("/decisions")) {
+			void navigate({ to: "/docs", replace: true });
+		}
+	}, [location.pathname, navigate]);
+
 	// Update document title based on current page
 	useEffect(() => {
 		const titles: Record<string, string> = {
@@ -212,7 +228,6 @@ export default function AppShell() {
 			docs: "Docs",
 			graph: "Graph",
 			memory: "Memories",
-			decisions: "Decisions",
 			audit: "Audit Trail",
 			context: "Context pack",
 			runtime: "Runtime",
@@ -244,6 +259,17 @@ export default function AppShell() {
 			})
 			.catch(() => setProjectActive(true));
 	}, []);
+
+	// Once a project becomes active, clear the skipped-onboarding flag.
+	useEffect(() => {
+		if (projectActive !== true) return;
+		try {
+			sessionStorage.removeItem("knowns_onboarding_skipped");
+		} catch {
+			// Ignore storage errors
+		}
+		setOnboardingSkipped(false);
+	}, [projectActive]);
 
 	// Prefetch primary route chunks during idle time right after initial workspace load.
 	useEffect(() => {
@@ -357,7 +383,7 @@ export default function AppShell() {
 		directRequestRef.current.controller?.abort();
 		const generation = directRequestRef.current.generation + 1;
 		// The list holds summaries (no description, notes or time entries): an open task always comes from its own request.
-		if (!requestedDirectTaskId) {
+		if (!requestedDirectTaskId || (projectActive === false && !activeProjectId)) {
 			directRequestRef.current = { generation };
 			setDirectTask(null);
 			return;
@@ -375,16 +401,16 @@ export default function AppShell() {
 				if (!(error instanceof DOMException && error.name === "AbortError")) setDirectTask(null);
 			});
 		return () => controller.abort();
-	}, [requestedDirectTaskId, activeProjectId]);
+	}, [requestedDirectTaskId, activeProjectId, projectActive]);
 
 	// After the sheet or a form changed a task, reload the open one next to the list.
 	const refreshDirectTask = useCallback(() => {
-		if (!requestedDirectTaskId) return;
+		if (!requestedDirectTaskId || (projectActive === false && !activeProjectId)) return;
 		api
 			.getTask(requestedDirectTaskId, activeProjectId ? { projectId: activeProjectId } : undefined)
 			.then((task) => setDirectTask((cur) => (cur?.id === task.id ? task : cur)))
 			.catch(() => {});
-	}, [requestedDirectTaskId, activeProjectId]);
+	}, [requestedDirectTaskId, activeProjectId, projectActive]);
 
 	useSSEEvent("tasks:updated", ({ task }) => {
 		invalidateClientReadCaches();
@@ -431,24 +457,10 @@ export default function AppShell() {
 		setShowWorkspacePicker(true);
 	}, [isDesktop, refreshAfterWorkspaceSwitch]);
 
-	const handleConfirmInitProject = useCallback(async () => {
-		if (!pendingInitPath) return;
-		setInitializingProject(true);
-		try {
-			await workspaceApi.init(pendingInitPath);
-			setPendingInitPath(null);
-			await refreshAfterWorkspaceSwitch();
-		} catch (err) {
-			setPendingInitPath(null);
-			if (err instanceof WorkspaceInitError) {
-				toast.error(err.message);
-			} else {
-				toast.error(err instanceof Error ? err.message : "Could not initialize this folder.");
-			}
-		} finally {
-			setInitializingProject(false);
-		}
-	}, [pendingInitPath, refreshAfterWorkspaceSwitch]);
+	const handleProjectInitialized = useCallback(async () => {
+		setPendingInitPath(null);
+		await refreshAfterWorkspaceSwitch();
+	}, [refreshAfterWorkspaceSwitch]);
 
 	const handleTaskCreated = () => {
 		refreshDirectTask();
@@ -521,7 +533,12 @@ export default function AppShell() {
 			case "inbox":
 				return <InboxPage />;
 			case "dashboard":
-				return <DashboardPage />;
+				return (
+					<DashboardPage
+						onAddProject={() => void handleAddProject()}
+						onSelectProject={() => setShowWorkspacePicker(true)}
+					/>
+				);
 			// Kanban is no longer its own page: /kanban renders the unified Tasks
 			// page pinned to the Board view, so existing links keep working.
 			case "kanban":
@@ -551,8 +568,6 @@ export default function AppShell() {
 				return <GraphPage />;
 			case "memory":
 				return <MemoryPage />;
-			case "decisions":
-				return <DecisionPage />;
 			case "audit":
 				return <AuditPage />;
 			case "context":
@@ -615,26 +630,48 @@ export default function AppShell() {
 		) : null;
 
 	const isWelcomeRoute = location.pathname.startsWith("/welcome");
+	const canShowHub = (projectActive === true || onboardingSkipped) && !isWelcomeRoute;
+	const showWelcome = (!canShowHub && projectActive === false) || isWelcomeRoute;
 
 	return (
 		<ThemeContext.Provider value={{ isDark, toggle: toggleTheme }}>
-			{projectActive === null && !isWelcomeRoute && (
+			{projectActive === null && !onboardingSkipped && !isWelcomeRoute && (
 				<div className="flex flex-1 items-center justify-center min-h-screen">
 					<Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
 				</div>
 			)}
-			{(projectActive === false || isWelcomeRoute) && (
+			{showWelcome && (
 				<div className="flex min-h-screen flex-col">
 					{updateBanner}
 					<WelcomePage
 						onBack={
-							projectActive === true && isWelcomeRoute
+							(projectActive === true || onboardingSkipped) && isWelcomeRoute
 								? () => {
 										void navigate({ to: "/tasks" });
 									}
 								: undefined
 						}
-						onProjectSelected={() => {
+						onProjectSelected={(opts) => {
+							if (opts?.skippedProject) {
+								try {
+									sessionStorage.setItem("knowns_onboarding_skipped", "1");
+								} catch {
+									// Ignore storage errors
+								}
+								setOnboardingSkipped(true);
+								setWorkScope({ kind: "all" });
+								setKnowledgeScope({ kind: "all" });
+								void refreshSummary();
+								if (isWelcomeRoute) {
+									void navigate({ to: "/tasks" });
+								}
+								return;
+							}
+							try {
+								sessionStorage.removeItem("knowns_onboarding_skipped");
+							} catch {
+								// Ignore storage errors
+							}
 							if (isWelcomeRoute) {
 								void refreshAfterWorkspaceSwitch().then(() => navigate({ to: "/tasks" }));
 							} else {
@@ -644,7 +681,7 @@ export default function AppShell() {
 					/>
 				</div>
 			)}
-			{projectActive === true && !isWelcomeRoute && (
+			{canShowHub && (
 			<SidebarProvider
 				storageKey={SIDEBAR_STORAGE_KEY}
 				defaultCollapsed={sidebarStartsCollapsed}
@@ -745,41 +782,13 @@ export default function AppShell() {
 					onSwitched={() => void refreshAfterWorkspaceSwitch()}
 				/>
 
-				<ConfirmDialog
-					open={pendingInitPath !== null}
+				<InitRepoDialog
+					path={pendingInitPath}
 					onOpenChange={(nextOpen) => {
-						if (!nextOpen && !initializingProject) setPendingInitPath(null);
+						if (!nextOpen) setPendingInitPath(null);
 					}}
-					title={`Initialize Knowns in ${pendingInitPath ? extractFolderName(pendingInitPath) : "this folder"}?`}
-					description="This creates a lightweight .knowns folder locally without modifying your source code."
-					footer={
-						<>
-							<KnButton
-								size="sm"
-								variant="secondary"
-								disabled={initializingProject}
-								onClick={() => setPendingInitPath(null)}
-							>
-								Cancel
-							</KnButton>
-							<KnButton
-								size="sm"
-								variant="primary"
-								loading={initializingProject}
-								onClick={() => void handleConfirmInitProject()}
-								className="min-w-[144px]"
-							>
-								{initializingProject ? "Initializing" : "Initialize project"}
-							</KnButton>
-						</>
-					}
-				>
-					{pendingInitPath && (
-						<div className="rounded-lg border border-border/60 bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground break-all">
-							{pendingInitPath}
-						</div>
-					)}
-				</ConfirmDialog>
+					onInitialized={handleProjectInitialized}
+				/>
 
 				<TaskDetailSheet
 					task={currentTaskId && directTask?.id === currentTaskId ? directTask : null}
@@ -797,6 +806,8 @@ export default function AppShell() {
 						void navigateTo(`/agents?worker=${encodeURIComponent(worker.id)}`);
 					}}
 				/>
+
+				<WorkerProfilesDialog />
 			</SidebarProvider>
 			)}
 			<Toaster />

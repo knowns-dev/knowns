@@ -11,6 +11,7 @@ import { useTaskCounts } from "../../hooks/useTaskCounts";
 import type { HubTask, TaskFilters } from "../../api/client";
 import { api } from "../../api/client";
 import { useConfig } from "../../contexts/ConfigContext";
+import { useHubOptional } from "../../contexts/HubContext";
 import { DEFAULT_STATUS_COLORS, type ColorName } from "../../utils/colors";
 import { toast } from "../ui/sonner";
 import { useIsMobile } from "../../hooks/useMobile";
@@ -155,11 +156,13 @@ export default function Board({
 	onCrossProjectRetry,
 }: BoardProps) {
 	const { config, updateConfig } = useConfig();
+	const hub = useHubOptional();
 	const isMobile = useIsMobile();
 	const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
 	const isCrossProject = crossProjectTasks !== undefined;
+	const projectScopedEnabled = !isCrossProject && (!hub || Boolean(hub.activeProjectId));
 
-	const { counts, refresh: refreshCounts } = useTaskCounts(filters, !isCrossProject);
+	const { counts, refresh: refreshCounts } = useTaskCounts(filters, projectScopedEnabled);
 	// Optimistic status/assignee overrides while cross-project updates are in flight.
 	const [optimisticOverrides, setOptimisticOverrides] = useState<
 		Record<string, { status?: TaskStatus; assignee?: string }>
@@ -208,7 +211,7 @@ export default function Board({
 		filtersFor,
 		sort: "board",
 		pageSize: COLUMN_PAGE,
-		enabled: !isCrossProject,
+		enabled: projectScopedEnabled,
 	});
 
 	const persistVisibleColumns = useCallback(

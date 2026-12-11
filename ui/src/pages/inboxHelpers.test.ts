@@ -73,10 +73,27 @@ function createMemoryStorage(): Storage {
 }
 
 describe("inboxHelpers consolidation and priority sorting", () => {
-	it("consolidates actionable workers and draft decisions while excluding running/idle workers and accepted decisions", () => {
+	it("consolidates actionable workers (including waiting-for-reply) while excluding running/fresh-idle workers and ignoring decisions", () => {
 		const workers: WorkerRecord[] = [
 			makeWorker({ id: "w-run", state: "running", rawState: "live", createdAt: "2026-12-07T12:00:00Z" }),
-			makeWorker({ id: "w-idle", state: "idle", rawState: "live", createdAt: "2026-12-07T12:05:00Z" }),
+			makeWorker({ id: "w-idle", state: "idle", rawState: "live", turn: 0, createdAt: "2026-12-07T12:05:00Z" }),
+			makeWorker({
+				id: "w-reply",
+				state: "idle",
+				rawState: "live",
+				turn: 2,
+				title: "Paused for branch mismatch",
+				statusMessage: "How would you like me to proceed?",
+				createdAt: "2026-12-07T12:10:00Z",
+			}),
+			makeWorker({
+				id: "w-reply-default",
+				state: "idle",
+				rawState: "live",
+				turn: 1,
+				taskId: "KN-200",
+				createdAt: "2026-12-07T07:00:00Z",
+			}),
 			makeWorker({
 				id: "w-done",
 				state: "done",
@@ -127,77 +144,66 @@ describe("inboxHelpers consolidation and priority sorting", () => {
 				status: "accepted",
 				updatedAt: "2026-12-07T12:25:00Z",
 			}),
-			{
-				kind: "spec",
-				id: "spec-1",
-				title: "Non-decision knowledge item",
-				status: "draft",
-				tags: [],
-				updatedAt: "2026-12-07T12:26:00Z",
-				projectId: "proj-b",
-				projectName: "Repo Beta",
-			},
 		];
 
 		const items = buildInboxItems(workers, decisions);
 		expect(items.map((item) => item.id)).toEqual([
 			"worker:w-approve-new",
+			"worker:w-reply",
 			"worker:w-approve-old",
+			"worker:w-reply-default",
 			"worker:w-err",
-			"decision:proj-b:dec-draft",
 			"worker:w-done",
 		]);
 
 		expect(items[0]?.categoryLabel).toBe("Approval needed");
-		expect(items[1]?.summary).toBe("Allow running bun test?");
-		expect(items[2]?.summary).toBe("exit code 1");
-		expect(items[3]?.categoryLabel).toBe("Draft decision");
-		expect(items[4]?.summary).toContain("3 files +48 -12");
+		expect(items[1]?.kind).toBe("worker_reply");
+		expect(items[1]?.categoryLabel).toBe("Waiting for reply");
+		expect(items[1]?.summary).toBe("How would you like me to proceed?");
+		expect(items[2]?.summary).toBe("Allow running bun test?");
+		expect(items[3]?.kind).toBe("worker_reply");
+		expect(items[3]?.summary).toBe("Claude Code finished its turn and is waiting for your reply");
+		expect(items[4]?.summary).toBe("exit code 1");
+		expect(items[5]?.summary).toContain("3 files +48 -12");
 	});
 });
 
 describe("inboxHelpers filter tabs, counts, and read/dismiss persistence", () => {
 	const sampleWorkers: WorkerRecord[] = [
-		makeWorker({ id: "w-app", state: "waiting_approval", rawState: "live", turn: 2 }),
+		makeWorker({ id: "w-app", state: "waiting_approval", rawState: "live", turn: 2, createdAt: "2026-12-07T10:05:00Z" }),
+		makeWorker({ id: "w-reply", state: "idle", rawState: "live", turn: 1, createdAt: "2026-12-07T10:00:00Z" }),
 		makeWorker({ id: "w-err", state: "error", rawState: "finished", finishedAt: "2026-12-07T11:00:00Z" }),
 		makeWorker({ id: "w-done", state: "done", rawState: "finished", finishedAt: "2026-12-07T10:30:00Z" }),
 	];
-	const sampleDecisions: HubKnowledgeItem[] = [
-		makeDecision({ id: "d-1", title: "Draft One", status: "draft", updatedAt: "2026-12-07T11:10:00Z" }),
-	];
 
-	it("filters All, Approvals, Finished, and Decisions tabs accurately", () => {
-		const items = buildInboxItems(sampleWorkers, sampleDecisions);
+	it("filters All, Approvals, and Finished tabs accurately", () => {
+		const items = buildInboxItems(sampleWorkers);
 
 		expect(filterInboxItems(items, "all").map((i) => i.id)).toEqual([
 			"worker:w-app",
+			"worker:w-reply",
 			"worker:w-err",
-			"decision:proj-b:d-1",
 			"worker:w-done",
 		]);
 		expect(filterInboxItems(items, "approvals").map((i) => i.id)).toEqual([
 			"worker:w-app",
-			"decision:proj-b:d-1",
+			"worker:w-reply",
 		]);
 		expect(filterInboxItems(items, "finished").map((i) => i.id)).toEqual([
 			"worker:w-err",
 			"worker:w-done",
-		]);
-		expect(filterInboxItems(items, "decisions").map((i) => i.id)).toEqual([
-			"decision:proj-b:d-1",
 		]);
 
 		expect(countInboxTabs(items)).toEqual({
 			all: 4,
 			approvals: 2,
 			finished: 2,
-			decisions: 1,
 		});
 	});
 
 	it("persists read and dismissed keys and resurfaces items when activity updates", () => {
 		const storage = createMemoryStorage();
-		const items = buildInboxItems(sampleWorkers, sampleDecisions);
+		const items = buildInboxItems(sampleWorkers);
 		const approvalItem = items[0]!;
 		const doneItem = items[3]!;
 
@@ -220,7 +226,6 @@ describe("inboxHelpers filter tabs, counts, and read/dismiss persistence", () =>
 			all: 3,
 			approvals: 2,
 			finished: 1,
-			decisions: 1,
 		});
 
 		// Unmark read restores unread count
@@ -231,7 +236,7 @@ describe("inboxHelpers filter tabs, counts, and read/dismiss persistence", () =>
 		const updatedWorkers = sampleWorkers.map((w) =>
 			w.id === "w-app" ? { ...w, turn: 3 } : w,
 		);
-		const nextItems = buildInboxItems(updatedWorkers, sampleDecisions);
+		const nextItems = buildInboxItems(updatedWorkers);
 		expect(nextItems[0]?.activityKey).not.toBe(approvalItem.activityKey);
 		expect(countUnreadInboxItems(nextItems, reloadedRead, reloadedDismissed)).toBe(3);
 	});

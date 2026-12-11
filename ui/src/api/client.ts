@@ -1778,6 +1778,15 @@ export class WorkspaceInitError extends Error {
 	}
 }
 
+export interface WorkspaceInitOptions {
+	name?: string;
+	gitTrackingMode?: "git-tracked" | "git-ignored" | "none";
+	taskPrefix?: string;
+	syncAgentFiles?: boolean;
+	createIfMissing?: boolean;
+	initGit?: boolean;
+}
+
 export interface WorkspaceInitResult {
 	ok: true;
 	alreadyInitialized: boolean;
@@ -1817,9 +1826,26 @@ export const workspaceApi = {
 		return res.json();
 	},
 
-	async init(path: string, name?: string): Promise<WorkspaceInitResult> {
-		const payload: { path: string; name?: string } = { path };
-		if (name && name.trim() !== "") payload.name = name.trim();
+	async init(path: string, opts?: string | WorkspaceInitOptions): Promise<WorkspaceInitResult> {
+		const payload: {
+			path: string;
+			name?: string;
+			gitTrackingMode?: "git-tracked" | "git-ignored" | "none";
+			taskPrefix?: string;
+			syncAgentFiles?: boolean;
+			createIfMissing?: boolean;
+			initGit?: boolean;
+		} = { path };
+		if (typeof opts === "string") {
+			if (opts.trim() !== "") payload.name = opts.trim();
+		} else if (opts) {
+			if (opts.name && opts.name.trim() !== "") payload.name = opts.name.trim();
+			if (opts.gitTrackingMode) payload.gitTrackingMode = opts.gitTrackingMode;
+			if (opts.taskPrefix && opts.taskPrefix.trim() !== "") payload.taskPrefix = opts.taskPrefix.trim();
+			if (opts.syncAgentFiles !== undefined) payload.syncAgentFiles = opts.syncAgentFiles;
+			if (opts.createIfMissing !== undefined) payload.createIfMissing = opts.createIfMissing;
+			if (opts.initGit !== undefined) payload.initGit = opts.initGit;
+		}
 		const res = await apiFetch(`${API_BASE}/api/workspaces/init`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
@@ -3076,18 +3102,41 @@ export type WorkerExecutionMode = "worktree" | "direct";
 export type WorkerAgentId = "claude" | "codex" | "agy" | "custom";
 export type WorkerState = "running" | "waiting_approval" | "idle" | "done" | "error";
 
+export interface WorkerProfile {
+	id: string;
+	name: string;
+	assignee: string;
+	agent: WorkerAgentId;
+	model?: string;
+	mode?: WorkerExecutionMode;
+	autoApprove?: boolean;
+	autoStartOnInProgress?: boolean;
+	instructions?: string;
+	customCommand?: string;
+}
+
 export interface WorkerPreferences {
 	onboardingCompleted: boolean;
 	defaultExecutionMode: WorkerExecutionMode;
 	defaultAgent?: string;
+	defaultModels?: Record<string, string>;
+	autoApprove?: boolean;
 	worktreeBaseDir?: string;
+	profiles?: WorkerProfile[];
+	autoStartOnInProgress?: boolean;
+	autoStopOnDone?: boolean;
 }
 
 export interface WorkerPreferencesPatch {
 	onboardingCompleted?: boolean;
 	defaultExecutionMode?: WorkerExecutionMode;
 	defaultAgent?: string | null;
+	defaultModels?: Record<string, string | null> | null;
+	autoApprove?: boolean;
 	worktreeBaseDir?: string | null;
+	profiles?: WorkerProfile[];
+	autoStartOnInProgress?: boolean;
+	autoStopOnDone?: boolean;
 }
 
 export interface WorkerStatusResponse {
@@ -3101,6 +3150,11 @@ export interface WorkerStatusResponse {
 	preferences: WorkerPreferences;
 }
 
+export interface WorkerModelOption {
+	id: string;
+	label: string;
+}
+
 export interface WorkerAgentInfo {
 	id: WorkerAgentId;
 	name: string;
@@ -3109,6 +3163,8 @@ export interface WorkerAgentInfo {
 	resolvedPath?: string;
 	description: string;
 	defaultArgs: string[];
+	models?: WorkerModelOption[];
+	supportsAutoApprove?: boolean;
 }
 
 export interface GitChangedFile {
@@ -3133,6 +3189,7 @@ export interface WorkerRecord {
 	taskId?: string;
 	specPath?: string;
 	agent: string;
+	model?: string;
 	mode: WorkerExecutionMode;
 	state: WorkerState;
 	rawState: "live" | "finished";
@@ -3187,6 +3244,8 @@ export interface StartWorkerInput {
 	taskId?: string;
 	specPath?: string;
 	agent: WorkerAgentId;
+	model?: string;
+	autoApprove?: boolean;
 	prompt?: string;
 	mode?: WorkerExecutionMode;
 	customCommand?: string | string[];

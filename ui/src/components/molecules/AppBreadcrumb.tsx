@@ -16,7 +16,6 @@ const pageLabels: Record<string, string> = {
 	docs: "Docs",
 	graph: "Graph",
 	memory: "Memories",
-	decisions: "Decisions",
 	templates: "Templates",
 	imports: "Imports",
 	chat: "AI Chat",

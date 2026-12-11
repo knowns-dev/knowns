@@ -1,38 +1,51 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ChangeEvent,
+	type KeyboardEvent,
+} from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
 	AlertTriangle,
+	ArrowDown,
+	ArrowUpRight,
 	Bot,
 	Check,
 	CheckCircle2,
+	ChevronDown,
 	Copy,
 	CornerDownLeft,
 	FileCode2,
-	Folder,
-	FolderGit2,
-	GitBranch,
 	Loader2,
+	MessageSquare,
 	Plus,
 	RefreshCw,
 	Send,
 	SlidersHorizontal,
 	Square,
-	Terminal,
 	Trash2,
+	Users,
+	X,
 	Zap,
 } from "lucide-react";
 import {
+	api,
 	workersApi,
 	type GitDiffSummary,
 	type WorkerRecord,
 	type WorkerState,
 } from "@/ui/api/client";
+import { WorkerAgentIcon } from "@/ui/components/atoms/WorkerAgentIcon";
 import { WorkerTerminalDrawer } from "@/ui/components/organisms/WorkerTerminalDrawer";
 import {
 	copyTextSafe,
 	formatWorkerElapsed,
 	formatWorkerTitle,
 	getAgentDisplayName,
+	isWorkerWaitingForReply,
 } from "@/ui/components/organisms/workerHelpers";
 import { Button } from "@/ui/components/ui/button";
 import { Textarea } from "@/ui/components/ui/textarea";
@@ -40,11 +53,17 @@ import { toast } from "@/ui/components/ui/sonner";
 import { useHubOptional } from "@/ui/contexts/HubContext";
 import { useWorkers } from "@/ui/contexts/WorkersContext";
 import { cn } from "@/ui/lib/utils";
-import { getAgentShortBadge, sortWorkersForDisplay } from "./inboxHelpers";
+import { sortWorkersForDisplay } from "./inboxHelpers";
 
 const INSTALL_HINT_CMD = "cargo install herdr-core";
+const LIVE_DETAIL_LINES = 80;
+const FINISHED_OUTPUT_LINES = 200;
+const STICKY_BOTTOM_THRESHOLD_PX = 48;
 
-function getStatusPillStyle(state: WorkerState): {
+function getStatusPillStyle(
+	state: WorkerState,
+	worker?: Pick<WorkerRecord, "rawState" | "turn">,
+): {
 	label: string;
 	dotClass: string;
 	pillClass: string;
@@ -79,6 +98,14 @@ function getStatusPillStyle(state: WorkerState): {
 					"border-rose-500/25 bg-rose-500/10 text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300",
 			};
 		default:
+			if (worker && isWorkerWaitingForReply({ state, ...worker })) {
+				return {
+					label: "Waiting for reply",
+					dotClass: "bg-violet-500",
+					pillClass:
+						"border-violet-500/30 bg-violet-500/10 text-violet-700 dark:border-violet-400/30 dark:bg-violet-400/10 dark:text-violet-300",
+				};
+			}
 			return {
 				label: "Idle",
 				dotClass: "bg-stone-400 dark:bg-stone-500",
@@ -117,6 +144,7 @@ export default function AgentsWorkPage() {
 		removeWorker,
 		openLaunchDialog,
 		openOnboardingDialog,
+		openProfilesDialog,
 	} = useWorkers();
 	const hub = useHubOptional();
 	const navigate = useNavigate();
@@ -130,10 +158,12 @@ export default function AgentsWorkPage() {
 	const sortedWorkers = useMemo(() => sortWorkersForDisplay(workers), [workers]);
 
 	const [selectedId, setSelectedId] = useState<string | null>(queryWorkerId);
-	const [terminalOpen, setTerminalOpen] = useState(false);
+	const [steeringOpen, setSteeringOpen] = useState(false);
+	const [filesExpanded, setFilesExpanded] = useState(false);
 	const [replyText, setReplyText] = useState("");
 	const [sendingReply, setSendingReply] = useState(false);
 	const [sendingApprove, setSendingApprove] = useState(false);
+	const [markingDone, setMarkingDone] = useState(false);
 	const [interrupting, setInterrupting] = useState(false);
 	const [stopping, setStopping] = useState(false);
 	const [removing, setRemoving] = useState(false);
@@ -146,7 +176,13 @@ export default function AgentsWorkPage() {
 	const [detailDiff, setDetailDiff] = useState<GitDiffSummary | undefined>(undefined);
 	const [detailLoading, setDetailLoading] = useState(false);
 	const [detailError, setDetailError] = useState<string | null>(null);
+	const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+
 	const detailGenRef = useRef(0);
+	const outputRef = useRef<HTMLPreElement | null>(null);
+	const stuckToBottomRef = useRef(true);
+	const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+	const prevWorkerTurnRef = useRef<{ id: string; turn: number } | null>(null);
 
 	// Sync selection from URL query param when navigated from launch or Inbox
 	useEffect(() => {
@@ -166,17 +202,49 @@ export default function AgentsWorkPage() {
 		}
 	}, [sortedWorkers, selectedId]);
 
-	// Reset per-worker transient state on switch
+	// Reset per-worker transient state on switch (steering always closed by default)
 	useEffect(() => {
+		setSteeringOpen(false);
+		setFilesExpanded(false);
 		setReplyText("");
 		setRemoveWorktree(false);
 		setCopiedAttach(false);
+		stuckToBottomRef.current = true;
+		setShowJumpToLatest(false);
 	}, [selectedId]);
 
 	const selectedWorker: WorkerRecord | null = useMemo(
 		() => sortedWorkers.find((w) => w.id === selectedId) ?? null,
 		[sortedWorkers, selectedId],
 	);
+
+	// Auto-open steering mode when someone actively steers the currently viewed live worker
+	useEffect(() => {
+		if (!selectedWorker) {
+			prevWorkerTurnRef.current = null;
+			return;
+		}
+		const prev = prevWorkerTurnRef.current;
+		if (
+			prev &&
+			prev.id === selectedWorker.id &&
+			selectedWorker.rawState === "live" &&
+			selectedWorker.turn > prev.turn
+		) {
+			setSteeringOpen(true);
+		}
+		prevWorkerTurnRef.current = {
+			id: selectedWorker.id,
+			turn: selectedWorker.turn,
+		};
+	}, [selectedWorker?.id, selectedWorker?.turn, selectedWorker?.rawState]);
+
+	// Cleanly exit steering if the selected worker transitions to finished
+	useEffect(() => {
+		if (selectedWorker && selectedWorker.rawState !== "live") {
+			setSteeringOpen(false);
+		}
+	}, [selectedWorker?.id, selectedWorker?.rawState]);
 
 	// Live elapsed clock tick while any live worker is present
 	const hasLiveWorker = useMemo(
@@ -189,26 +257,42 @@ export default function AgentsWorkPage() {
 		return () => clearInterval(timer);
 	}, [hasLiveWorker]);
 
-	const loadWorkerDetail = useCallback(async (id: string, signal?: AbortSignal) => {
-		const gen = ++detailGenRef.current;
-		setDetailLoading(true);
-		setDetailError(null);
-		try {
-			const res = await workersApi.get(id, { lines: 80, signal });
-			if (detailGenRef.current !== gen) return;
-			setDetailOutput(res.output ?? "");
-			setDetailDiff(res.diffSummary ?? res.worker.diffSummary);
-		} catch (err) {
-			if (err instanceof DOMException && err.name === "AbortError") return;
-			if (detailGenRef.current !== gen) return;
-			setDetailError(err instanceof Error ? err.message : "Could not load worker output");
-		} finally {
-			if (detailGenRef.current === gen) {
-				setDetailLoading(false);
+	const loadWorkerDetail = useCallback(
+		async (
+			id: string,
+			options?: { lines?: number; signal?: AbortSignal; silent?: boolean },
+		) => {
+			const gen = ++detailGenRef.current;
+			if (!options?.silent) {
+				setDetailLoading(true);
 			}
-		}
-	}, []);
+			setDetailError(null);
+			try {
+				const res = await workersApi.get(id, {
+					lines: options?.lines ?? FINISHED_OUTPUT_LINES,
+					signal: options?.signal,
+				});
+				if (detailGenRef.current !== gen) return;
+				setDetailOutput(res.output ?? "");
+				setDetailDiff(res.diffSummary ?? res.worker.diffSummary);
+			} catch (err) {
+				if (err instanceof DOMException && err.name === "AbortError") return;
+				if (detailGenRef.current !== gen) return;
+				if (!options?.silent) {
+					setDetailError(err instanceof Error ? err.message : "Could not load worker output");
+				}
+			} finally {
+				if (detailGenRef.current === gen && !options?.silent) {
+					setDetailLoading(false);
+				}
+			}
+		},
+		[],
+	);
 
+	// Fetch worker detail once on selection / state / turn change:
+	// - Live workers stream output over xterm PTY WS, so this keeps detailDiff/changed files fresh.
+	// - Finished workers render the captured final output from this response.
 	useEffect(() => {
 		if (!selectedWorker) {
 			setDetailOutput("");
@@ -217,7 +301,12 @@ export default function AgentsWorkPage() {
 			return;
 		}
 		const controller = new AbortController();
-		void loadWorkerDetail(selectedWorker.id, controller.signal);
+		const isSelectedLive = selectedWorker.rawState === "live";
+		void loadWorkerDetail(selectedWorker.id, {
+			lines: isSelectedLive ? LIVE_DETAIL_LINES : FINISHED_OUTPUT_LINES,
+			signal: controller.signal,
+			silent: isSelectedLive,
+		});
 		return () => controller.abort();
 	}, [
 		selectedWorker?.id,
@@ -226,6 +315,41 @@ export default function AgentsWorkPage() {
 		selectedWorker?.rawState,
 		loadWorkerDetail,
 	]);
+
+	// Smart sticky auto-scroll when final output arrives for finished workers
+	useEffect(() => {
+		if (selectedWorker?.rawState === "live") return;
+		const el = outputRef.current;
+		if (!el) return;
+		if (stuckToBottomRef.current) {
+			el.scrollTop = el.scrollHeight;
+		}
+	}, [detailOutput, selectedWorker?.id, selectedWorker?.rawState]);
+
+	const handleOutputScroll = () => {
+		const el = outputRef.current;
+		if (!el) return;
+		const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+		const stuck = distanceFromBottom < STICKY_BOTTOM_THRESHOLD_PX;
+		stuckToBottomRef.current = stuck;
+		setShowJumpToLatest(!stuck);
+	};
+
+	const scrollToLatest = () => {
+		const el = outputRef.current;
+		if (!el) return;
+		stuckToBottomRef.current = true;
+		setShowJumpToLatest(false);
+		el.scrollTop = el.scrollHeight;
+	};
+
+	const handleToggleSteering = () => {
+		setSteeringOpen((open) => !open);
+	};
+
+	const handleOpenSteering = () => {
+		setSteeringOpen(true);
+	};
 
 	const handleOpenTask = async (worker: WorkerRecord) => {
 		if (!worker.taskId) return;
@@ -239,16 +363,25 @@ export default function AgentsWorkPage() {
 		navigate({ to: `/tasks/${encodeURIComponent(worker.taskId)}` });
 	};
 
+	const handleReplyChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+		const el = event.target;
+		setReplyText(el.value);
+		el.style.height = "auto";
+		el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+	};
+
 	const handleSendReply = async () => {
 		if (!selectedWorker || !replyText.trim() || sendingReply) return;
 		setSendingReply(true);
 		try {
 			await sendToWorker(selectedWorker.id, replyText.trim());
 			setReplyText("");
-			toast.success("Reply sent to worker");
-			void loadWorkerDetail(selectedWorker.id);
+			if (replyTextareaRef.current) {
+				replyTextareaRef.current.style.height = "auto";
+			}
+			toast.success("Steering message sent");
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : "Could not send reply");
+			toast.error(err instanceof Error ? err.message : "Could not send message");
 		} finally {
 			setSendingReply(false);
 		}
@@ -267,11 +400,28 @@ export default function AgentsWorkPage() {
 		try {
 			await sendKeysToWorker(selectedWorker.id, ["enter"]);
 			toast.success("Sent Enter approval");
-			void loadWorkerDetail(selectedWorker.id);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : "Could not send approval key");
 		} finally {
 			setSendingApprove(false);
+		}
+	};
+
+	const handleMarkTaskDone = async () => {
+		if (!selectedWorker?.taskId || markingDone) return;
+		setMarkingDone(true);
+		try {
+			await api.updateTask(
+				selectedWorker.taskId,
+				{ status: "done" },
+				selectedWorker.projectId || undefined,
+			);
+			toast.success(`Marked ${selectedWorker.taskId} as Done`);
+			void refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : "Could not mark task done");
+		} finally {
+			setMarkingDone(false);
 		}
 	};
 
@@ -293,6 +443,7 @@ export default function AgentsWorkPage() {
 		setStopping(true);
 		try {
 			await stopWorker(selectedWorker.id);
+			setSteeringOpen(false);
 			toast.success("Worker stopped");
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : "Could not stop worker");
@@ -308,7 +459,7 @@ export default function AgentsWorkPage() {
 			await removeWorker(selectedWorker.id, {
 				removeWorktree: selectedWorker.mode === "worktree" && removeWorktree,
 			});
-			setTerminalOpen(false);
+			setSteeringOpen(false);
 			toast.success(
 				selectedWorker.mode === "worktree" && removeWorktree
 					? "Worker and worktree removed"
@@ -342,9 +493,23 @@ export default function AgentsWorkPage() {
 
 	const runnerUnavailable = status !== null && !status.available;
 	const activeDiff = detailDiff ?? selectedWorker?.diffSummary;
-	const selectedPill = selectedWorker ? getStatusPillStyle(selectedWorker.state) : null;
+	const selectedPill = selectedWorker
+		? getStatusPillStyle(selectedWorker.state, selectedWorker)
+		: null;
 	const isLive = selectedWorker?.rawState === "live";
 	const isWaitingApproval = selectedWorker?.state === "waiting_approval";
+	const isWaitingForReply = selectedWorker ? isWorkerWaitingForReply(selectedWorker) : false;
+	const selectedTitle = selectedWorker ? formatWorkerTitle(selectedWorker) : "";
+	const normalizedSelectedTaskId = selectedWorker?.taskId?.trim().toLowerCase() ?? "";
+	const titleMatchesTaskId =
+		Boolean(normalizedSelectedTaskId) &&
+		(selectedTitle.toLowerCase() === normalizedSelectedTaskId ||
+			selectedTitle.toLowerCase().startsWith(normalizedSelectedTaskId));
+	const hasAnyCountBadge =
+		counts.running > 0 ||
+		counts.waitingApproval > 0 ||
+		counts.done > 0 ||
+		counts.error > 0;
 
 	return (
 		<div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground">
@@ -354,37 +519,38 @@ export default function AgentsWorkPage() {
 					<h1 className="text-[16px] font-semibold tracking-tight text-foreground">
 						Agents&apos; work
 					</h1>
-					<div className="flex flex-wrap items-center gap-1.5 text-[12px] tabular-nums">
-						<span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-muted-foreground">
-							<span className="size-1.5 rounded-full bg-blue-500" />
-							<span className="font-medium text-foreground">{counts.running}</span>
-							<span>running</span>
-						</span>
-						<span
-							className={cn(
-								"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5",
-								counts.waitingApproval > 0
-									? "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
-									: "border-border/60 bg-muted/40 text-muted-foreground",
+					{hasAnyCountBadge && (
+						<div className="flex flex-wrap items-center gap-1.5 text-[12px] tabular-nums">
+							{counts.running > 0 && (
+								<span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-muted-foreground">
+									<span className="size-1.5 rounded-full bg-blue-500" />
+									<span className="font-medium text-foreground">{counts.running}</span>
+									<span>running</span>
+								</span>
 							)}
-						>
-							<span className="size-1.5 rounded-full bg-amber-500" />
-							<span className="font-medium">{counts.waitingApproval}</span>
-							<span>waiting approval</span>
-						</span>
-						<span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-muted-foreground">
-							<span className="size-1.5 rounded-full bg-emerald-500" />
-							<span className="font-medium text-foreground">{counts.done}</span>
-							<span>done</span>
-						</span>
-						{counts.error > 0 && (
-							<span className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300">
-								<span className="size-1.5 rounded-full bg-rose-500" />
-								<span className="font-medium">{counts.error}</span>
-								<span>error</span>
-							</span>
-						)}
-					</div>
+							{counts.waitingApproval > 0 && (
+								<span className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300">
+									<span className="size-1.5 rounded-full bg-amber-500" />
+									<span className="font-medium">{counts.waitingApproval}</span>
+									<span>waiting approval</span>
+								</span>
+							)}
+							{counts.done > 0 && (
+								<span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-muted-foreground">
+									<span className="size-1.5 rounded-full bg-emerald-500" />
+									<span className="font-medium text-foreground">{counts.done}</span>
+									<span>done</span>
+								</span>
+							)}
+							{counts.error > 0 && (
+								<span className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-rose-700 dark:border-rose-400/25 dark:bg-rose-400/10 dark:text-rose-300">
+									<span className="size-1.5 rounded-full bg-rose-500" />
+									<span className="font-medium">{counts.error}</span>
+									<span>error</span>
+								</span>
+							)}
+						</div>
+					)}
 				</div>
 
 				<div className="flex items-center gap-2">
@@ -398,6 +564,21 @@ export default function AgentsWorkPage() {
 						aria-label="Refresh workers"
 					>
 						<RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+					</Button>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={() => openProfilesDialog()}
+						className="h-8 gap-1.5 border-border/60 text-xs font-medium"
+					>
+						<Users className="size-3.5" />
+						<span>Profiles</span>
+						{(status?.preferences.profiles?.length ?? 0) > 0 && (
+							<span className="rounded bg-muted px-1 py-0.2 font-mono text-[10.5px] text-muted-foreground">
+								{status?.preferences.profiles?.length}
+							</span>
+						)}
 					</Button>
 					<Button
 						type="button"
@@ -444,7 +625,16 @@ export default function AgentsWorkPage() {
 									Local worker engine not available
 								</h2>
 								<p className="text-xs leading-relaxed text-muted-foreground">
-									Local workers require <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">herdr-core</code> (<code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">hc</code>) on your <code className="font-mono text-[11px]">PATH</code> when running in plain browser mode. Knowns Desktop bundles it automatically.
+									Local workers require{" "}
+									<code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+										herdr-core
+									</code>{" "}
+									(
+									<code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+										hc
+									</code>
+									) on your <code className="font-mono text-[11px]">PATH</code> when running in
+									plain browser mode. Knowns Desktop bundles it automatically.
 								</p>
 								<div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-2">
 									<code className="truncate font-mono text-xs text-foreground">
@@ -520,7 +710,8 @@ export default function AgentsWorkPage() {
 							No active workers yet
 						</h2>
 						<p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-							Launch a local CLI agent in an isolated git worktree or directly in your repository. Workers stay alive even if you close or reload the UI.
+							Launch a local CLI agent in an isolated git worktree or directly in your repository.
+							Workers stay alive even if you close or reload the UI.
 						</p>
 						<div className="mt-4 flex items-center justify-center gap-2">
 							<Button
@@ -551,18 +742,18 @@ export default function AgentsWorkPage() {
 				</div>
 			) : (
 				<div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-					{/* Left Worker List */}
+					{/* Compact Left Worker Rail */}
 					<aside
 						aria-label="Local workers"
-						className="kn-scroll-auto flex max-h-56 w-full shrink-0 flex-col border-b border-border/60 bg-muted/15 md:max-h-none md:w-[304px] md:border-r md:border-b-0 lg:w-[324px] overflow-y-auto"
+						className="kn-scroll-auto flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-b border-border/60 bg-muted/15 md:max-h-none md:w-[272px] md:border-r md:border-b-0 lg:w-[288px]"
 					>
-						<div className="flex flex-col divide-y divide-border/50">
+						<div className="flex flex-col divide-y divide-border/45">
 							{sortedWorkers.map((worker) => {
 								const active = worker.id === selectedWorker?.id;
-								const pill = getStatusPillStyle(worker.state);
+								const pill = getStatusPillStyle(worker.state, worker);
 								const title = formatWorkerTitle(worker);
 								const elapsed = formatWorkerElapsed(worker.createdAt, worker.finishedAt, nowMs);
-								const shortAgent = getAgentShortBadge(worker.agent);
+								const hasDiff = Boolean(worker.diffSummary && worker.diffSummary.filesChanged > 0);
 								return (
 									<button
 										key={worker.id}
@@ -570,41 +761,33 @@ export default function AgentsWorkPage() {
 										onClick={() => setSelectedId(worker.id)}
 										aria-current={active ? "true" : undefined}
 										className={cn(
-											"flex w-full cursor-pointer flex-col gap-1.5 px-3.5 py-3 text-left outline-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)",
+											"flex w-full cursor-pointer flex-col gap-1 px-3 py-2.5 text-left outline-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)",
 											"focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
 											active
-												? "bg-muted/70 text-foreground"
-												: "hover:bg-muted/40 text-foreground/90",
+												? "bg-muted/75 text-foreground"
+												: "text-foreground/90 hover:bg-muted/40",
 										)}
 									>
-										<div className="flex items-center justify-between gap-2">
-											<div className="flex min-w-0 items-center gap-2">
-												<span className={cn("size-2 shrink-0 rounded-full", pill.dotClass)} />
-												<span className="truncate text-[13px] font-medium text-foreground">
-													{title}
-												</span>
-											</div>
-											<span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-												{elapsed}
+										<div className="flex items-center gap-2">
+											<WorkerAgentIcon agent={worker.agent} className="size-3.5 shrink-0" />
+											<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+												{title}
 											</span>
 										</div>
 
-										<div className="flex flex-wrap items-center justify-between gap-1.5 pl-4 text-[11px] text-muted-foreground">
+										<div className="flex items-center justify-between gap-2 pl-[22px] text-[11px] text-muted-foreground">
 											<div className="flex min-w-0 items-center gap-1.5">
-												<span className="rounded border border-border/60 bg-background/80 px-1 py-0.2 font-mono text-[10px] font-medium text-foreground/80">
-													{shortAgent}
+												<span className={cn("size-1.5 shrink-0 rounded-full", pill.dotClass)} />
+												<span className="truncate">{pill.label}</span>
+												<span aria-hidden="true" className="text-muted-foreground/45">
+													·
 												</span>
-												<span className="truncate">
-													{worker.projectName || worker.projectId}
+												<span className="shrink-0 font-mono text-[10.5px] tabular-nums">
+													{elapsed}
 												</span>
-												{worker.taskId && (
-													<span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
-														{worker.taskId}
-													</span>
-												)}
 											</div>
 
-											{worker.diffSummary && worker.diffSummary.filesChanged > 0 ? (
+											{hasDiff && worker.diffSummary && (
 												<span className="shrink-0 font-mono text-[10.5px] tabular-nums">
 													<span className="text-emerald-600 dark:text-emerald-400">
 														+{worker.diffSummary.insertions}
@@ -612,10 +795,6 @@ export default function AgentsWorkPage() {
 													<span className="text-rose-600 dark:text-rose-400">
 														-{worker.diffSummary.deletions}
 													</span>
-												</span>
-											) : (
-												<span className="shrink-0 text-[10.5px] text-muted-foreground">
-													{pill.label}
 												</span>
 											)}
 										</div>
@@ -628,78 +807,191 @@ export default function AgentsWorkPage() {
 					{/* Right Detail Workspace */}
 					{selectedWorker && selectedPill && (
 						<section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-							{/* Selected Worker Header */}
-							<div className="flex shrink-0 flex-wrap items-start justify-between gap-3 px-5 py-3.5">
+							{/* Single Compact Header Bar */}
+							<div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-background px-5 py-3">
 								<div className="min-w-0 flex-1 space-y-1">
-									<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-										<span className="inline-flex items-center gap-1 font-medium text-foreground/85">
-											<Folder className="size-3.5 text-muted-foreground" />
-											{selectedWorker.projectName || selectedWorker.projectId}
-										</span>
-										{selectedWorker.taskId && (
-											<button
-												type="button"
-												onClick={() => void handleOpenTask(selectedWorker)}
-												className="cursor-pointer rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
-												title={`Open task ${selectedWorker.taskId}`}
-											>
-												{selectedWorker.taskId}
-											</button>
+									<div className="flex min-w-0 flex-wrap items-center gap-2">
+										<WorkerAgentIcon agent={selectedWorker.agent} className="size-4 shrink-0" />
+										{selectedWorker.taskId && titleMatchesTaskId ? (
+											<h2 className="min-w-0 truncate text-[14.5px] font-semibold tracking-tight text-foreground">
+												<button
+													type="button"
+													onClick={() => void handleOpenTask(selectedWorker)}
+													title={`Open task ${selectedWorker.taskId}`}
+													className="group inline-flex max-w-full cursor-pointer items-center gap-1 rounded text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+												>
+													<span className="truncate">{selectedTitle}</span>
+													<ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+												</button>
+											</h2>
+										) : (
+											<>
+												<h2 className="truncate text-[14.5px] font-semibold tracking-tight text-foreground">
+													{selectedTitle}
+												</h2>
+												{selectedWorker.taskId && (
+													<button
+														type="button"
+														onClick={() => void handleOpenTask(selectedWorker)}
+														className="shrink-0 cursor-pointer rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+														title={`Open task ${selectedWorker.taskId}`}
+													>
+														{selectedWorker.taskId}
+													</button>
+												)}
+											</>
 										)}
 										<span
 											className={cn(
-												"inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+												"inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium",
 												selectedPill.pillClass,
 											)}
 										>
 											<span className={cn("size-1.5 rounded-full", selectedPill.dotClass)} />
 											{selectedPill.label}
 										</span>
+										{isLive && steeringOpen && (
+											<span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-400/30 dark:bg-blue-400/10 dark:text-blue-300">
+												<span className="size-1.5 rounded-full bg-blue-500" />
+												Steering active
+											</span>
+										)}
 									</div>
-									<h2 className="truncate text-[15px] font-semibold tracking-tight text-foreground">
-										{formatWorkerTitle(selectedWorker)}
-									</h2>
+
+									{/* Single subtle secondary metadata line */}
+									<div className="flex min-w-0 items-center gap-2 truncate text-[11.5px] text-muted-foreground">
+										<span className="shrink-0">
+											{getAgentDisplayName(selectedWorker.agent, agents)}
+										</span>
+										{selectedWorker.model && (
+											<>
+												<span aria-hidden="true" className="shrink-0 text-muted-foreground/45">
+													·
+												</span>
+												<span
+													className="max-w-[180px] truncate font-mono text-[11px]"
+													title={selectedWorker.model}
+												>
+													{selectedWorker.model}
+												</span>
+											</>
+										)}
+										<span aria-hidden="true" className="shrink-0 text-muted-foreground/45">
+											·
+										</span>
+										<span
+											className="max-w-[160px] truncate"
+											title={
+												selectedWorker.mode === "worktree"
+													? selectedWorker.branch
+														? `worktree (${selectedWorker.branch})`
+														: "worktree"
+													: "direct"
+											}
+										>
+											{selectedWorker.mode === "worktree" ? "worktree" : "direct"}
+										</span>
+										<span aria-hidden="true" className="shrink-0 text-muted-foreground/45">
+											·
+										</span>
+										<span className="shrink-0 font-mono text-[11px] tabular-nums">
+											{formatWorkerElapsed(
+												selectedWorker.createdAt,
+												selectedWorker.finishedAt,
+												nowMs,
+											)}
+										</span>
+
+										{activeDiff && activeDiff.filesChanged > 0 && (
+											<>
+												<span aria-hidden="true" className="shrink-0 text-muted-foreground/45">
+													·
+												</span>
+												<button
+													type="button"
+													onClick={() => setFilesExpanded((v) => !v)}
+													aria-expanded={filesExpanded}
+													className={cn(
+														"inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors",
+														filesExpanded
+															? "bg-muted text-foreground"
+															: "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+													)}
+												>
+													<FileCode2 className="size-3" />
+													<span>Files</span>
+													<span className="font-mono text-[10.5px] tabular-nums">
+														(
+														<span className="text-emerald-600 dark:text-emerald-400">
+															+{activeDiff.insertions}
+														</span>{" "}
+														<span className="text-rose-600 dark:text-rose-400">
+															-{activeDiff.deletions}
+														</span>
+														)
+													</span>
+													<ChevronDown
+														className={cn(
+															"size-3 transition-transform",
+															filesExpanded && "rotate-180",
+														)}
+													/>
+												</button>
+											</>
+										)}
+
+										{selectedWorker.attachCommand && (
+											<button
+												type="button"
+												onClick={() => void handleCopyAttach()}
+												title="Copy hc attach command"
+												aria-label="Copy hc attach command"
+												className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+											>
+												{copiedAttach ? (
+													<Check className="size-3 text-emerald-500" />
+												) : (
+													<Copy className="size-3" />
+												)}
+											</button>
+										)}
+									</div>
 								</div>
 
-								{/* Header Controls */}
-								<div className="flex flex-wrap items-center gap-1.5">
-									<Button
-										type="button"
-										variant={terminalOpen ? "secondary" : "outline"}
-										size="sm"
-										onClick={() => setTerminalOpen((open) => !open)}
-										aria-pressed={terminalOpen}
-										className="h-8 gap-1.5 border-border/60 text-xs font-medium"
-									>
-										<Terminal className="size-3.5" />
-										<span>Terminal</span>
-									</Button>
-
+								{/* Minimal Right Controls */}
+								<div className="flex shrink-0 items-center gap-1.5">
 									{isLive ? (
 										<>
 											<Button
 												type="button"
-												variant="outline"
+												variant={steeringOpen ? "default" : "outline"}
 												size="sm"
-												disabled={interrupting}
-												onClick={() => void handleInterrupt()}
-												className="h-8 gap-1.5 border-border/60 text-xs font-medium"
-												title="Send Ctrl+C interrupt"
-											>
-												{interrupting ? (
-													<Loader2 className="size-3.5 animate-spin" />
-												) : (
-													<Zap className="size-3.5" />
+												onClick={handleToggleSteering}
+												aria-pressed={steeringOpen}
+												className={cn(
+													"h-8 gap-1.5 text-xs font-medium",
+													!steeringOpen && "border-border/60",
 												)}
-												<span>Interrupt</span>
+											>
+												{steeringOpen ? (
+													<>
+														<X className="size-3.5" />
+														<span>Exit Steering</span>
+													</>
+												) : (
+													<>
+														<MessageSquare className="size-3.5" />
+														<span>Steer</span>
+													</>
+												)}
 											</Button>
 											<Button
 												type="button"
-												variant="outline"
+												variant="ghost"
 												size="sm"
 												disabled={stopping}
 												onClick={() => void handleStop()}
-												className="h-8 gap-1.5 border-rose-500/30 text-xs font-medium text-rose-700 hover:bg-rose-500/10 hover:text-rose-800 dark:border-rose-400/30 dark:text-rose-300 dark:hover:bg-rose-400/10"
+												className="h-8 gap-1.5 text-xs font-medium text-rose-700 hover:bg-rose-500/10 hover:text-rose-800 dark:text-rose-300 dark:hover:bg-rose-400/10"
 											>
 												{stopping ? (
 													<Loader2 className="size-3.5 animate-spin" />
@@ -742,197 +1034,260 @@ export default function AgentsWorkPage() {
 								</div>
 							</div>
 
-							{/* Flat Hairline Metadata Strip */}
-							<div className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5 border-y border-border/60 bg-muted/20 px-5 py-2 text-xs text-muted-foreground">
-								<div className="flex items-center gap-1.5">
-									<span className="text-muted-foreground/80">Agent</span>
-									<span className="font-medium text-foreground">
-										{getAgentDisplayName(selectedWorker.agent, agents)}
-									</span>
-								</div>
-
-								<div className="flex items-center gap-1.5">
-									<span className="text-muted-foreground/80">Runtime</span>
-									<span className="font-mono text-[11.5px] text-foreground">
-										herdr-core ({selectedWorker.id.slice(0, 10)})
-									</span>
-									{selectedWorker.attachCommand && (
-										<button
-											type="button"
-											onClick={() => void handleCopyAttach()}
-											title={`Copy attach command: ${selectedWorker.attachCommand}`}
-											className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-mono text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-										>
-											{copiedAttach ? (
-												<>
-													<Check className="size-3 text-emerald-500" />
-													<span>Copied</span>
-												</>
-											) : (
-												<>
-													<Copy className="size-3" />
-													<span>hc attach</span>
-												</>
-											)}
-										</button>
-									)}
-								</div>
-
-								<div className="flex items-center gap-1.5">
-									<span className="text-muted-foreground/80">Mode</span>
-									<span className="inline-flex items-center gap-1 font-medium text-foreground">
-										{selectedWorker.mode === "worktree" ? (
-											<GitBranch className="size-3 text-muted-foreground" />
-										) : (
-											<FolderGit2 className="size-3 text-muted-foreground" />
-										)}
-										<span>
-											{selectedWorker.mode === "worktree"
-												? selectedWorker.branch
-													? `worktree (${selectedWorker.branch})`
-													: "worktree"
-												: "direct"}
-										</span>
-									</span>
-								</div>
-
-								<div className="flex items-center gap-1.5 tabular-nums">
-									<span className="text-muted-foreground/80">Diff</span>
-									{activeDiff && activeDiff.filesChanged > 0 ? (
-										<span className="font-mono text-[11.5px]">
-											<span className="text-foreground">
-												{activeDiff.filesChanged}{" "}
-												{activeDiff.filesChanged === 1 ? "file" : "files"}
-											</span>{" "}
-											<span className="text-emerald-600 dark:text-emerald-400">
-												+{activeDiff.insertions}
-											</span>{" "}
-											<span className="text-rose-600 dark:text-rose-400">
-												-{activeDiff.deletions}
-											</span>
-										</span>
-									) : (
-										<span className="text-muted-foreground">No changes yet</span>
-									)}
-								</div>
-
-								<div className="flex items-center gap-1.5 tabular-nums">
-									<span className="text-muted-foreground/80">Elapsed</span>
-									<span className="font-mono text-[11.5px] text-foreground">
-										{formatWorkerElapsed(
-											selectedWorker.createdAt,
-											selectedWorker.finishedAt,
-											nowMs,
-										)}
-									</span>
-								</div>
-							</div>
-
-							{/* Scrollable Structured Workspace Body */}
-							<div className="kn-scroll-auto flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
-								{/* Approval / Reply Section */}
-								<div
-									className={cn(
-										"flex flex-col gap-3 rounded-xl border p-4",
-										isWaitingApproval
-											? "border-amber-500/35 bg-amber-500/8 dark:border-amber-400/30 dark:bg-amber-400/8"
-											: "border-border/60 bg-muted/15",
-									)}
-								>
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<div className="flex min-w-0 items-center gap-2">
-											{isWaitingApproval ? (
-												<AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-											) : (
-												<CheckCircle2 className="size-4 shrink-0 text-muted-foreground" />
-											)}
-											<div className="min-w-0">
-												<h3 className="text-xs font-semibold text-foreground">
-													{isWaitingApproval
-														? "Approval or input required"
-														: isLive
-															? "Send instructions or reply"
-															: "Run summary"}
-												</h3>
-												{selectedWorker.statusMessage && (
-													<p className="truncate text-xs text-muted-foreground">
-														{selectedWorker.statusMessage}
-													</p>
+							{/* Optional Collapsible Changed Files Strip */}
+							{filesExpanded && activeDiff && activeDiff.changedFiles.length > 0 && (
+								<div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 bg-muted/20 px-5 py-2">
+									{activeDiff.changedFiles.slice(0, 12).map((file) => {
+										const tag = fileStatusTag(file.status);
+										return (
+											<span
+												key={file.path}
+												title={`${file.status}: ${file.path} (+${file.insertions} -${file.deletions})`}
+												className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-background px-2 py-0.5 font-mono text-[11px] text-foreground"
+											>
+												<span className={cn("font-medium", tag.className)}>{tag.label}</span>
+												<span className="truncate">{file.path}</span>
+												{(file.insertions > 0 || file.deletions > 0) && (
+													<span className="shrink-0 tabular-nums text-[10px] text-muted-foreground">
+														+{file.insertions} -{file.deletions}
+													</span>
 												)}
+											</span>
+										);
+									})}
+									{activeDiff.changedFiles.length > 12 && (
+										<span className="text-[11px] tabular-nums text-muted-foreground">
+											+{activeDiff.changedFiles.length - 12} more files
+										</span>
+									)}
+								</div>
+							)}
+
+							{/* Main Viewport Container */}
+							<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
+								{/* Slim Approval Banner (only when waiting approval and steering is closed) */}
+								{isWaitingApproval && !steeringOpen && (
+									<div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 dark:border-amber-400/30 dark:bg-amber-400/10">
+										<div className="flex min-w-0 items-center gap-2">
+											<AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+											<span className="truncate text-xs font-medium text-amber-900 dark:text-amber-200">
+												{selectedWorker.statusMessage || "Worker is waiting for approval"}
+											</span>
+										</div>
+										<div className="flex shrink-0 items-center gap-1.5">
+											<Button
+												type="button"
+												size="sm"
+												disabled={sendingApprove}
+												onClick={() => void handleApproveEnter()}
+												className="h-7 gap-1.5 px-2.5 text-xs font-medium"
+											>
+												{sendingApprove ? (
+													<Loader2 className="size-3 animate-spin" />
+												) : (
+													<CornerDownLeft className="size-3" />
+												)}
+												<span>Approve (Enter)</span>
+											</Button>
+											<Button
+												type="button"
+												size="sm"
+												variant="outline"
+												onClick={handleOpenSteering}
+												className="h-7 gap-1.5 border-amber-500/35 bg-background/80 px-2.5 text-xs font-medium hover:bg-background"
+											>
+												<MessageSquare className="size-3" />
+												<span>Steer</span>
+											</Button>
+										</div>
+									</div>
+								)}
+
+								{/* Contextual Waiting-for-Reply Banner (only when waiting for reply and steering is closed) */}
+								{isWaitingForReply && !steeringOpen && (
+									<div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-violet-500/35 bg-violet-500/10 px-3.5 py-2.5 dark:border-violet-400/30 dark:bg-violet-400/10">
+										<div className="flex min-w-0 flex-1 items-start gap-2.5">
+											<MessageSquare className="mt-0.5 size-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+											<div className="min-w-0 flex-1 space-y-0.5">
+												<div className="text-xs font-semibold text-violet-950 dark:text-violet-200">
+													Waiting for your reply
+												</div>
+												<p
+													title={
+														selectedWorker.statusMessage?.trim() ||
+														"Worker finished its turn and is waiting for your instructions"
+													}
+													className="line-clamp-2 text-xs leading-snug text-violet-900/85 dark:text-violet-200/85"
+												>
+													{selectedWorker.statusMessage?.trim() ||
+														"Worker finished its turn and is waiting for your instructions"}
+												</p>
 											</div>
 										</div>
-
-										{isLive && (
-											<div className="flex flex-wrap items-center gap-1.5">
+										<div className="flex shrink-0 items-center gap-1.5">
+											<Button
+												type="button"
+												size="sm"
+												onClick={handleOpenSteering}
+												className="h-7 gap-1.5 bg-violet-600 px-2.5 text-xs font-medium text-white hover:bg-violet-700 dark:bg-violet-500 dark:hover:bg-violet-400"
+											>
+												<MessageSquare className="size-3" />
+												<span>Reply</span>
+											</Button>
+											{selectedWorker.taskId && (
 												<Button
 													type="button"
 													size="sm"
-													variant={isWaitingApproval ? "default" : "outline"}
-													disabled={sendingApprove}
-													onClick={() => void handleApproveEnter()}
-													className="h-7 gap-1.5 px-2.5 text-xs font-medium"
+													variant="outline"
+													disabled={markingDone}
+													onClick={() => void handleMarkTaskDone()}
+													className="h-7 gap-1.5 border-violet-500/35 bg-background/80 px-2.5 text-xs font-medium text-violet-900 hover:bg-background dark:border-violet-400/35 dark:text-violet-200"
 												>
-													{sendingApprove ? (
+													{markingDone ? (
 														<Loader2 className="size-3 animate-spin" />
 													) : (
-														<CornerDownLeft className="size-3" />
+														<CheckCircle2 className="size-3" />
 													)}
-													<span>Approve (Enter)</span>
+													<span>Mark Done</span>
 												</Button>
-												<Button
-													type="button"
-													size="sm"
-													variant="ghost"
-													onClick={() => setTerminalOpen(true)}
-													className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
-												>
-													<Terminal className="size-3" />
-													<span>Open interactive prompt</span>
-												</Button>
-											</div>
-										)}
-									</div>
-
-									{/* Changed Files Pills */}
-									{activeDiff && activeDiff.changedFiles.length > 0 && (
-										<div className="flex flex-wrap items-center gap-1.5">
-											{activeDiff.changedFiles.slice(0, 12).map((file) => {
-												const tag = fileStatusTag(file.status);
-												return (
-													<span
-														key={file.path}
-														title={`${file.status}: ${file.path} (+${file.insertions} -${file.deletions})`}
-														className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-background px-2 py-0.5 font-mono text-[11px] text-foreground"
-													>
-														<FileCode2 className="size-3 shrink-0 text-muted-foreground" />
-														<span className={cn("font-medium", tag.className)}>{tag.label}</span>
-														<span className="truncate">{file.path}</span>
-														{(file.insertions > 0 || file.deletions > 0) && (
-															<span className="shrink-0 tabular-nums text-[10px] text-muted-foreground">
-																+{file.insertions} -{file.deletions}
-															</span>
-														)}
-													</span>
-												);
-											})}
-											{activeDiff.changedFiles.length > 12 && (
-												<span className="text-[11px] tabular-nums text-muted-foreground">
-													+{activeDiff.changedFiles.length - 12} more files
-												</span>
 											)}
 										</div>
-									)}
+									</div>
+								)}
 
-									{/* Quick Reply Input for Live Workers */}
-									{isLive && (
-										<div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+								{/* Single Full-Height Output / Live PTY Viewport */}
+								<div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-zinc-950 text-zinc-100 shadow-xs">
+									{isLive ? (
+										<WorkerTerminalDrawer
+											worker={selectedWorker}
+											open={true}
+											readOnly={!steeringOpen}
+											onWorkerExited={() => void refresh()}
+											onOpenChange={(open) => {
+												if (!open) setSteeringOpen(false);
+											}}
+											embedded
+										/>
+									) : (
+										<>
+											<div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-zinc-900/90 px-3.5 py-2">
+												<div className="flex min-w-0 items-center gap-2">
+													<span className="relative flex size-2 shrink-0">
+														<span className="relative inline-flex size-2 rounded-full bg-zinc-600" />
+													</span>
+													<span className="truncate text-xs font-medium text-zinc-200">
+														Final output
+													</span>
+													<span className="rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-zinc-400">
+														Read-only
+													</span>
+												</div>
+
+												<div className="flex items-center gap-1.5">
+													{detailLoading && (
+														<Loader2 className="size-3 animate-spin text-zinc-400" />
+													)}
+													<button
+														type="button"
+														onClick={() =>
+															void loadWorkerDetail(selectedWorker.id, {
+																lines: FINISHED_OUTPUT_LINES,
+															})
+														}
+														title="Refresh output"
+														aria-label="Refresh output"
+														className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100"
+													>
+														<RefreshCw className="size-3.5" />
+													</button>
+												</div>
+											</div>
+
+											<div className="relative flex min-h-0 flex-1 flex-col">
+												{detailError ? (
+													<div className="px-4 py-3 text-xs text-amber-300">{detailError}</div>
+												) : (
+													<pre
+														ref={outputRef}
+														onScroll={handleOutputScroll}
+														className="kn-scroll-auto min-h-0 flex-1 overflow-auto p-4 font-mono text-[12px] leading-[1.6] whitespace-pre-wrap break-words text-zinc-100/95"
+													>
+														{detailOutput.trim()
+															? detailOutput
+															: detailLoading
+																? "Loading output..."
+																: "No output captured yet."}
+													</pre>
+												)}
+
+												{showJumpToLatest && detailOutput.trim() && (
+													<button
+														type="button"
+														onClick={scrollToLatest}
+														className="absolute right-4 bottom-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-zinc-900/95 px-2.5 py-1 text-[11px] font-medium text-zinc-100 shadow-md backdrop-blur-xs transition-colors hover:bg-zinc-800"
+													>
+														<ArrowDown className="size-3" />
+														<span>Jump to latest</span>
+													</button>
+												)}
+											</div>
+										</>
+									)}
+								</div>
+
+								{/* Compact Bottom Steering Bar (docked below viewport, ONLY when steeringOpen && isLive) */}
+								{isLive && steeringOpen && (
+									<div className="flex shrink-0 flex-col gap-2 rounded-xl border border-border/70 bg-muted/25 p-2.5">
+										<div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+											<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+												<span className="size-1.5 rounded-full bg-blue-500" />
+												<span>Steering controls</span>
+											</span>
+											<div className="flex flex-wrap items-center gap-1.5">
+												{isWaitingApproval && (
+													<Button
+														type="button"
+														size="sm"
+														disabled={sendingApprove}
+														onClick={() => void handleApproveEnter()}
+														className="h-7 gap-1.5 px-2.5 text-[11.5px] font-medium"
+													>
+														{sendingApprove ? (
+															<Loader2 className="size-3 animate-spin" />
+														) : (
+															<CornerDownLeft className="size-3" />
+														)}
+														<span>Approve (Enter)</span>
+													</Button>
+												)}
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													disabled={interrupting}
+													onClick={() => void handleInterrupt()}
+													className="h-7 gap-1.5 border-border/60 bg-background px-2.5 text-[11.5px] font-medium"
+													title="Send Ctrl+C interrupt"
+												>
+													{interrupting ? (
+														<Loader2 className="size-3 animate-spin" />
+													) : (
+														<Zap className="size-3" />
+													)}
+													<span>Interrupt (Ctrl+C)</span>
+												</Button>
+											</div>
+										</div>
+
+										<div className="flex items-end gap-2">
 											<Textarea
+												ref={replyTextareaRef}
 												value={replyText}
-												onChange={(e) => setReplyText(e.target.value)}
+												onChange={handleReplyChange}
 												onKeyDown={handleReplyKeyDown}
-												rows={2}
-												placeholder="Reply or steer this worker... (Cmd+Enter to send)"
-												className="min-h-[56px] flex-1 resize-none border-border/60 bg-background text-xs leading-relaxed"
+												rows={1}
+												placeholder="Steer this worker… (⌘↵ to send)"
+												className="min-h-[36px] max-h-[120px] flex-1 resize-none border-border/60 bg-background py-2 text-xs leading-relaxed"
 											/>
 											<Button
 												type="button"
@@ -949,71 +1304,9 @@ export default function AgentsWorkPage() {
 												<span>Send</span>
 											</Button>
 										</div>
-									)}
-
-									{isWaitingApproval && (
-										<p className="text-[11px] text-muted-foreground">
-											Need arrow keys or a multi-option TUI prompt? Click{" "}
-											<button
-												type="button"
-												onClick={() => setTerminalOpen(true)}
-												className="cursor-pointer font-medium text-foreground underline underline-offset-2"
-											>
-												Open Terminal
-											</button>{" "}
-											to interact directly with the live PTY.
-										</p>
-									)}
-								</div>
-
-								{/* Recent Output Excerpt */}
-								<div className="flex min-h-0 flex-1 flex-col gap-2">
-									<div className="flex items-center justify-between gap-2">
-										<span className="text-xs font-medium text-muted-foreground">
-											Recent output
-										</span>
-										<div className="flex items-center gap-2">
-											{detailLoading && (
-												<Loader2 className="size-3 animate-spin text-muted-foreground" />
-											)}
-											<button
-												type="button"
-												onClick={() => void loadWorkerDetail(selectedWorker.id)}
-												className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-											>
-												<RefreshCw className="size-3" />
-												<span>Refresh</span>
-											</button>
-										</div>
 									</div>
-
-									{detailError ? (
-										<div className="rounded-xl border border-border/60 bg-muted/20 px-3.5 py-3 text-xs text-muted-foreground">
-											{detailError}
-										</div>
-									) : (
-										<pre className="kn-scroll-auto max-h-[360px] min-h-[140px] flex-1 overflow-auto rounded-xl border border-border/60 bg-muted/25 p-3.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-foreground/90">
-											{detailOutput.trim()
-												? detailOutput
-												: detailLoading
-													? "Loading recent output..."
-													: "No output captured yet. Open Terminal for live interactive output."}
-										</pre>
-									)}
-								</div>
+								)}
 							</div>
-
-							{/* Collapsible Bottom Lazy Terminal Drawer */}
-							{terminalOpen && (
-								<div className="shrink-0 border-t border-border/60 bg-background p-3">
-									<WorkerTerminalDrawer
-										worker={selectedWorker}
-										open={terminalOpen}
-										onOpenChange={setTerminalOpen}
-										height={280}
-									/>
-								</div>
-							)}
 						</section>
 					)}
 				</div>

@@ -13,6 +13,7 @@ const base = (over: Record<string, unknown> = {}) =>
 
 describe("activityActor", () => {
 	test("mcp client becomes a named agent", () => {
+		expect(activityActor("mcp:antigravity")).toEqual({ name: "Antigravity", agent: true });
 		expect(activityActor("mcp:claude-code")).toEqual({ name: "Claude Code", agent: true });
 		expect(activityActor("mcp:some-new-tool")).toEqual({ name: "Some New Tool", agent: true });
 	});

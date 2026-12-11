@@ -40,6 +40,8 @@ export type SSEEventType =
 	| "operation:finished"
 	| "operation:removed"
 	| "workers:updated"
+	| "worker:auto-started"
+	| "worker:auto-stopped"
 	| "inbox:updated";
 
 // Event payload types
@@ -65,6 +67,22 @@ export interface SSEEventPayloads {
 	"operation:finished": OperationEvent;
 	"operation:removed": OperationRemovedEvent;
 	"workers:updated": { reason?: string; workerId?: string; projectId?: string; preferences?: unknown };
+	"worker:auto-started": {
+		workerId: string;
+		taskId: string;
+		projectId?: string;
+		profileId: string;
+		profileName: string;
+		agent: string;
+		model?: string;
+	};
+	"worker:auto-stopped": {
+		workerId: string;
+		taskId: string;
+		projectId?: string;
+		agent: string;
+		model?: string;
+	};
 	"inbox:updated": { reason?: string; workerId?: string; projectId?: string };
 }
 
@@ -381,6 +399,28 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 					// Keep empty payload if server sent blank data.
 				}
 				emit("workers:updated", data);
+			});
+
+			addHandler(eventSource, "worker:auto-started", (e) => {
+				try {
+					const data = JSON.parse(e.data) as SSEEventPayloads["worker:auto-started"];
+					if (data && data.workerId) {
+						emit("worker:auto-started", data);
+					}
+				} catch {
+					// Ignore malformed auto-start event payload.
+				}
+			});
+
+			addHandler(eventSource, "worker:auto-stopped", (e) => {
+				try {
+					const data = JSON.parse(e.data) as SSEEventPayloads["worker:auto-stopped"];
+					if (data && data.workerId) {
+						emit("worker:auto-stopped", data);
+					}
+				} catch {
+					// Ignore malformed auto-stop event payload.
+				}
 			});
 
 			addHandler(eventSource, "inbox:updated", (e) => {

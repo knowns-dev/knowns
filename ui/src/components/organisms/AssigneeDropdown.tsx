@@ -3,7 +3,10 @@ import { Check, ChevronsUpDown, Hand, Search, User, UserX } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Button } from "../ui/button";
 import Avatar from "../atoms/Avatar";
+import { WorkerAgentIcon } from "../atoms/WorkerAgentIcon";
+import { useWorkersOptional } from "@/ui/contexts/WorkersContext";
 import { cn } from "@/ui/lib/utils";
+import { isProfileAutoStartEnabled } from "./workerHelpers";
 
 interface AssigneeDropdownProps {
 	value: string;
@@ -43,7 +46,7 @@ const asHandle = (s: string) => (s.startsWith("@") ? s : `@${s}`);
 
 interface Row {
 	id: string;
-	group: "Actions" | "Recent" | "Add New";
+	group: "Actions" | "Worker Profiles" | "Recent" | "Add New";
 	label: ReactNode;
 	icon: ReactNode;
 	selected?: boolean;
@@ -69,6 +72,15 @@ export default function AssigneeDropdown({
 	const [active, setActive] = useState(0);
 	const listRef = useRef<HTMLDivElement>(null);
 	const baseId = useId();
+	const workersCtx = useWorkersOptional();
+	const workerProfiles = workersCtx?.status?.preferences.profiles ?? [];
+	const globalAutoStart = workersCtx?.status?.preferences.autoStartOnInProgress;
+
+	const matchedProfile = useMemo(() => {
+		if (!value) return undefined;
+		const lower = value.toLowerCase();
+		return workerProfiles.find((p) => p.assignee.toLowerCase() === lower);
+	}, [value, workerProfiles]);
 
 	useEffect(() => {
 		setRecentAssignees(getRecentAssignees());
@@ -95,7 +107,43 @@ export default function AssigneeDropdown({
 			out.push({ id: "grab", group: "Actions", label: `Grab task (${currentUser})`, icon: <Hand />, run: () => handleSelect(currentUser) });
 		if (value && (!query || "unassign".includes(query)))
 			out.push({ id: "unassign", group: "Actions", label: "Unassign", icon: <UserX />, run: () => handleSelect("") });
+
+		const profileAssignees = new Set<string>();
+		for (const profile of workerProfiles) {
+			profileAssignees.add(profile.assignee.toLowerCase());
+			if (
+				query &&
+				!profile.name.toLowerCase().includes(query) &&
+				!profile.assignee.toLowerCase().includes(query) &&
+				!profile.agent.toLowerCase().includes(query)
+			) {
+				continue;
+			}
+			const autoEnabled = isProfileAutoStartEnabled(profile, globalAutoStart);
+			out.push({
+				id: `profile:${profile.id}`,
+				group: "Worker Profiles",
+				label: (
+					<div className="flex min-w-0 items-center gap-1.5">
+						<span className="truncate font-medium text-foreground">{profile.name}</span>
+						<span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+							{profile.assignee}
+						</span>
+						{autoEnabled && (
+							<span className="ml-auto shrink-0 rounded border border-emerald-500/30 bg-emerald-500/10 px-1 py-px text-[10px] font-medium leading-tight text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-300">
+								Auto
+							</span>
+						)}
+					</div>
+				),
+				icon: <WorkerAgentIcon agent={profile.agent} className="size-3.5" />,
+				selected: value.toLowerCase() === profile.assignee.toLowerCase(),
+				run: () => handleSelect(profile.assignee),
+			});
+		}
+
 		for (const a of recentAssignees) {
+			if (profileAssignees.has(a.toLowerCase())) continue;
 			if (query && !a.toLowerCase().includes(query)) continue;
 			out.push({
 				id: `recent:${a}`,
@@ -107,11 +155,17 @@ export default function AssigneeDropdown({
 			});
 		}
 		const typed = search.trim();
-		if (typed && !recentAssignees.some((a) => a.toLowerCase() === asHandle(typed).toLowerCase()))
+		const typedHandle = typed ? asHandle(typed).toLowerCase() : "";
+		if (
+			typed &&
+			!profileAssignees.has(typedHandle) &&
+			!recentAssignees.some((a) => a.toLowerCase() === typedHandle)
+		) {
 			out.push({ id: "add", group: "Add New", label: `Add "${asHandle(typed)}"`, icon: <User />, run: () => handleSelect(asHandle(typed)) });
+		}
 		return out;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [search, recentAssignees, value, currentUser, showGrabButton]);
+	}, [search, recentAssignees, workerProfiles, globalAutoStart, value, currentUser, showGrabButton]);
 
 	// Highlight the first row whenever the list changes or it opens.
 	useEffect(() => setActive(0), [search, open]);
@@ -163,7 +217,11 @@ export default function AssigneeDropdown({
 						<div className="flex items-center gap-2 min-w-0 flex-1">
 							{value ? (
 								<>
-									<Avatar name={value} size="sm" className="shrink-0" />
+									{matchedProfile ? (
+										<WorkerAgentIcon agent={matchedProfile.agent} className="size-3.5 shrink-0" />
+									) : (
+										<Avatar name={value} size="sm" className="shrink-0" />
+									)}
 									<span className="truncate">{value}</span>
 								</>
 							) : (
@@ -176,7 +234,7 @@ export default function AssigneeDropdown({
 						<ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
 					</Button>
 				</PopoverTrigger>
-				<PopoverContent className="flex w-[250px] flex-col overflow-hidden p-0" align="start">
+				<PopoverContent className="flex w-[280px] flex-col overflow-hidden p-0" align="start">
 					<div className="flex flex-none items-center gap-2 border-b px-3">
 						<Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
 						<input
