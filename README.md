@@ -222,7 +222,7 @@ A native desktop shell (Tauri + local CLI sidecar) built for everyday project ma
 
 Launch and supervise local CLI agents (**Antigravity**, **Claude Code**, **Codex**, or any custom CLI) directly on Knowns tasks inside isolated **git worktrees** (or direct mode):
 
-- **Live PTY terminal** — full-color `xterm.js` live output, read-only by default, with one-click in-place **Steering** whenever you want to reply or take over
+- **Live PTY terminal** — full-color terminal live output, read-only by default, with one-click in-place **Steering** whenever you want to reply or take over
 - **Worker Profiles & Lifecycle Automation** — assign `@antigravity`, `@claude-code`, or `@codex` and drag a task to **In Progress** to auto-start a worker; move a task to **Done** to auto-stop it cleanly; automatic workspace-trust handling; proactive notifications & Inbox cards when a worker needs approval or waits for a reply
 - **Shared across Desktop, CLI, and MCP** — any AI harness can launch and control the exact same local workers via the MCP `worker` tool (`start`, `list`, `read`, `send`, `keys`, `interrupt`, `stop`, `remove`) or `knowns worker` CLI, with real-time board & badge sync in Knowns Desktop and Web UI
 

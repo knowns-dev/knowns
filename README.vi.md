@@ -222,7 +222,7 @@ Giờ khi AI đọc project — hoặc chạy dưới dạng local worker trên 
 
 Khởi chạy và giám sát trực tiếp các local CLI agents (**Antigravity**, **Claude Code**, **Codex** hoặc CLI tùy chỉnh) trên task Knowns trong **git worktree** cô lập (hoặc chạy trực tiếp):
 
-- **Live PTY terminal** — hiển thị output màu trực tiếp bằng `xterm.js`, mặc định chỉ đọc (read-only), bật **Steering** tại chỗ chỉ với 1 click khi bạn muốn trả lời hoặc tiếp quản
+- **Live PTY terminal** — hiển thị output màu trực tiếp trên terminal, mặc định chỉ đọc (read-only), bật **Steering** tại chỗ chỉ với 1 click khi bạn muốn trả lời hoặc tiếp quản
 - **Worker Profiles & Tự động hóa vòng đời** — gán `@antigravity`, `@claude-code` hoặc `@codex` rồi kéo task sang **In Progress** để tự khởi chạy worker; chuyển task sang **Done** để dừng worker gọn gàng; tự xử lý workspace-trust; gửi thông báo chủ động & thẻ Inbox khi worker cần duyệt hoặc chờ phản hồi
 - **Dùng chung giữa Desktop, CLI và MCP** — mọi AI harness đều có thể khởi chạy và điều khiển cùng một local worker qua MCP `worker` tool (`start`, `list`, `read`, `send`, `keys`, `interrupt`, `stop`, `remove`) hoặc `knowns worker` CLI, đồng bộ board và badge theo thời gian thực trên Knowns Desktop & Web UI
 
