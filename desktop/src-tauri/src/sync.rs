@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering as CmpOrdering;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const VERSION_STAMP_FILENAME: &str = ".knowns-version";
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +18,8 @@ pub enum SyncStatus {
     Synced,
     /// Destination already matched the current version and source metadata; copy skipped.
     UpToDate,
+    /// Destination already holds a newer CLI version than the Desktop App bundle; downgrade skipped.
+    SkippedNewerInstalled { installed: String, bundled: String },
     /// Destination already existed and could not be replaced because another process (e.g., an
     /// active MCP client on Windows) held a file lock on it. Existing binary path is returned.
     SkippedLocked { reason: String },
@@ -120,14 +125,29 @@ pub fn sync_binary(source: &Path, app_version: &str) -> Result<SyncOutcome, Sync
 }
 
 /// Synchronizes `source` into `dest_dir` using atomic temp-file + rename and a version stamp.
+///
+/// Safeguards:
+/// 1. Never downgrades an already-installed binary whose semver is newer than `app_version`
+///    (protecting users who upgraded CLI via `knowns update` before updating Desktop App).
+/// 2. Sweeps leftover `.old.*` binaries from prior hot-swaps.
+/// 3. If a direct rename hits a sharing/lock error (typical on Windows while an MCP client is
+///    running), renames the active destination aside to `.old.<pid>.<n>` and slides the new
+///    binary into place with automatic rollback on failure.
 pub fn sync_binary_to(
     source: &Path,
     dest_dir: &Path,
     app_version: &str,
 ) -> Result<SyncOutcome, SyncError> {
-    sync_binary_with_renamer(source, dest_dir, app_version, |from, to| fs::rename(from, to))
+    sync_binary_with_hooks(
+        source,
+        dest_dir,
+        app_version,
+        |from, to| fs::rename(from, to),
+        probe_binary_version,
+    )
 }
 
+#[cfg(test)]
 fn sync_binary_with_renamer<F>(
     source: &Path,
     dest_dir: &Path,
@@ -135,7 +155,21 @@ fn sync_binary_with_renamer<F>(
     rename_fn: F,
 ) -> Result<SyncOutcome, SyncError>
 where
-    F: FnOnce(&Path, &Path) -> io::Result<()>,
+    F: FnMut(&Path, &Path) -> io::Result<()>,
+{
+    sync_binary_with_hooks(source, dest_dir, app_version, rename_fn, |_| None)
+}
+
+fn sync_binary_with_hooks<F, P>(
+    source: &Path,
+    dest_dir: &Path,
+    app_version: &str,
+    mut rename_fn: F,
+    probe_fn: P,
+) -> Result<SyncOutcome, SyncError>
+where
+    F: FnMut(&Path, &Path) -> io::Result<()>,
+    P: FnOnce(&Path) -> Option<String>,
 {
     let source_meta = fs::metadata(source).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
@@ -161,6 +195,8 @@ where
         source: err,
     })?;
 
+    sweep_old_binaries(dest_dir);
+
     let dest_path = dest_dir.join(binary_filename());
     let stamp_path = dest_dir.join(VERSION_STAMP_FILENAME);
 
@@ -169,6 +205,26 @@ where
             path: dest_path,
             status: SyncStatus::UpToDate,
         });
+    }
+
+    // Never downgrade a newer CLI binary already installed at dest_path (for instance, when the
+    // user ran `knowns update` before updating Knowns Desktop).
+    if dest_path.is_file() {
+        if let Some(installed) = detect_installed_version(&dest_path, &stamp_path, probe_fn) {
+            if is_semver_newer(&installed, app_version) {
+                eprintln!(
+                    "[knowns-desktop] keeping newer installed CLI ({installed}) at {} instead of bundled ({app_version})",
+                    dest_path.display()
+                );
+                return Ok(SyncOutcome {
+                    path: dest_path,
+                    status: SyncStatus::SkippedNewerInstalled {
+                        installed,
+                        bundled: app_version.to_string(),
+                    },
+                });
+            }
+        }
     }
 
     // Write to a uniquely named temporary file in the same directory so rename stays on the same
@@ -211,8 +267,53 @@ where
             })
         }
         Err(err) => {
-            let _ = fs::remove_file(&temp_path);
             if dest_path.is_file() && is_lock_or_sharing_error(&err) {
+                // On Windows, a running `.exe` (such as an active MCP client) cannot be
+                // overwritten directly, but it CAN be renamed aside while running so the new
+                // binary slides cleanly into place. Leftover `.old.*` files are swept next start.
+                let aside_counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+                let aside_name = format!(
+                    "{}.old.{}.{}",
+                    binary_filename(),
+                    std::process::id(),
+                    aside_counter
+                );
+                let aside_path = dest_dir.join(aside_name);
+
+                if rename_fn(&dest_path, &aside_path).is_ok() {
+                    match rename_fn(&temp_path, &dest_path) {
+                        Ok(()) => {
+                            let _ = fs::remove_file(&aside_path);
+                            if let Err(stamp_err) =
+                                write_stamp_atomic(dest_dir, &stamp_path, &expected_stamp)
+                            {
+                                eprintln!(
+                                    "[knowns-desktop] warning: failed to write version stamp: {stamp_err}"
+                                );
+                            }
+                            return Ok(SyncOutcome {
+                                path: dest_path,
+                                status: SyncStatus::Synced,
+                            });
+                        }
+                        Err(swap_err) => {
+                            let _ = rename_fn(&aside_path, &dest_path);
+                            let _ = fs::remove_file(&temp_path);
+                            let reason = swap_err.to_string();
+                            eprintln!(
+                                "[knowns-desktop] warning: hot-swap of {} failed ({}); keeping existing copy until next restart",
+                                dest_path.display(),
+                                reason
+                            );
+                            return Ok(SyncOutcome {
+                                path: dest_path,
+                                status: SyncStatus::SkippedLocked { reason },
+                            });
+                        }
+                    }
+                }
+
+                let _ = fs::remove_file(&temp_path);
                 let reason = err.to_string();
                 eprintln!(
                     "[knowns-desktop] warning: synced binary {} appears to be in use ({}); keeping existing copy until next restart",
@@ -224,11 +325,166 @@ where
                     status: SyncStatus::SkippedLocked { reason },
                 });
             }
+            let _ = fs::remove_file(&temp_path);
             Err(SyncError::Io {
                 context: "rename synced binary into place",
                 path: dest_path,
                 source: err,
             })
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Semver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<String>,
+}
+
+impl Ord for Semver {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => CmpOrdering::Equal,
+                (None, Some(_)) => CmpOrdering::Greater, // stable > prerelease
+                (Some(_), None) => CmpOrdering::Less,
+                (Some(a), Some(b)) => a.cmp(b),
+            })
+    }
+}
+
+impl PartialOrd for Semver {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver(raw: &str) -> Option<Semver> {
+    let token = raw
+        .split_whitespace()
+        .find_map(|part| {
+            let trimmed = part.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+            let stripped = trimmed.strip_prefix('v').or_else(|| trimmed.strip_prefix('V')).unwrap_or(trimmed);
+            if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) && stripped.contains('.') {
+                Some(stripped)
+            } else {
+                None
+            }
+        })?;
+
+    let (core, pre) = match token.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p.to_string())),
+        _ => (token, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts
+        .next()
+        .unwrap_or("0")
+        .split('+')
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    Some(Semver {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+fn is_semver_newer(installed: &str, bundled: &str) -> bool {
+    match (parse_semver(installed), parse_semver(bundled)) {
+        (Some(inst), Some(bund)) => inst > bund,
+        _ => false,
+    }
+}
+
+/// Determines the version of the binary currently sitting at `dest_path`.
+/// Uses `.knowns-version` when the binary size still matches the stamp; otherwise probes
+/// `<dest_path> --version` so externally updated CLIs (`knowns update`) are accurately detected.
+fn detect_installed_version<P>(
+    dest_path: &Path,
+    stamp_path: &Path,
+    probe_fn: P,
+) -> Option<String>
+where
+    P: FnOnce(&Path) -> Option<String>,
+{
+    let dest_len = fs::metadata(dest_path).ok()?.len();
+    if let Ok(raw) = fs::read_to_string(stamp_path) {
+        if let Ok(existing) = serde_json::from_str::<VersionStamp>(&raw) {
+            if existing.source_len == dest_len && !existing.app_version.trim().is_empty() {
+                return Some(existing.app_version);
+            }
+        }
+    }
+    probe_fn(dest_path)
+}
+
+fn probe_binary_version(binary_path: &Path) -> Option<String> {
+    let mut cmd = Command::new(binary_path);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let output = child.wait_with_output().ok()?;
+                let text = String::from_utf8_lossy(&output.stdout);
+                let parsed = parse_semver(&text)?;
+                return Some(match parsed.pre {
+                    Some(pre) => format!("{}.{}.{}-{pre}", parsed.major, parsed.minor, parsed.patch),
+                    None => format!("{}.{}.{}", parsed.major, parsed.minor, parsed.patch),
+                });
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Removes leftover `knowns(.exe).old.*` binaries from earlier Windows hot-swaps.
+/// Files still held open by an active process are left alone and retried next launch.
+fn sweep_old_binaries(dest_dir: &Path) {
+    let Ok(entries) = fs::read_dir(dest_dir) else {
+        return;
+    };
+    let prefix = format!("{}.old.", binary_filename());
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -439,5 +695,112 @@ mod tests {
         let err = sync_binary_to(&tmp.path().join("does-not-exist"), tmp.path(), "0.1.0")
             .unwrap_err();
         assert!(matches!(err, SyncError::SourceMissing(_)));
+    }
+
+    #[test]
+    fn semver_comparison_handles_v_prefix_and_prerelease() {
+        assert!(is_semver_newer("0.38.0", "0.37.2"));
+        assert!(is_semver_newer("v0.38.0", "0.37.2"));
+        assert!(is_semver_newer("knowns version 0.38.0", "0.37.2"));
+        assert!(is_semver_newer("0.38.0", "0.38.0-rc.1"));
+        assert!(!is_semver_newer("0.37.2", "0.37.2"));
+        assert!(!is_semver_newer("0.37.1", "0.37.2"));
+        assert!(!is_semver_newer("0.38.0-rc.1", "0.38.0"));
+    }
+
+    #[test]
+    fn newer_installed_stamp_is_never_downgraded() {
+        let tmp = TempDir::new().unwrap();
+        let src_new = write_source(tmp.path(), "knowns-new", b"binary-v0.38.0");
+        let src_old = write_source(tmp.path(), "knowns-old", b"binary-v0.37.2-older");
+        let dest_dir = tmp.path().join("bin");
+
+        let installed = sync_binary_to(&src_new, &dest_dir, "0.38.0").unwrap();
+        assert_eq!(installed.status, SyncStatus::Synced);
+
+        // Opening an older Desktop App must not overwrite the newer CLI.
+        let outcome = sync_binary_to(&src_old, &dest_dir, "0.37.2").unwrap();
+        assert_eq!(
+            outcome.status,
+            SyncStatus::SkippedNewerInstalled {
+                installed: "0.38.0".to_string(),
+                bundled: "0.37.2".to_string(),
+            }
+        );
+        assert_eq!(fs::read(&outcome.path).unwrap(), b"binary-v0.38.0");
+    }
+
+    #[test]
+    fn newer_externally_updated_cli_is_never_downgraded() {
+        let tmp = TempDir::new().unwrap();
+        let src_old = write_source(tmp.path(), "knowns-old", b"binary-v0.37.2");
+        let dest_dir = tmp.path().join("bin");
+
+        // Initial sync by App v0.37.2
+        assert_eq!(
+            sync_binary_to(&src_old, &dest_dir, "0.37.2").unwrap().status,
+            SyncStatus::Synced
+        );
+
+        // Simulate `knowns update` replacing the binary externally with a different size.
+        let dest_path = dest_dir.join(binary_filename());
+        fs::write(&dest_path, b"externally-updated-v0.38.0-cli-binary").unwrap();
+
+        let outcome = sync_binary_with_hooks(
+            &src_old,
+            &dest_dir,
+            "0.37.2",
+            |from, to| fs::rename(from, to),
+            |_| Some("0.38.0".to_string()),
+        )
+        .unwrap();
+
+        assert_eq!(
+            outcome.status,
+            SyncStatus::SkippedNewerInstalled {
+                installed: "0.38.0".to_string(),
+                bundled: "0.37.2".to_string(),
+            }
+        );
+        assert_eq!(
+            fs::read(&dest_path).unwrap(),
+            b"externally-updated-v0.38.0-cli-binary"
+        );
+    }
+
+    #[test]
+    fn windows_locked_binary_hot_swaps_via_rename_aside_and_sweeps_stale_old_files() {
+        let tmp = TempDir::new().unwrap();
+        let src = write_source(tmp.path(), "knowns-src", b"v1-binary");
+        let dest_dir = tmp.path().join("bin");
+
+        let first = sync_binary_to(&src, &dest_dir, "0.37.1").unwrap();
+        assert_eq!(first.status, SyncStatus::Synced);
+
+        // Plant a stale `.old.*` file from a previous hot-swap to verify sweep cleanup.
+        let stale_old = dest_dir.join(format!("{}.old.99999.0", binary_filename()));
+        fs::write(&stale_old, b"stale-old-binary").unwrap();
+
+        // Simulate Windows: direct overwrite of existing dest fails with ERROR_SHARING_VIOLATION,
+        // but renaming dest aside to `.old.*` and then renaming temp -> dest succeeds!
+        fs::write(&src, b"v2-binary-hot-swapped").unwrap();
+        let dest_path = dest_dir.join(binary_filename());
+        let outcome = sync_binary_with_hooks(
+            &src,
+            &dest_dir,
+            "0.37.2",
+            |from, to| {
+                if to == dest_path && dest_path.exists() {
+                    return Err(io::Error::from_raw_os_error(32)); // ERROR_SHARING_VIOLATION
+                }
+                fs::rename(from, to)
+            },
+            |_| Some("0.37.1".to_string()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.status, SyncStatus::Synced);
+        assert_eq!(fs::read(&dest_path).unwrap(), b"v2-binary-hot-swapped");
+        assert!(!stale_old.exists(), "stale .old.* file should be swept");
     }
 }

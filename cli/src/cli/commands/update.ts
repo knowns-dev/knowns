@@ -763,7 +763,7 @@ async function runUpgrade(ctx: CommandContext, seams: UpdateSeams): Promise<void
     );
     ctx.print("\n");
     ctx.print(
-      "  Close terminals/agents that are using Knowns, then run this in a fresh PowerShell:\n",
+      `  Run ${StyleBold.render("knowns runtime stop --all")} to close active MCP sessions & daemon, then run this in a fresh PowerShell:\n`,
     );
     ctx.print(`  ${StyleInfo.render(installCmd)}\n`);
     ctx.print("\n");
@@ -881,6 +881,26 @@ Use --check to only check for updates without installing.`,
       await seams.restartRuntime(latest);
     } catch (e) {
       ctx.printErr(`Warning: runtime restart failed: ${(e as Error).message}\n`);
+    }
+
+    try {
+      const q = await import("../../runtime/queue.ts");
+      const target = normalizeVersionTag(latest).replace(/^v/, "");
+      const staleMcpPids = new Set<number>();
+      for (const c of q.loadStatus().clients) {
+        if (c.clientKind !== "mcp") continue;
+        if (typeof c.pid !== "number" || c.pid <= 0 || c.pid === process.pid) continue;
+        const clientVer = (c.version ?? "").replace(/^v/, "");
+        if (clientVer !== target && q.isProcessAlive(c.pid)) staleMcpPids.add(c.pid);
+      }
+      if (staleMcpPids.size > 0) {
+        ctx.print(
+          `\n  ${StyleWarning.render("ℹ")} ${staleMcpPids.size} active MCP session(s) are still running on a previous version.\n` +
+            `    Run ${StyleBold.render("knowns runtime stop --mcp")} (or restart your AI tool) to reload them onto ${StyleBold.render(normalizeVersionTag(latest))}.\n`,
+        );
+      }
+    } catch {
+      // Best-effort hint only.
     }
 
     ctx.print(

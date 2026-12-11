@@ -20,7 +20,7 @@ Install and inspect runtime hooks and status integrations
 - [`knowns runtime reload`](knowns_runtime_reload.md) — Reload shared runtime semantic providers and config
 - [`knowns runtime retry`](knowns_runtime_retry.md) — Release retained dead-letter jobs back to the scheduler
 - [`knowns runtime status`](knowns_runtime_status.md) — Show runtime hook and integration installation state
-- [`knowns runtime stop`](knowns_runtime_stop.md) — Request the shared runtime to shut down gracefully
+- [`knowns runtime stop`](knowns_runtime_stop.md) — Request the shared runtime (and optionally active MCP sessions) to shut down gracefully
 - [`knowns runtime uninstall`](knowns_runtime_uninstall.md) — Remove a runtime memory adapter
 
 ## See also
