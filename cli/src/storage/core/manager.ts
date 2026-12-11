@@ -1,7 +1,8 @@
 // Port of internal/storage/manager.go: runtime project switching and lazy multi-project StorePool.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { RegistryProject } from "../../models/registry.ts";
+import { readUtf8Retrying } from "../../platform/fs-retry.ts";
 import { canonicalPath } from "./canonical-path.ts";
 import {
   isInitializedKnowledgeRoot,
@@ -92,7 +93,7 @@ export class Manager {
     let id = "";
     let name = "";
     try {
-      const parsed = JSON.parse(readFileSync(this.active.paths.config, "utf8")) as {
+      const parsed = JSON.parse(readUtf8Retrying(this.active.paths.config)) as {
         id?: unknown;
         name?: unknown;
       };

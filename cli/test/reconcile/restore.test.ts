@@ -174,9 +174,11 @@ describe("git stash -u of byte-identical docs", () => {
     expect(edit.stderr).toBe("");
     expect(edit.code).toBe(0);
     // Go accepts the TS-written tombstone and restore chain too.
-    const goEdit = runGoIn(p, ["doc", "edit", ARCH, "-c", "go also writes"]);
-    expect(goEdit.code).toBe(0);
-    const hist = runGoIn(p, ["doc", "history", ARCH, "--plain"]);
-    expect(hist.code).toBe(0);
+    if (hasGoBin) {
+      const goEdit = runGoIn(p, ["doc", "edit", ARCH, "-c", "go also writes"]);
+      expect(goEdit.code).toBe(0);
+      const hist = runGoIn(p, ["doc", "history", ARCH, "--plain"]);
+      expect(hist.code).toBe(0);
+    }
   });
 });
