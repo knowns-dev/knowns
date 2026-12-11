@@ -102,11 +102,15 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
     const custom = agents.find((a) => a.id === "custom");
     expect(custom?.installed).toBe(true);
 
-    // Non-executable files should not be resolved on POSIX
-    const nonExec = join(binDir, "agy");
-    writeFileSync(nonExec, "not executable");
-    chmodSync(nonExec, 0o644);
-    expect(resolveExecutableOnPath("agy", { pathEnv: binDir, platform: "darwin" })).toBeUndefined();
+    // Non-executable files should not be resolved on POSIX (Windows NTFS ignores chmod execute bits)
+    if (process.platform !== "win32") {
+      const nonExec = join(binDir, "agy");
+      writeFileSync(nonExec, "not executable");
+      chmodSync(nonExec, 0o644);
+      expect(
+        resolveExecutableOnPath("agy", { pathEnv: binDir, platform: "darwin" }),
+      ).toBeUndefined();
+    }
   });
 
   test("parseCommandArgv and buildAgentCommand split quoted args safely without shell", () => {
@@ -375,10 +379,13 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
   test("HerdrCoreRunner lazy startup never spawns daemon on status/list/get and maps states strictly", async () => {
     const root = makeTemp("knowns-hc-lazy-");
     const logFile = join(root, "invocations.log");
-    const fakeBin = join(root, "fake-hc");
+    const isWin = process.platform === "win32";
+    const fakeBin = join(root, isWin ? "fake-hc.cmd" : "fake-hc");
     writeFileSync(
       fakeBin,
-      `#!/bin/sh
+      isWin
+        ? `@echo off\r\necho %*>> "${logFile}"\r\nif "%~1"=="--version" (\r\n  echo hc 0.1.20\r\n  exit /b 0\r\n)\r\necho UNEXPECTED DAEMON CALL: %* 1>&2\r\nexit /b 99\r\n`
+        : `#!/bin/sh
 echo "$@" >> "${logFile}"
 if [ "$1" = "--version" ]; then
   echo "hc 0.1.20"
@@ -388,7 +395,7 @@ echo "UNEXPECTED DAEMON CALL: $@" >&2
 exit 99
 `,
     );
-    chmodSync(fakeBin, 0o755);
+    if (!isWin) chmodSync(fakeBin, 0o755);
 
     const runner = new HerdrCoreRunner({
       binaryPath: fakeBin,
@@ -411,7 +418,8 @@ exit 99
     // Verify ONLY --version was invoked (never server start/status/ls/get)
     const calls = readFileSync(logFile, "utf8")
       .trim()
-      .split("\n")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
       .filter((l) => l !== "");
     expect(calls).toEqual(["--version"]);
 

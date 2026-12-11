@@ -149,11 +149,11 @@ jobs:
 
             init_output=$("$GITHUB_WORKSPACE/bin/knowns" init "Intel Smoke" --no-wizard --no-open 2>&1)
             echo "$init_output"
-            # No reachable Ollama => semantic search written disabled, and the
-            # output tells the user keyword search still works, names the
-            # default model and how to get it, and where to read more.
-            echo "$init_output" | grep -q "Keyword search still works without it"
-            echo "$init_output" | grep -q "ollama pull qwen3-embedding:0.6b"
+            # Zero-dependency default => semantic search written disabled, and the
+            # output tells the user BM25 + graph keyword search is active, how to
+            # opt in with an API provider, and where to read more.
+            echo "$init_output" | grep -q "Keyword search (BM25 + reference graph) is active"
+            echo "$init_output" | grep -q "knowns provider add --id api --api-base"
             echo "$init_output" | grep -q "Read more:"
             test "$(bun -e 'const c=require("fs").readFileSync(".knowns/config.json","utf8");console.log(JSON.stringify(JSON.parse(c).settings.semanticSearch ?? null))')" = "null"
 
@@ -165,7 +165,7 @@ jobs:
             after=$(shasum -a 256 .knowns/config.json | cut -d" " -f1)
             test "$before" = "$after"
             "$GITHUB_WORKSPACE/bin/knowns" migrate --write
-            grep -q '"provider": "ollama"' .knowns/config.json
+            grep -q '"provider": "api"' .knowns/config.json
             # `grep -v` would not assert this: it succeeds whenever *any*
             # line fails to match, which is almost always.
             if grep -q "huggingFaceId" .knowns/config.json; then
