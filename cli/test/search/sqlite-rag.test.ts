@@ -192,4 +192,41 @@ describe("opt-in APIEmbedder + SQLiteVectorStore RAG", () => {
     expect(result[0]?.id).toBe("task:KN-1:chunk:1");
     expect(result[0]?.embedding?.length).toBe(4);
   });
+
+  test("auto-disables legacy ollama/qdrant configs so search stays zero-error BM25 until opted back in", async () => {
+    const f = openFixture("full", { KNOWNS_SEMANTIC_RUNTIME_DISABLED: "" });
+    dirs.push(f.dir.replace(/\/project$/, ""));
+    const configPath = join(f.storage.store.root, "config.json");
+    const cfg = JSON.parse(readFileSync(configPath, "utf8"));
+    cfg.settings.semanticSearch = {
+      enabled: true,
+      provider: "ollama",
+      model: "qwen3-embedding:0.6b",
+      dimensions: 1024,
+      vectorStore: { backend: "qdrant", mode: "managed" },
+    };
+    writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+
+    const mock = makeMockFetch(500);
+    const env: SearchEnvironment = {
+      embeddingRegistry: () => ({
+        providers: { ollama: { apiBase: "http://localhost:11434/v1" } },
+        models: {
+          "qwen3-embedding:0.6b": {
+            provider: "ollama",
+            model: "qwen3-embedding:0.6b",
+            dimensions: 1024,
+          },
+        },
+      }),
+      env: {},
+      fetch: mock.fetchFn,
+      sleep: async () => {},
+    };
+
+    const res = await searchWithRuntime(f.storage, env, { query: "architecture", limit: 10 });
+    expect(res.mode).toBe("keyword");
+    expect(res.runtime).toBeUndefined();
+    expect(mock.calls).toHaveLength(0);
+  });
 });

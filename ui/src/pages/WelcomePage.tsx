@@ -58,10 +58,13 @@ import {
 	sortIntegrations,
 } from "@/ui/lib/onboardingFlow";
 import { cn } from "@/ui/lib/utils";
+import logoImage from "../public/logo.png";
 
 interface WelcomePageProps {
 	onProjectSelected: (opts?: { skippedProject?: boolean }) => void;
 	onBack?: () => void;
+	updateAvailableVersion?: string | null;
+	onOpenUpdate?: () => void;
 }
 
 type WizardStep = "hero" | "how" | "project" | "tools" | "workers" | "review" | "done";
@@ -391,7 +394,12 @@ function FolderTree({ onSelect }: { onSelect: (path: string) => Promise<void> })
 
 // ─── Main 7-Step Calm Knowns Onboarding Wizard ───────────────────────────────
 
-export function WelcomePage({ onProjectSelected, onBack }: WelcomePageProps) {
+export function WelcomePage({
+	onProjectSelected,
+	onBack,
+	updateAvailableVersion,
+	onOpenUpdate,
+}: WelcomePageProps) {
 	const { isDesktop } = useUiMode();
 	const { isDark, toggle: toggleTheme } = useContext(ThemeContext);
 
@@ -953,7 +961,17 @@ export function WelcomePage({ onProjectSelected, onBack }: WelcomePageProps) {
 				data-tauri-drag-region={isDesktop ? "" : undefined}
 				className="relative z-30 flex h-12 shrink-0 items-center justify-between px-5 select-none"
 			>
-				<div className={cn("flex items-center gap-2", isDesktop && "pl-[68px]")}>
+				<div className={cn("flex items-center gap-2.5", isDesktop && "pl-[68px]")}>
+					<div className="flex items-center gap-2">
+						<img
+							src={logoImage}
+							alt="Knowns"
+							className="size-6 rounded-[6px] shadow-xs ring-1 ring-black/10 dark:ring-white/10"
+						/>
+						<span className="text-[13.5px] font-semibold tracking-tight text-foreground">
+							Knowns
+						</span>
+					</div>
 					{onBack && (
 						<button
 							type="button"
@@ -970,6 +988,20 @@ export function WelcomePage({ onProjectSelected, onBack }: WelcomePageProps) {
 				</div>
 
 				<div className="flex items-center gap-3">
+					{updateAvailableVersion && onOpenUpdate && (
+						<button
+							type="button"
+							data-testid="welcome-update-pill"
+							onClick={onOpenUpdate}
+							className={cn(
+								"inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11.5px] font-medium text-primary transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-primary/15 tabular-nums",
+								focusRing,
+							)}
+						>
+							<span aria-hidden className="size-1.5 rounded-full bg-primary" />
+							<span>Update v{updateAvailableVersion.replace(/^v/, "")}</span>
+						</button>
+					)}
 					{!isDesktop && (
 						<>
 							<button
@@ -1052,6 +1084,18 @@ export function WelcomePage({ onProjectSelected, onBack }: WelcomePageProps) {
 						{/* ═══ STEP 0: HERO WELCOME ═══ */}
 						{step === "hero" && (
 							<div className="space-y-5">
+								<div className="flex items-center justify-center gap-2">
+									<img
+										src={logoImage}
+										alt=""
+										aria-hidden="true"
+										className="size-7 rounded-[8px] shadow-sm ring-1 ring-black/10 dark:ring-white/15"
+									/>
+									<span className="text-[15px] font-semibold tracking-tight text-foreground">
+										Knowns
+									</span>
+								</div>
+
 								<OnboardingHeroVisual />
 
 								<div className="mx-auto max-w-[420px] space-y-2.5">

@@ -1,30 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, ClipboardList } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ClipboardList } from "lucide-react";
 import type { Task } from "@/ui/models/task";
 import { Combobox } from "@/ui/components/ui/knowns/combobox";
 import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
-import { Button } from "@/ui/components/ui/button";
 import { StatusBadge, PriorityBadge, LabelList } from "@/ui/components/molecules";
 import { PageError } from "@/ui/components/templates/PageShell";
 import { ListTail } from "@/ui/components/molecules/ListTail";
 import { useConfig } from "@/ui/contexts/ConfigContext";
 import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
-import { getStatusLabel, buildStatusOptions } from "@/ui/utils/colors";
+import { getStatusLabel } from "@/ui/utils/colors";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
 import type { HubTask, TaskFilters } from "@/ui/api/client";
 import { assigneeLabel, UNASSIGNED } from "./assignees";
 
 interface TaskGroupedViewProps {
-	/** Server-side filters from the page (assignee, lifecycle). */
+	/** Server-side filters from the page (status, priority, assignee, label, query, lifecycle, parent). */
 	filters: TaskFilters;
 	onTotal?: (total: number | null) => void;
 	onTaskClick: (task: Task | HubTask) => void;
-	onNewTask: () => void;
+	onNewTask?: () => void;
 	crossProjectTasks?: HubTask[];
 	crossProjectLoading?: boolean;
 	crossProjectError?: string | null;
 	onCrossProjectRetry?: () => void;
+	/** Optional portal container in the shared filter bar so view controls sit on the same row. */
+	controlsSlot?: HTMLDivElement | null;
 }
 
 const PAGE = 30;
@@ -42,16 +44,15 @@ export function TaskGroupedView({
 	filters,
 	onTotal,
 	onTaskClick,
-	onNewTask,
 	crossProjectTasks,
 	crossProjectLoading = false,
 	crossProjectError = null,
 	onCrossProjectRetry,
+	controlsSlot,
 }: TaskGroupedViewProps) {
 	const { config } = useConfig();
 	const isCrossProject = crossProjectTasks !== undefined;
 	const [groupBy, setGroupBy] = useState<"status" | "assignee" | "project">("status");
-	const [statusFilter, setStatusFilter] = useState<string>("all");
 	const [parentFilter, setParentFilter] = useState<string>("all");
 	const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
 
@@ -59,11 +60,11 @@ export function TaskGroupedView({
 		() => (config?.statuses as string[]) || ["todo", "in-progress", "in-review", "done", "blocked"],
 		[config?.statuses],
 	);
-	const statusOptions = useMemo(() => buildStatusOptions(availableStatuses), [availableStatuses]);
+	const statusFilter = filters.status || "all";
 
-	// Status and parent are server-side filters now; groups are server-paged lists like Kanban columns.
+	// Parent and page-level filters all run on the server; groups are server-paged lists like Kanban columns.
 	const baseFilters = useMemo<TaskFilters>(
-		() => ({ ...filters, ...(parentFilter === "root" ? { parent: "none" } : parentFilter !== "all" ? { parent: parentFilter } : {}) }),
+		() => ({ ...filters, ...(parentFilter !== "all" ? { parent: parentFilter } : {}) }),
 		[filters, parentFilter],
 	);
 	// Counts ignore the status filter (the server does), so group headers stay honest.
@@ -73,8 +74,7 @@ export function TaskGroupedView({
 		if (!crossProjectTasks) return [];
 		return crossProjectTasks.filter((task) => {
 			if (statusFilter !== "all" && task.status !== statusFilter) return false;
-			if (parentFilter === "root" && task.parent) return false;
-			if (parentFilter !== "all" && parentFilter !== "root" && task.parent !== parentFilter) return false;
+			if (parentFilter !== "all" && task.parent !== parentFilter) return false;
 			return true;
 		});
 	}, [crossProjectTasks, statusFilter, parentFilter]);
@@ -175,49 +175,45 @@ export function TaskGroupedView({
 		[isCrossProject],
 	);
 
+	const viewControls = (
+		<>
+			<Combobox
+				aria-label="Group by"
+				value={effectiveGroupBy}
+				onValueChange={(value) => setGroupBy(value as typeof groupBy)}
+				options={groupByOptions}
+				className="w-[155px] text-xs"
+			/>
+			{(parentTasks.length > 0 || parentFilter !== "all") && (
+				<Combobox
+					aria-label="Parent"
+					searchable
+					value={parentFilter}
+					onValueChange={setParentFilter}
+					options={[
+						{ value: "all", label: "All parents" },
+						...(parentFilter !== "all" && !parentTasks.some((p) => p.id === parentFilter)
+							? [{ value: parentFilter, label: `Subtasks of #${parentFilter}`, supportingText: `#${parentFilter}` }]
+							: []),
+						...parentTasks.map((parent) => ({
+							value: parent.id,
+							label: `Subtasks of ${parent.title}`,
+							supportingText: `#${parent.id}`,
+						})),
+					]}
+					className="w-[165px] text-xs"
+				/>
+			)}
+		</>
+	);
+
 	return (
 		<div className="h-full flex flex-col">
-			{/* Toolbar */}
-			<div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 sm:gap-4 mb-6">
-				<div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-					<Combobox
-						aria-label="Group by"
-						value={effectiveGroupBy}
-						onValueChange={(value) => setGroupBy(value as typeof groupBy)}
-						options={groupByOptions}
-						className="w-[150px] sm:w-[170px] text-sm"
-					/>
-					<Combobox
-						aria-label="Status"
-						value={statusFilter}
-						onValueChange={setStatusFilter}
-						options={[{ value: "all", label: "All Status" }, ...statusOptions]}
-						className="w-[100px] sm:w-[130px] text-sm"
-					/>
-					<Combobox
-						aria-label="Parent"
-						searchable
-						value={parentFilter}
-						onValueChange={setParentFilter}
-						options={[
-							{ value: "all", label: "All Tasks" },
-							{ value: "root", label: "Root Tasks Only" },
-							...(parentFilter !== "all" && parentFilter !== "root" && !parentTasks.some((p) => p.id === parentFilter)
-								? [{ value: parentFilter, label: `Subtasks of #${parentFilter}`, supportingText: `#${parentFilter}` }]
-								: []),
-							...parentTasks.map((parent) => ({ value: parent.id, label: `Subtasks of ${parent.title}`, supportingText: `#${parent.id}` })),
-						]}
-						className="w-[130px] sm:w-[180px] text-sm"
-					/>
-					<span className="text-muted-foreground text-xs">
-						{total ?? "..."} {total === 1 ? "task" : "tasks"}
-					</span>
-				</div>
-				<Button onClick={onNewTask} size="sm" className="shrink-0 w-full sm:w-auto gap-1.5">
-					<Plus className="h-4 w-4" />
-					New Task
-				</Button>
-			</div>
+			{controlsSlot ? (
+				createPortal(viewControls, controlsSlot)
+			) : (
+				<div className="mb-4 flex flex-wrap items-center justify-end gap-2">{viewControls}</div>
+			)}
 
 			{/* Task Groups: the container scrolls, each group pages as its end comes near */}
 			{isCrossProject && crossProjectError && filteredCrossTasks.length === 0 && (

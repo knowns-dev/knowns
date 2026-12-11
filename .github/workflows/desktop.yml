@@ -160,12 +160,23 @@ jobs:
           cd desktop
           bun run tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
 
-      - name: Collect built installer artifacts
+      - name: Collect built installer artifacts and SHA-256 checksums
         shell: bash
         run: |
           mkdir -p desktop-artifacts
           BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           find "$BUNDLE_DIR" -maxdepth 2 \( -name "*.dmg" -o -name "*.exe" -o -name "*.msi" \) -exec cp -v {} desktop-artifacts/ \;
+          (
+            cd desktop-artifacts
+            for f in *.dmg *.exe *.msi; do
+              [ -f "$f" ] || continue
+              if command -v shasum >/dev/null 2>&1; then
+                shasum -a 256 "$f" > "${f}.sha256"
+              else
+                sha256sum "$f" > "${f}.sha256"
+              fi
+            done
+          )
           ls -la desktop-artifacts/
 
       - name: Upload installer artifacts

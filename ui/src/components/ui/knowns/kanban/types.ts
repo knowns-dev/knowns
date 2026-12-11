@@ -8,6 +8,8 @@ import type { ReactNode } from "react";
 export interface KanbanColumn {
   id: string;
   title: string;
+  /** Optional custom status icon rendered before the column title instead of the plain dot. */
+  icon?: ReactNode;
   /** Soft WIP limit. Over the limit the count reads "4/3" and the column is marked, never blocked. */
   limit?: number;
   /** Tone of the small dot next to the title. */
@@ -87,6 +89,8 @@ export interface KanbanBoardProps {
   columnMinWidth?: number;
   /** "panel" (default): the board sits on its own card. "none": no outer surface, for a page or a docs frame. */
   surface?: "panel" | "none";
+  /** Hide the built-in header row when controls are rendered in an external toolbar. */
+  hideHeader?: boolean;
   className?: string;
   "aria-label"?: string;
 }

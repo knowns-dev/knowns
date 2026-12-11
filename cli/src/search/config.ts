@@ -2,6 +2,7 @@
 // the embedded SQLite vector store (.knowns/.search/index.db). Disabled by default so Knowns runs
 // zero-dependency BM25 lexical + reference graph search until a user explicitly enables RAG.
 import {
+  isLegacySemanticSearchConfig,
   resolveSemanticVectorStore,
   type SemanticSearchSettings,
   type SemanticVectorStoreResolution,
@@ -150,8 +151,14 @@ export function loadSemanticRuntimeConfig(
     throw new Error(`load config: ${(err as Error).message}`, { cause: err });
   }
   if (!settings?.enabled || !settings.model) throw new SemanticNotConfiguredError();
-  const ss = resolveSemanticSearchSettings(settings) as SemanticSearchSettings;
   const envVars = environmentOf(env);
+  if (
+    isLegacySemanticSearchConfig(settings) &&
+    !(envVars.KNOWNS_SEMANTIC_VECTOR_ENABLED ?? "").trim()
+  ) {
+    throw new SemanticNotConfiguredError();
+  }
+  const ss = resolveSemanticSearchSettings(settings) as SemanticSearchSettings;
 
   let registry: EmbeddingRegistry = { providers: {}, models: {} };
   try {

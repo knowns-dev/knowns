@@ -494,8 +494,14 @@ const ColumnHeader = memo(function ColumnHeader({ column, count, bare }: { colum
   const w = wip(count, column.limit);
   return (
     <div className={cn("sticky top-0 z-10 flex h-9 items-center gap-2 px-1.5", bare ? "bg-background" : "bg-card dark:bg-[color-mix(in_srgb,var(--muted)_18%,var(--card))]")}>
-      {/* A dot only when the column's tone means something; neutral columns have none. */}
-      {column.tone && column.tone !== "neutral" && <span aria-hidden className={cn("size-2 flex-none rounded-full", TONE_DOT[column.tone])} />}
+      {column.icon ? (
+        <span aria-hidden className="inline-flex flex-none items-center">
+          {column.icon}
+        </span>
+      ) : (
+        /* A dot only when the column's tone means something; neutral columns have none. */
+        column.tone && column.tone !== "neutral" && <span aria-hidden className={cn("size-2 flex-none rounded-full", TONE_DOT[column.tone])} />
+      )}
       <h3 className="min-w-0 truncate text-[13px] font-medium text-foreground">{column.title}</h3>
       <span
         className="text-[12px] tabular-nums text-muted-foreground"
@@ -541,6 +547,7 @@ export function KanbanBoard({
   summary,
   columnMinWidth = COL_MIN,
   surface = "panel",
+  hideHeader = false,
   className,
   "aria-label": ariaLabel,
 }: KanbanBoardProps) {
@@ -978,7 +985,7 @@ export function KanbanBoard({
         className,
       )}
     >
-      {(title || actions || people.length > 0) && (
+      {!hideHeader && (title || actions || people.length > 0) && (
         <header className={cn("flex flex-wrap items-center gap-3", bare ? "px-1 pb-3" : "border-b border-[color-mix(in_srgb,var(--foreground)_8%,transparent)] px-4 py-3")}>
           {title && <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-tight">{title}</h2>}
           {summary === undefined && <span className="text-[12.5px] text-muted-foreground tabular-nums">{cards.length} cards</span>}

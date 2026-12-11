@@ -5,6 +5,30 @@ export interface DesktopInfo {
 	platform: string;
 	herdrCoreAvailable?: boolean;
 	herdrCoreVersion?: string;
+	cliSyncStatus?: string;
+	logsDir?: string;
+}
+
+export interface DesktopSettings {
+	closeToTray: boolean;
+	startMinimized: boolean;
+	autoCheckUpdates: boolean;
+	skippedVersion?: string | null;
+	openAtLogin: boolean;
+}
+
+export interface DesktopSettingsPatch {
+	closeToTray?: boolean;
+	startMinimized?: boolean;
+	autoCheckUpdates?: boolean;
+	skippedVersion?: string | null;
+	openAtLogin?: boolean;
+}
+
+export interface TrayRuntimeStatus {
+	runningWorkers: number;
+	attentionWorkers: number;
+	activeProject?: string | null;
 }
 
 export interface RecentProjectPayload {
@@ -19,12 +43,49 @@ export interface UpdateCheckResult {
 	currentVersion: string;
 	latestVersion?: string;
 	releaseUrl?: string;
+	releaseNotes?: string;
+	assetName?: string;
+	assetUrl?: string;
+	checksumUrl?: string;
+	canAutoInstall?: boolean;
+	manualInstallReason?: string;
+}
+
+export interface InstallUpdateRequest {
+	version: string;
+	assetName: string;
+	assetUrl: string;
+	checksumUrl?: string;
+}
+
+export interface UpdateProgressEvent {
+	stage: "downloading" | "verifying" | "installing" | "failed" | "cancelled";
+	received: number;
+	total: number;
+	message?: string;
+}
+
+export interface RestartMcpResult {
+	stopped: number[];
+	stillRunning: number[];
 }
 
 export interface SwitchProjectPayload {
 	id: string;
 	path: string;
 }
+
+export interface TrayNavigatePayload {
+	path: string;
+}
+
+const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+	closeToTray: true,
+	startMinimized: false,
+	autoCheckUpdates: true,
+	skippedVersion: null,
+	openAtLogin: false,
+};
 
 interface TauriInternals {
 	invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -60,6 +121,70 @@ function getTauriInternals(): TauriInternals | null {
 	const internals = win?.__TAURI_INTERNALS__;
 	if (!internals || typeof internals.invoke !== "function") return null;
 	return internals;
+}
+
+function normalizeUpdateResult(result: Partial<UpdateCheckResult> | null | undefined): UpdateCheckResult {
+	const fallback: UpdateCheckResult = { hasUpdate: false, currentVersion: "" };
+	if (!result || typeof result !== "object") return fallback;
+	const out: UpdateCheckResult = {
+		hasUpdate: Boolean(result.hasUpdate),
+		currentVersion: typeof result.currentVersion === "string" ? result.currentVersion : "",
+	};
+	if (typeof result.latestVersion === "string") out.latestVersion = result.latestVersion;
+	if (typeof result.releaseUrl === "string") out.releaseUrl = result.releaseUrl;
+	if (typeof result.releaseNotes === "string") out.releaseNotes = result.releaseNotes;
+	if (typeof result.assetName === "string") out.assetName = result.assetName;
+	if (typeof result.assetUrl === "string") out.assetUrl = result.assetUrl;
+	if (typeof result.checksumUrl === "string") out.checksumUrl = result.checksumUrl;
+	if (typeof result.canAutoInstall === "boolean") out.canAutoInstall = result.canAutoInstall;
+	if (typeof result.manualInstallReason === "string") out.manualInstallReason = result.manualInstallReason;
+	return out;
+}
+
+async function listenTauriEvent<T>(eventName: string, cb: (payload: T) => void): Promise<() => void> {
+	const win = getTauriWindow();
+	if (!win) return () => {};
+
+	const globalListen = win.__TAURI__?.event?.listen;
+	if (typeof globalListen === "function") {
+		try {
+			return await globalListen<T>(eventName, (event) => {
+				cb(event?.payload as T);
+			});
+		} catch {
+			return () => {};
+		}
+	}
+
+	const internals = getTauriInternals();
+	if (!internals || typeof internals.transformCallback !== "function") {
+		return () => {};
+	}
+
+	const handlerId = internals.transformCallback<{ payload?: T } | T>((event) => {
+		if (event && typeof event === "object" && "payload" in (event as Record<string, unknown>)) {
+			cb((event as { payload: T }).payload);
+			return;
+		}
+		cb(event as T);
+	});
+
+	try {
+		const eventId = await internals.invoke<number>("plugin:event|listen", {
+			event: eventName,
+			target: { kind: "Any" },
+			handler: handlerId,
+		});
+		return () => {
+			void internals
+				.invoke("plugin:event|unlisten", { event: eventName, eventId })
+				.catch(() => {});
+			internals.unregisterCallback?.(handlerId);
+		};
+	} catch {
+		internals.unregisterCallback?.(handlerId);
+		return () => {};
+	}
 }
 
 /**
@@ -121,6 +246,42 @@ export async function getDesktopInfo(): Promise<DesktopInfo | null> {
 	}
 }
 
+export async function getDesktopSettings(): Promise<DesktopSettings> {
+	const internals = getTauriInternals();
+	if (!internals) return { ...DEFAULT_DESKTOP_SETTINGS };
+	try {
+		const raw = await internals.invoke<Partial<DesktopSettings> | null>("get_desktop_settings");
+		if (!raw || typeof raw !== "object") return { ...DEFAULT_DESKTOP_SETTINGS };
+		return {
+			closeToTray: raw.closeToTray ?? true,
+			startMinimized: Boolean(raw.startMinimized),
+			autoCheckUpdates: raw.autoCheckUpdates ?? true,
+			skippedVersion: typeof raw.skippedVersion === "string" ? raw.skippedVersion : null,
+			openAtLogin: Boolean(raw.openAtLogin),
+		};
+	} catch {
+		return { ...DEFAULT_DESKTOP_SETTINGS };
+	}
+}
+
+export async function updateDesktopSettings(patch: DesktopSettingsPatch): Promise<DesktopSettings> {
+	const internals = getTauriInternals();
+	if (!internals) {
+		return {
+			...DEFAULT_DESKTOP_SETTINGS,
+			...patch,
+		};
+	}
+	const updated = await internals.invoke<DesktopSettings>("update_desktop_settings", { patch });
+	return {
+		closeToTray: updated.closeToTray ?? true,
+		startMinimized: Boolean(updated.startMinimized),
+		autoCheckUpdates: updated.autoCheckUpdates ?? true,
+		skippedVersion: typeof updated.skippedVersion === "string" ? updated.skippedVersion : null,
+		openAtLogin: Boolean(updated.openAtLogin),
+	};
+}
+
 export async function pickProjectFolder(): Promise<string | null> {
 	const internals = getTauriInternals();
 	if (!internals) return null;
@@ -148,22 +309,64 @@ export async function updateRecentProjects(projects: RecentProjectPayload[]): Pr
 	}
 }
 
+export async function updateTrayStatus(status: TrayRuntimeStatus): Promise<void> {
+	const internals = getTauriInternals();
+	if (!internals) return;
+	try {
+		await internals.invoke("update_tray_status", {
+			status: {
+				runningWorkers: Math.max(0, Math.trunc(status.runningWorkers || 0)),
+				attentionWorkers: Math.max(0, Math.trunc(status.attentionWorkers || 0)),
+				activeProject: status.activeProject ?? null,
+			},
+		});
+	} catch {
+		// Non-critical tray sync should never interrupt workspace usage.
+	}
+}
+
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
 	const fallback: UpdateCheckResult = { hasUpdate: false, currentVersion: "" };
 	const internals = getTauriInternals();
 	if (!internals) return fallback;
 	try {
 		const result = await internals.invoke<Partial<UpdateCheckResult> | null>("check_for_updates");
-		if (!result || typeof result !== "object") return fallback;
-		return {
-			hasUpdate: Boolean(result.hasUpdate),
-			currentVersion: typeof result.currentVersion === "string" ? result.currentVersion : "",
-			latestVersion: typeof result.latestVersion === "string" ? result.latestVersion : undefined,
-			releaseUrl: typeof result.releaseUrl === "string" ? result.releaseUrl : undefined,
-		};
+		return normalizeUpdateResult(result);
 	} catch {
 		return fallback;
 	}
+}
+
+export async function installAppUpdate(request: InstallUpdateRequest): Promise<void> {
+	const internals = getTauriInternals();
+	if (!internals) {
+		throw new Error("In-app updates are only available in Knowns Desktop.");
+	}
+	await internals.invoke("install_app_update", { request });
+}
+
+export async function cancelAppUpdate(): Promise<void> {
+	const internals = getTauriInternals();
+	if (!internals) return;
+	try {
+		await internals.invoke("cancel_app_update");
+	} catch {
+		// Best effort
+	}
+}
+
+export async function openLogsFolder(): Promise<string | null> {
+	const internals = getTauriInternals();
+	if (!internals) return null;
+	return internals.invoke<string>("open_logs_folder");
+}
+
+export async function restartMcpSessions(): Promise<RestartMcpResult> {
+	const internals = getTauriInternals();
+	if (!internals) {
+		return { stopped: [], stillRunning: [] };
+	}
+	return internals.invoke<RestartMcpResult>("restart_mcp_sessions");
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -185,50 +388,51 @@ export async function openExternalUrl(url: string): Promise<void> {
 export async function listenSwitchProject(
 	cb: (payload: SwitchProjectPayload) => void,
 ): Promise<() => void> {
-	const win = getTauriWindow();
-	if (!win) return () => {};
-
-	const globalListen = win.__TAURI__?.event?.listen;
-	if (typeof globalListen === "function") {
-		try {
-			return await globalListen<SwitchProjectPayload>("knowns:switch-project", (event) => {
-				if (event?.payload) cb(event.payload);
-			});
-		} catch {
-			return () => {};
+	return listenTauriEvent<SwitchProjectPayload>("knowns:switch-project", (payload) => {
+		if (payload && (typeof payload.id === "string" || typeof payload.path === "string")) {
+			cb({ id: payload.id ?? "", path: payload.path ?? "" });
 		}
-	}
+	});
+}
 
-	const internals = getTauriInternals();
-	if (!internals || typeof internals.transformCallback !== "function") {
-		return () => {};
-	}
+export async function listenUpdateProgress(
+	cb: (payload: UpdateProgressEvent) => void,
+): Promise<() => void> {
+	return listenTauriEvent<UpdateProgressEvent>("knowns:update-progress", (payload) => {
+		if (payload && typeof payload.stage === "string") cb(payload);
+	});
+}
 
-	const eventName = "knowns:switch-project";
-	const handlerId = internals.transformCallback<{ payload?: SwitchProjectPayload } | SwitchProjectPayload>(
-		(event) => {
-			if (!event || typeof event !== "object") return;
-			const payload = "payload" in event && event.payload ? event.payload : (event as SwitchProjectPayload);
-			if (typeof payload.id === "string" || typeof payload.path === "string") {
-				cb({ id: payload.id ?? "", path: payload.path ?? "" });
-			}
-		},
-	);
+export async function listenOpenUpdateDialog(
+	cb: (payload: UpdateCheckResult | null) => void,
+): Promise<() => void> {
+	return listenTauriEvent<Partial<UpdateCheckResult> | null>("knowns:open-update-dialog", (payload) => {
+		cb(payload ? normalizeUpdateResult(payload) : null);
+	});
+}
 
-	try {
-		const eventId = await internals.invoke<number>("plugin:event|listen", {
-			event: eventName,
-			target: { kind: "Any" },
-			handler: handlerId,
-		});
-		return () => {
-			void internals
-				.invoke("plugin:event|unlisten", { event: eventName, eventId })
-				.catch(() => {});
-			internals.unregisterCallback?.(handlerId);
-		};
-	} catch {
-		internals.unregisterCallback?.(handlerId);
-		return () => {};
-	}
+export async function listenUpdateCheckResult(
+	cb: (payload: UpdateCheckResult) => void,
+): Promise<() => void> {
+	return listenTauriEvent<Partial<UpdateCheckResult>>("knowns:update-check-result", (payload) => {
+		if (payload) cb(normalizeUpdateResult(payload));
+	});
+}
+
+export async function listenTrayNavigate(
+	cb: (payload: TrayNavigatePayload) => void,
+): Promise<() => void> {
+	return listenTauriEvent<TrayNavigatePayload>("knowns:tray-navigate", (payload) => {
+		if (payload && typeof payload.path === "string" && payload.path.trim() !== "") {
+			cb({ path: payload.path });
+		}
+	});
+}
+
+export async function listenDesktopSettingsChanged(
+	cb: (payload: DesktopSettings) => void,
+): Promise<() => void> {
+	return listenTauriEvent<DesktopSettings>("knowns:desktop-settings-changed", (payload) => {
+		if (payload && typeof payload === "object") cb(payload);
+	});
 }

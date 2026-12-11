@@ -10,7 +10,25 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KNOWNS_REQUIRE_HERDR_CORE");
 
     ensure_sidecar_binaries();
-    tauri_build::build();
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "get_desktop_info",
+                "get_desktop_settings",
+                "update_desktop_settings",
+                "pick_project_folder",
+                "update_recent_projects",
+                "update_tray_status",
+                "check_for_updates",
+                "install_app_update",
+                "cancel_app_update",
+                "open_logs_folder",
+                "restart_mcp_sessions",
+                "open_external_url",
+            ]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }
 
 /// Tauri validates `bundle.externalBin` paths at compile time (`binaries/<name>-<target-triple>[.exe]`).

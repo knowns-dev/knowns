@@ -2,14 +2,19 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	checkForUpdates,
 	getDesktopInfo,
+	getDesktopSettings,
 	hasTauriIpc,
 	isDesktopApp,
 	listenSwitchProject,
 	openExternalUrl,
+	openLogsFolder,
 	pickProjectFolder,
+	restartMcpSessions,
 	setDesktopAppOverride,
 	setHealthDesktopMode,
+	updateDesktopSettings,
 	updateRecentProjects,
+	updateTrayStatus,
 } from "./desktop";
 
 interface MockWindow {
@@ -205,5 +210,73 @@ describe("desktop bridge with mocked Tauri v2 internals", () => {
 		unlisten();
 		expect(calls.some((c) => c.cmd === "plugin:event|unlisten" && c.args?.eventId === 42)).toBe(true);
 		expect(callbacks.has(handlerId)).toBe(false);
+	});
+
+	test("reads/updates desktop settings, syncs tray status, restarts MCP, and normalizes rich update payloads", async () => {
+		const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+		installWindow({
+			__TAURI_INTERNALS__: {
+				invoke: async (cmd, args) => {
+					calls.push({ cmd, args });
+					if (cmd === "get_desktop_settings") {
+						return {
+							closeToTray: true,
+							startMinimized: false,
+							autoCheckUpdates: true,
+							skippedVersion: "0.37.1",
+							openAtLogin: true,
+						};
+					}
+					if (cmd === "update_desktop_settings") {
+						return {
+							closeToTray: false,
+							startMinimized: true,
+							autoCheckUpdates: true,
+							skippedVersion: null,
+							openAtLogin: true,
+						};
+					}
+					if (cmd === "open_logs_folder") return "/Users/dev/.knowns/logs";
+					if (cmd === "restart_mcp_sessions") return { stopped: [1234], stillRunning: [] };
+					if (cmd === "check_for_updates") {
+						return {
+							hasUpdate: true,
+							currentVersion: "0.37.2",
+							latestVersion: "0.38.0",
+							releaseUrl: "https://github.com/knowns-dev/knowns/releases/tag/v0.38.0",
+							releaseNotes: "## Highlights\n- In-app updater",
+							assetName: "Knowns_0.38.0_aarch64.dmg",
+							assetUrl: "https://github.com/knowns-dev/knowns/releases/download/v0.38.0/Knowns_0.38.0_aarch64.dmg",
+							checksumUrl: "https://github.com/knowns-dev/knowns/releases/download/v0.38.0/Knowns_0.38.0_aarch64.dmg.sha256",
+							canAutoInstall: true,
+						};
+					}
+					return null;
+				},
+			},
+		});
+
+		const initial = await getDesktopSettings();
+		expect(initial.openAtLogin).toBe(true);
+		expect(initial.skippedVersion).toBe("0.37.1");
+
+		const updated = await updateDesktopSettings({ closeToTray: false, startMinimized: true, skippedVersion: null });
+		expect(updated.closeToTray).toBe(false);
+		expect(updated.startMinimized).toBe(true);
+		expect(updated.skippedVersion).toBeNull();
+
+		await updateTrayStatus({ runningWorkers: 2, attentionWorkers: 1, activeProject: "Knowns" });
+		const trayCall = calls.find((c) => c.cmd === "update_tray_status");
+		expect(trayCall?.args).toEqual({
+			status: { runningWorkers: 2, attentionWorkers: 1, activeProject: "Knowns" },
+		});
+
+		expect(await openLogsFolder()).toBe("/Users/dev/.knowns/logs");
+		expect(await restartMcpSessions()).toEqual({ stopped: [1234], stillRunning: [] });
+
+		const release = await checkForUpdates();
+		expect(release.canAutoInstall).toBe(true);
+		expect(release.assetName).toBe("Knowns_0.38.0_aarch64.dmg");
+		expect(release.releaseNotes).toContain("In-app updater");
 	});
 });
