@@ -6,7 +6,6 @@ on:
   push:
     tags:
       - "desktop-v*"
-      - "v*"
   pull_request:
     paths:
       - "desktop/**"
@@ -152,6 +151,12 @@ jobs:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
+          # GitHub Actions exports unset secrets as empty strings, which causes Tauri v2
+          # to attempt PKCS#12 codesigning with an empty payload. Unset empty vars so
+          # unsigned builds succeed cleanly while populated secrets sign automatically.
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
+            if [ -z "${!v:-}" ]; then unset "$v"; fi
+          done
           cd desktop
           bun run tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
 

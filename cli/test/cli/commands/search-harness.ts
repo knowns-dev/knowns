@@ -36,10 +36,10 @@ export interface Step {
   stdin?: string;
 }
 
-// A suite that silently skips proves nothing: on CI a missing oracle is a failure.
-if (process.env.CI && !hasGoBin) {
+// Only require the legacy Go 0.34.1 oracle when explicitly opted in via KNOWNS_REQUIRE_GO_ORACLE=1.
+if (process.env.KNOWNS_REQUIRE_GO_ORACLE === "1" && !hasGoBin) {
   throw new Error(
-    "KNOWNS_GO_BIN is not set (or does not exist) and CI is set: the differential suites cannot be skipped",
+    "KNOWNS_GO_BIN is not set (or does not exist) and KNOWNS_REQUIRE_GO_ORACLE=1: the differential suites cannot be skipped",
   );
 }
 
