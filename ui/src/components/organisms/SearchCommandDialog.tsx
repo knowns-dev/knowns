@@ -14,7 +14,6 @@ import {
 	Network,
 	Plug,
 	Plus,
-	ScrollText,
 	Settings,
 	Sun,
 } from "lucide-react";
@@ -78,7 +77,6 @@ const PAGES = [
 	{ id: "docs", label: "Docs", simpleLabel: "Docs & Specs", to: "/docs", icon: FileText, keywords: ["documentation", "specs"] },
 	{ id: "graph", label: "Graph", to: "/graph", icon: Network },
 	{ id: "memory", label: "Memories", simpleLabel: "Memory", to: "/memory", icon: Brain },
-	{ id: "decisions", label: "System Decisions", simpleLabel: "Decisions", to: "/decisions", icon: ScrollText },
 	{ id: "integrations", label: "AI Connect", to: "/integrations", icon: Plug, keywords: ["mcp", "cursor", "claude", "codex", "windsurf", "antigravity"] },
 	{ id: "context", label: "Context pack", to: "/context", icon: Layers, keywords: ["retrieve", "build context"] },
 	{ id: "runtime", label: "Runtime", to: "/runtime", icon: Monitor },

@@ -200,6 +200,45 @@ describe("API client desktop endpoints", () => {
 		expect(res.project.name).toBe("my-saas");
 	});
 
+	test("workspaceApi.init supports both legacy string name and structured WorkspaceInitOptions", async () => {
+		let capturedBody: Record<string, unknown> | null = null;
+		globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+			capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+			return new Response(
+				JSON.stringify({
+					ok: true,
+					alreadyInitialized: false,
+					project: { id: "p-2", name: "My App", path: "/Users/alice/Projects/my-app", lastUsed: "2026-12-11T00:00:00Z" },
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof fetch;
+
+		await workspaceApi.init("/Users/alice/Projects/my-app", "Legacy Name");
+		expect(capturedBody).toEqual({
+			path: "/Users/alice/Projects/my-app",
+			name: "Legacy Name",
+		});
+
+		await workspaceApi.init("/Users/alice/Projects/my-app", {
+			name: "My App",
+			gitTrackingMode: "git-ignored",
+			taskPrefix: "APP",
+			syncAgentFiles: true,
+			createIfMissing: true,
+			initGit: true,
+		});
+		expect(capturedBody).toEqual({
+			path: "/Users/alice/Projects/my-app",
+			name: "My App",
+			gitTrackingMode: "git-ignored",
+			taskPrefix: "APP",
+			syncAgentFiles: true,
+			createIfMissing: true,
+			initGit: true,
+		});
+	});
+
 	test("integrationsApi lists, connects, and disconnects tools", async () => {
 		const cursorReady: IntegrationInfo = {
 			id: "cursor",

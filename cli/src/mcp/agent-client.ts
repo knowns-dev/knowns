@@ -13,6 +13,7 @@ const KNOWN_AGENTS: [needle: string, slug: string][] = [
   ["claude-code", "claude-code"],
   ["claude code", "claude-code"],
   ["claude-ai", "claude"],
+  ["antigravity", "antigravity"],
   ["codex", "codex"],
   ["cursor", "cursor"],
   ["gemini", "gemini-cli"],

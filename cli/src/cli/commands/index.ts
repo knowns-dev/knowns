@@ -76,4 +76,9 @@ export const commandLoaders: Record<string, CommandLoader> = {
     short: "Clean up legacy Qdrant/model caches and orphaned lock or temp files",
     hidden: true,
   },
+  worker: {
+    load: () => import("./worker.ts"),
+    short: "Launch and manage local CLI agent workers (shared with Desktop App)",
+    hidden: true,
+  },
 };

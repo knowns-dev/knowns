@@ -3,6 +3,7 @@
 // `initialize` never waits for the storage libraries to load.
 import type { Storage } from "../storage/adapters.ts";
 import type { Store } from "../storage/core/store.ts";
+import type { WorkerRunner } from "../workers/types.ts";
 import type { ClientInfo } from "./agent-client.ts";
 import { buildHelpRegistry, type HelpEntry } from "./help-data.ts";
 import type { McpLogger } from "./log.ts";
@@ -23,8 +24,14 @@ export class McpState {
   private lspManagerBuilt = false;
   readonly help: Map<string, HelpEntry> = buildHelpRegistry();
   private daemonWarned = false;
+  readonly workerRunner?: WorkerRunner;
 
-  constructor(readonly log: McpLogger) {}
+  constructor(
+    readonly log: McpLogger,
+    opts?: { workerRunner?: WorkerRunner },
+  ) {
+    this.workerRunner = opts?.workerRunner;
+  }
 
   /** getStore */
   getProject(): Project | undefined {

@@ -146,12 +146,7 @@ export function SemanticReferenceBadge({ rawRef, onDocLinkClick, onTaskLinkClick
         title: notFound ? `Decision not found: ${decisionId}` : resolution?.entity?.title || decisionId,
         dataAttrs: { "data-decision-id": decisionId },
         interactive: false,
-        onClick: (e: ReactMouseEvent<HTMLSpanElement>) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (notFound) return;
-          navigateTo(`/decisions/${decisionId}`);
-        },
+        onClick: undefined,
       };
     }
 

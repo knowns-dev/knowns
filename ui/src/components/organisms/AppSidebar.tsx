@@ -7,7 +7,6 @@ import {
 	ExternalLink,
 	Network,
 	Brain,
-	ScrollText,
 	Activity,
 	Monitor,
 	Layers,
@@ -65,7 +64,6 @@ const simpleNavigationGroups: { label: string; items: SidebarNode[] }[] = [
 		label: "Knowledge",
 		items: [
 			{ id: "docs", label: "Docs & Specs", icon: <FileText />, href: "/docs" },
-			{ id: "decisions", label: "Decisions", icon: <ScrollText />, href: "/decisions" },
 			{ id: "memory", label: "Memory", icon: <Brain />, href: "/memory" },
 		],
 	},
@@ -91,7 +89,6 @@ const proNavigationGroups: { label: string; items: SidebarNode[] }[] = [
 			{ id: "docs", label: "Docs", icon: <FileText />, href: "/docs" },
 			{ id: "graph", label: "Graph", icon: <Network />, href: "/graph" },
 			{ id: "memory", label: "Memories", icon: <Brain />, href: "/memory" },
-			{ id: "decisions", label: "System Decisions", icon: <ScrollText />, href: "/decisions" },
 			{ id: "context", label: "Context pack", icon: <Layers />, href: "/context" },
 		],
 	},

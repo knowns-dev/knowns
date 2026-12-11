@@ -11,6 +11,55 @@ export const MAX_ACTIVE_TASK_PREVIEWS = 3;
 
 export type HubRailSection = "work" | "knowledge" | "tools" | "config";
 
+export type HubWorkScope =
+	| { kind: "project"; projectId: string }
+	| { kind: "all" }
+	| { kind: "mine" };
+
+export type HubKnowledgeScope =
+	| { kind: "project"; projectId: string }
+	| { kind: "all" | "docs" | "specs" | "memory" };
+
+/**
+ * Resolves the effective Work scope from the active project and any explicit override.
+ * When no project is active, defaults to cross-project `{ kind: "all" }` (and guards
+ * empty project-scoped overrides) so project-scoped `/api/tasks` never 503s.
+ */
+export function resolveDefaultWorkScope(
+	activeProjectId: string | null | undefined,
+	override?: HubWorkScope | null,
+): HubWorkScope {
+	const normalizedActive = activeProjectId?.trim() || "";
+	if (override) {
+		if (override.kind === "project") {
+			const targetId = override.projectId.trim() || normalizedActive;
+			return targetId ? { kind: "project", projectId: targetId } : { kind: "all" };
+		}
+		return override;
+	}
+	return normalizedActive ? { kind: "project", projectId: normalizedActive } : { kind: "all" };
+}
+
+/**
+ * Resolves the effective Knowledge scope from the active project and any explicit override.
+ * When no project is active, defaults to cross-project `{ kind: "all" }` (and guards
+ * empty project-scoped overrides) so project-scoped `/api/docs` never 503s.
+ */
+export function resolveDefaultKnowledgeScope(
+	activeProjectId: string | null | undefined,
+	override?: HubKnowledgeScope | null,
+): HubKnowledgeScope {
+	const normalizedActive = activeProjectId?.trim() || "";
+	if (override) {
+		if (override.kind === "project") {
+			const targetId = override.projectId.trim() || normalizedActive;
+			return targetId ? { kind: "project", projectId: targetId } : { kind: "all" };
+		}
+		return override;
+	}
+	return normalizedActive ? { kind: "project", projectId: normalizedActive } : { kind: "all" };
+}
+
 export interface FormattedTaskPreview {
 	id: string;
 	title: string;
@@ -272,7 +321,6 @@ export function resolveRailSection(currentPage: string): HubRailSection {
 	switch (currentPage) {
 		case "docs":
 		case "memory":
-		case "decisions":
 		case "graph":
 		case "context":
 			return "knowledge";

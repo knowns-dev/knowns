@@ -93,11 +93,10 @@ function PagerLink({ href, children, ...rest }: { href: string; children?: React
 const toolbarButton = "h-8 gap-1.5 px-2 text-muted-foreground hover:text-foreground";
 const ALL_KNOWLEDGE_PROJECTS = "__all_projects__";
 
-const KNOWLEDGE_KIND_TABS: Array<{ kind: HubKnowledgeKind; label: string }> = [
+const KNOWLEDGE_KIND_TABS: Array<{ kind: Exclude<HubKnowledgeKind, "decisions">; label: string }> = [
 	{ kind: "all", label: "All" },
 	{ kind: "docs", label: "Docs" },
 	{ kind: "specs", label: "Specs" },
-	{ kind: "decisions", label: "Decisions" },
 	{ kind: "memory", label: "Memory" },
 ];
 
@@ -117,8 +116,6 @@ function knowledgeScopeTitle(kind: HubKnowledgeKind): string {
 			return "All docs";
 		case "specs":
 			return "Specs";
-		case "decisions":
-			return "Decisions";
 		case "memory":
 			return "Memory";
 		default:
@@ -210,8 +207,11 @@ function DocsPageInner() {
 	} = docsContext;
 
 	const knowledgeScope = hub?.knowledgeScope ?? { kind: "project" as const, projectId: "" };
-	const isCrossProject = knowledgeScope.kind !== "project";
-	const crossKnowledgeKind: HubKnowledgeKind = isCrossProject ? knowledgeScope.kind : "all";
+	const isCrossProject =
+		knowledgeScope.kind !== "project" ||
+		(Boolean(hub) && !knowledgeScope.projectId && !hub?.activeProjectId);
+	const crossKnowledgeKind: HubKnowledgeKind =
+		knowledgeScope.kind !== "project" ? knowledgeScope.kind : "all";
 	const visibleProjects = useMemo(
 		() => selectVisibleSidebarProjects(hub?.summary?.projects ?? [], true),
 		[hub?.summary?.projects],
@@ -321,8 +321,14 @@ function DocsPageInner() {
 			})
 			.then((res) => {
 				if (knowledgeFetchGenRef.current !== gen) return;
-				setKnowledgeItems(res.items);
-				setKnowledgeCounts(res.counts);
+				const filteredItems = res.items.filter((item) => item.kind !== "decision");
+				const decisionCount = res.counts.decisions ?? 0;
+				setKnowledgeItems(filteredItems);
+				setKnowledgeCounts({
+					...res.counts,
+					all: Math.max(0, (res.counts.all ?? 0) - decisionCount),
+					decisions: 0,
+				});
 				setKnowledgeError(null);
 			})
 			.catch((err) => {
@@ -391,7 +397,9 @@ function DocsPageInner() {
 					return;
 				}
 			}
-			void navigateTo(item.kind === "decision" ? "/decisions" : "/memory");
+			if (item.kind === "memory") {
+				void navigateTo("/memory");
+			}
 		},
 		[openCrossProjectDoc, hub],
 	);
@@ -414,20 +422,6 @@ function DocsPageInner() {
 			openTask(taskId);
 		},
 		[hub?.activeProjectId, activeDocProjectName, openTask],
-	);
-
-	const handleInspectorDecisionClick = useCallback(
-		async (_decisionId: string, projectId?: string) => {
-			if (projectId && projectId !== hub?.activeProjectId) {
-				try {
-					await hub?.switchProject(projectId);
-				} catch {
-					return;
-				}
-			}
-			void navigateTo("/decisions");
-		},
-		[hub],
 	);
 
 	// Previous / next follow the sidebar's reading order: each folder's own docs, then its subfolders.
@@ -1094,7 +1088,6 @@ function DocsPageInner() {
 											open={showSpecInspector}
 											onClose={() => setSpecInspectorOpen(false)}
 											onTaskClick={handleInspectorTaskClick}
-											onDecisionClick={(decisionId, pid) => void handleInspectorDecisionClick(decisionId, pid)}
 										/>
 									</div>
 								)}

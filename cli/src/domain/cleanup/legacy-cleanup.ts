@@ -2,6 +2,11 @@
 // per-entity lock / orphaned temp files left behind by pre-0.37 Knowns versions.
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import {
+  inspectRetiredQueueFile,
+  isProcessAlive,
+  pruneRetiredQueueFile,
+} from "../../runtime/queue.ts";
 import { globalRootPath } from "../../storage/core/global-root.ts";
 import {
   HISTORY_JUNK_MIN_AGE_MS,
@@ -19,6 +24,9 @@ export type CleanupItemKind =
   | "legacy-qdrant"
   | "legacy-models"
   | "legacy-semantic-requests"
+  | "legacy-qdrant-queue-jobs"
+  | "orphan-runtime-queue-tmp"
+  | "orphan-runtime-queue-locks"
   | "legacy-global-memory-locks"
   | "legacy-history-locks"
   | "orphan-state-tmp"
@@ -103,6 +111,121 @@ function stopManagedQdrantIfRunning(qdrantDir: string): void {
   } catch {
     // Process already dead, invalid PID, or insufficient permission.
   }
+}
+
+function scanRuntimeQueueRetiredJobs(
+  globalRoot: string,
+  now: number,
+  apply: boolean,
+): {
+  dir: string;
+  files: number;
+  bytes: number;
+  retiredJobs: number;
+  retiredRecent: number;
+} {
+  const dir = join(globalRoot, "runtime", "queues");
+  let files = 0;
+  let bytes = 0;
+  let retiredJobs = 0;
+  let retiredRecent = 0;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const full = join(dir, name);
+      try {
+        if (apply) {
+          const pruned = pruneRetiredQueueFile(full, now);
+          if (pruned.updated) {
+            files++;
+            bytes += pruned.bytesReclaimed;
+            retiredJobs += pruned.retiredJobs;
+            retiredRecent += pruned.retiredRecent;
+          }
+        } else {
+          const scan = inspectRetiredQueueFile(full, now);
+          if (scan.retiredJobs > 0 || scan.retiredRecent > 0) {
+            files++;
+            bytes += scan.bytesReclaimed;
+            retiredJobs += scan.retiredJobs;
+            retiredRecent += scan.retiredRecent;
+          }
+        }
+      } catch {
+        // Skip unreadable, malformed, or actively locked queue files.
+      }
+    }
+  } catch {
+    // Missing directory is clean.
+  }
+  return { dir, files, bytes, retiredJobs, retiredRecent };
+}
+
+function scanRuntimeQueueOrphanTmp(
+  globalRoot: string,
+  now: number,
+  minAgeMs: number,
+  apply: boolean,
+): { dir: string; files: number; bytes: number } {
+  const dir = join(globalRoot, "runtime", "queues");
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json.tmp")) continue;
+      const full = join(dir, name);
+      try {
+        const st = statSync(full);
+        if (!st.isFile() || now - st.mtimeMs < minAgeMs) continue;
+        if (apply) {
+          rmSync(full, { force: true });
+          if (existsSync(full)) continue;
+        }
+        files++;
+        bytes += st.size;
+      } catch {
+        // Skip vanished or racing files.
+      }
+    }
+  } catch {
+    // Missing directory is clean.
+  }
+  return { dir, files, bytes };
+}
+
+function scanRuntimeQueueStaleLocks(
+  globalRoot: string,
+  now: number,
+  minAgeMs: number,
+  apply: boolean,
+): { dir: string; files: number; bytes: number } {
+  const dir = join(globalRoot, "runtime", "queues");
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json.lock")) continue;
+      const full = join(dir, name);
+      try {
+        const st = statSync(full);
+        if (!st.isFile() || now - st.mtimeMs < minAgeMs) continue;
+        const pidText = readFileSync(full, "utf8").trim();
+        const pid = /^[+-]?\d+$/.test(pidText) ? Number(pidText) : undefined;
+        if (pid !== undefined && pid > 0 && isProcessAlive(pid)) continue;
+        if (apply) {
+          rmSync(full, { force: true });
+          if (existsSync(full)) continue;
+        }
+        files++;
+        bytes += st.size;
+      } catch {
+        // Skip vanished or unreadable files.
+      }
+    }
+  } catch {
+    // Missing directory is clean.
+  }
+  return { dir, files, bytes };
 }
 
 function countLegacyGlobalMemoryLocks(globalRoot: string): {
@@ -330,6 +453,51 @@ export function runLegacyCleanup(opts: LegacyCleanupOptions = {}): LegacyCleanup
           removed,
         });
       }
+    }
+
+    const retiredQueue = scanRuntimeQueueRetiredJobs(globalRoot, now, apply);
+    if (retiredQueue.files > 0) {
+      const label =
+        retiredQueue.retiredJobs > 0 && retiredQueue.retiredRecent > 0
+          ? `Legacy reconcile-qdrant queue entries (${retiredQueue.retiredJobs} job(s), ${retiredQueue.retiredRecent} recent)`
+          : retiredQueue.retiredJobs > 0
+            ? `Legacy reconcile-qdrant queue jobs (${retiredQueue.retiredJobs} job(s))`
+            : `Legacy reconcile-qdrant queue history (${retiredQueue.retiredRecent} recent)`;
+      items.push({
+        scope: "global",
+        kind: "legacy-qdrant-queue-jobs",
+        path: retiredQueue.dir,
+        label,
+        files: retiredQueue.files,
+        bytes: retiredQueue.bytes,
+        removed: apply,
+      });
+    }
+
+    const queueTmp = scanRuntimeQueueOrphanTmp(globalRoot, now, minTmpAgeMs, apply);
+    if (queueTmp.files > 0) {
+      items.push({
+        scope: "global",
+        kind: "orphan-runtime-queue-tmp",
+        path: queueTmp.dir,
+        label: "Orphaned runtime queue .tmp files",
+        files: queueTmp.files,
+        bytes: queueTmp.bytes,
+        removed: apply,
+      });
+    }
+
+    const queueLocks = scanRuntimeQueueStaleLocks(globalRoot, now, minTmpAgeMs, apply);
+    if (queueLocks.files > 0) {
+      items.push({
+        scope: "global",
+        kind: "orphan-runtime-queue-locks",
+        path: queueLocks.dir,
+        label: "Stale orphaned runtime queue .lock files",
+        files: queueLocks.files,
+        bytes: queueLocks.bytes,
+        removed: apply,
+      });
     }
 
     const memLocks = countLegacyGlobalMemoryLocks(globalRoot);

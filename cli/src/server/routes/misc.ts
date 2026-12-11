@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { taskToWire } from "../../domain/tasklifecycle/wire.ts";
+import { normalizeTaskIdPrefix } from "../../models/id.ts";
 import type { RegistryProject } from "../../models/registry.ts";
 import { goFsError, goNotExistReason } from "../../platform/goerror.ts";
 import { canonicalPath } from "../../storage/core/canonical-path.ts";
@@ -20,6 +21,8 @@ import {
   initializeWorkspaceDir,
   resolveInitPath,
   validateProjectInitPath,
+  validateResolvedInitTarget,
+  type WorkspaceGitTrackingMode,
 } from "../workspace-init.ts";
 import { atoi, goMap, goTop, type Obj, readMap, readStruct } from "./support.ts";
 import { attachAgent, parseIncludeHistorical, taskResponse } from "./tasks.ts";
@@ -808,6 +811,8 @@ function scanCandidates(home: string): string[] {
     "Repos",
     "workspace",
     "Workspace",
+    "workspaces",
+    "Workspaces",
     "src",
     join("go", "src"),
     "dev",
@@ -906,16 +911,48 @@ export function registerWorkspaces(r: Router, app: App): void {
   });
 
   r.post("/api/workspaces/init", async (c) => {
-    const body = await readStruct(c, "", { path: "string", name: "string" });
+    const body = await readStruct(c, "", {
+      path: "string",
+      name: "string",
+      gitTrackingMode: "string",
+      taskPrefix: "string",
+      syncAgentFiles: "bool",
+      createIfMissing: "bool",
+      initGit: "bool",
+    });
     if (!body.ok) return body.res;
     const rawPath = ((body.v.path as string | undefined) ?? "").trim();
     const rawName = ((body.v.name as string | undefined) ?? "").trim();
+    const rawGitMode = ((body.v.gitTrackingMode as string | undefined) ?? "").trim();
+    const rawTaskPrefix = ((body.v.taskPrefix as string | undefined) ?? "").trim();
+    const syncAgentFiles =
+      typeof body.v.syncAgentFiles === "boolean" ? body.v.syncAgentFiles : true;
+    const createIfMissing = body.v.createIfMissing === true;
+    const initGit = body.v.initGit === true;
+
     if (rawPath === "") {
       return jsonResponse(400, {
         error: "path is required",
         code: "INVALID_PATH",
         message: "Please choose a project folder first.",
       });
+    }
+
+    let gitTrackingMode: WorkspaceGitTrackingMode | undefined;
+    if (rawGitMode !== "") {
+      if (rawGitMode !== "git-tracked" && rawGitMode !== "git-ignored" && rawGitMode !== "none") {
+        return respondError(400, 'gitTrackingMode must be "git-tracked", "git-ignored", or "none"');
+      }
+      gitTrackingMode = rawGitMode;
+    }
+
+    let taskPrefix: string | undefined;
+    if (rawTaskPrefix !== "") {
+      try {
+        taskPrefix = normalizeTaskIdPrefix(rawTaskPrefix);
+      } catch (e) {
+        return respondError(400, errMessage(e));
+      }
     }
 
     const reg = app.registry;
@@ -931,13 +968,23 @@ export function registerWorkspaces(r: Router, app: App): void {
       });
     }
 
-    let isDir = false;
-    try {
-      isDir = statSync(absPath).isDirectory();
-    } catch {
-      isDir = false;
-    }
-    if (!isDir) {
+    const pathExists = existsSync(absPath);
+    if (pathExists) {
+      let isDir = false;
+      try {
+        isDir = statSync(absPath).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) {
+        const msg = "The selected folder does not exist or is not a directory.";
+        return jsonResponse(400, {
+          error: msg,
+          code: "INVALID_DIRECTORY",
+          message: msg,
+        });
+      }
+    } else if (!createIfMissing) {
       const msg = "The selected folder does not exist or is not a directory.";
       return jsonResponse(400, {
         error: msg,
@@ -946,27 +993,27 @@ export function registerWorkspaces(r: Router, app: App): void {
       });
     }
 
-    let resolvedPath = absPath;
-    try {
-      resolvedPath = realpathSync(absPath);
-    } catch {
-      // keep absPath
-    }
-    const checkReal = validateProjectInitPath(resolvedPath);
-    if (!checkReal.ok) {
+    const checkResolved = validateResolvedInitTarget(absPath, createIfMissing);
+    if (!checkResolved.ok) {
       return jsonResponse(400, {
-        error: checkReal.message,
-        code: checkReal.code,
-        message: checkReal.message,
+        error: checkResolved.message,
+        code: checkResolved.code,
+        message: checkResolved.message,
       });
     }
 
     let alreadyInitialized = false;
+    let syncedAgentFiles: string[] = [];
+    let gitInitialized = false;
     try {
-      ({ alreadyInitialized } = initializeWorkspaceDir(
-        absPath,
-        rawName !== "" ? rawName : undefined,
-      ));
+      ({ alreadyInitialized, syncedAgentFiles, gitInitialized } = initializeWorkspaceDir(absPath, {
+        ...(rawName !== "" ? { name: rawName } : {}),
+        ...(gitTrackingMode !== undefined ? { gitTrackingMode } : {}),
+        ...(taskPrefix !== undefined ? { taskPrefix } : {}),
+        syncAgentFiles,
+        createIfMissing,
+        initGit,
+      }));
     } catch (e) {
       return respondError(500, errMessage(e));
     }
@@ -987,6 +1034,8 @@ export function registerWorkspaces(r: Router, app: App): void {
       ok: true,
       alreadyInitialized,
       project: projectJson(found),
+      syncedAgentFiles,
+      gitInitialized,
     });
   });
 

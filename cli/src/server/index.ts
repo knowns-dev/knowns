@@ -382,7 +382,7 @@ export class Server {
               try {
                 const readRes = await this.workerRunner.read(data.workerId, data.history ?? 200);
                 if (!data.closed && readRes.text) {
-                  sendJson(ws, { type: "output", data: readRes.text });
+                  sendJson(ws, { type: "output", data: readRes.text.replace(/\r?\n/g, "\r\n") });
                 }
               } catch {
                 // ignore read errors on finished worker
@@ -548,9 +548,10 @@ export class Server {
       } catch {
         continue;
       }
-      const running = queue.jobs.filter((j) => j.startedAt !== undefined && j.startedAt !== null);
-      const queued = queue.jobs.filter((j) => j.startedAt === undefined || j.startedAt === null);
-      const recent = queue.recent ?? [];
+      const visibleJobs = queue.jobs.filter((j) => !q.isRetiredJobKind(j.kind));
+      const running = visibleJobs.filter((j) => j.startedAt !== undefined && j.startedAt !== null);
+      const queued = visibleJobs.filter((j) => j.startedAt === undefined || j.startedAt === null);
+      const recent = (queue.recent ?? []).filter((r) => !q.isRetiredJobKind(r.kind));
       projects.push({
         root: p.projectRoot,
         running: running.length > 0 ? running.map(q.jobJson) : null,

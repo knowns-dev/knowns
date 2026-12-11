@@ -9,6 +9,11 @@ export const KNOWNS_MANAGED_LABEL_VALUE = "true";
 
 export type WorkerAgentId = "claude" | "codex" | "agy" | "custom";
 
+export interface WorkerModelOption {
+  id: string;
+  label: string;
+}
+
 export interface WorkerAgentInfo {
   id: WorkerAgentId;
   name: string;
@@ -17,6 +22,8 @@ export interface WorkerAgentInfo {
   resolvedPath?: string;
   description: string;
   defaultArgs: string[];
+  models?: WorkerModelOption[];
+  supportsAutoApprove?: boolean;
 }
 
 export type WorkerState = "running" | "waiting_approval" | "idle" | "done" | "error";
@@ -43,6 +50,7 @@ export interface WorkerRecord {
   taskId?: string;
   specPath?: string;
   agent: string;
+  model?: string;
   mode: WorkerExecutionMode;
   state: WorkerState;
   rawState: "live" | "finished";
@@ -89,6 +97,7 @@ export interface StartWorkerRequest {
   taskId?: string;
   specPath?: string;
   agent: string;
+  model?: string;
   mode: WorkerExecutionMode;
   cwd: string;
   repoRoot?: string;

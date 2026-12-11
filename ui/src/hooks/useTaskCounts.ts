@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type TaskCounts, type TaskFilters } from "../api/client";
+import { useHubOptional } from "../contexts/HubContext";
 import { useSSEEvent } from "../contexts/SSEContext";
 
 /**
@@ -7,6 +8,8 @@ import { useSSEEvent } from "../contexts/SSEContext";
  * without the status. Refetched shortly after any task event so the badges follow the lists.
  */
 export function useTaskCounts(filters: TaskFilters, enabled = true): { counts: TaskCounts | null; refresh: () => void } {
+	const hub = useHubOptional();
+	const effectiveEnabled = enabled && (!hub || Boolean(hub.activeProjectId));
 	const key = useMemo(() => JSON.stringify(filters), [filters]);
 	const [counts, setCounts] = useState<TaskCounts | null>(null);
 	const [tick, setTick] = useState(0);
@@ -14,16 +17,20 @@ export function useTaskCounts(filters: TaskFilters, enabled = true): { counts: T
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: key stands for filters; tick forces a refetch
 	useEffect(() => {
-		if (!enabled) return;
+		if (!effectiveEnabled) {
+			setCounts(null);
+			return;
+		}
 		const ctl = new AbortController();
 		api
 			.getTaskCounts({ ...filters, signal: ctl.signal })
 			.then(setCounts)
 			.catch(() => {});
 		return () => ctl.abort();
-	}, [key, enabled, tick]);
+	}, [key, effectiveEnabled, tick]);
 
 	const refresh = () => {
+		if (!effectiveEnabled) return;
 		if (timer.current) clearTimeout(timer.current);
 		timer.current = setTimeout(() => setTick((n) => n + 1), 300);
 	};

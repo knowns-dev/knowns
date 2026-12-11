@@ -16,6 +16,7 @@ import {
   timeTool,
   validateTool,
   WRAPPED_TOOLS,
+  workerTool,
 } from "./defs.ts";
 import { McpLogger } from "./log.ts";
 import { guard } from "./permissions.ts";
@@ -76,6 +77,8 @@ export interface McpAppOptions {
   /** Hosted by the runtime daemon: the session lease is written without ensuring a daemon (this
    * process is the daemon, and must never stop or start another one). */
   daemonHosted?: boolean;
+  /** Optional worker runner override (e.g. mock runner in tests). */
+  workerRunner?: import("../workers/types.ts").WorkerRunner;
 }
 
 export function newMcpApp(
@@ -83,7 +86,7 @@ export function newMcpApp(
   log: McpLogger = new McpLogger(),
   opts: McpAppOptions = {},
 ): McpApp {
-  const state = new McpState(log);
+  const state = new McpState(log, { workerRunner: opts.workerRunner });
   const pending = new WeakMap<CallToolRequest, PendingCall>();
   let auditStorePromise: Promise<import("../storage/stores/audit-store.ts").AuditStore> | undefined;
   const auditStore = () => {
@@ -192,6 +195,7 @@ export function newMcpApp(
   add(validateTool(), () => import("./handlers/validate.ts"));
   add(memoryTool(), () => import("./handlers/memory.ts"));
   add(decisionTool(), () => import("./handlers/decision.ts"));
+  add(workerTool(), () => import("./handlers/worker.ts"));
 
   // Project detection loads the storage libraries; it starts after the first response so that
   // `initialize` is not queued behind it (D5 readiness budget).

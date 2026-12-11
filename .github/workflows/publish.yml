@@ -50,12 +50,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Only to build the parity oracle from the pinned last-Go commit (cli/scripts/go-oracle.ts).
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.8"
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -96,20 +90,6 @@ jobs:
             echo "ERROR: expected version $EXPECTED_VERSION not found in built UI"
             exit 1
           fi
-
-      # The TS differential suites compare against Go builds, so build the same references
-      # ts-cli.yml does: the oracle from the pinned last-Go commit (it embeds the ui/dist built
-      # above; exports KNOWNS_GO_SRC and KNOWNS_GO_BIN) and the PR #156 head for spec D13.
-      - name: Build Go reference binaries
-        env:
-          PR156_SHA: 2b3f88d24864f5810c82b935138268f76560ae74
-        run: |
-          (cd cli && bun scripts/go-oracle.ts --dir "$RUNNER_TEMP/go-oracle" --github-env)
-          git fetch --no-tags --depth=1 origin "$PR156_SHA"
-          git worktree add --detach "$RUNNER_TEMP/pr156" "$PR156_SHA"
-          cp -R ui/dist "$RUNNER_TEMP/pr156/ui/"
-          (cd "$RUNNER_TEMP/pr156" && go build -o "$RUNNER_TEMP/knowns-go-pr156" ./cmd/knowns)
-          echo "KNOWNS_GO_PR156_BIN=$RUNNER_TEMP/knowns-go-pr156" >> "$GITHUB_ENV"
 
       - name: TS CLI check and unit tests
         working-directory: cli

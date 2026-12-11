@@ -8,6 +8,7 @@ import { Server } from "../../src/server/index.ts";
 import { createStorage } from "../../src/storage/adapters.ts";
 import { Store } from "../../src/storage/core/store.ts";
 import { Registry } from "../../src/storage/stores/registry.ts";
+import { DEFAULT_WORKER_PROFILES } from "../../src/storage/stores/user-prefs-store.ts";
 import {
   HerdrCoreRunner,
   resolveHerdrCoreBinary,
@@ -121,6 +122,7 @@ class MockWorkerRunner implements WorkerRunner {
       ...(req.taskId ? { taskId: req.taskId } : {}),
       ...(req.specPath ? { specPath: req.specPath } : {}),
       agent: req.agent,
+      ...(req.model ? { model: req.model } : {}),
       mode: req.mode,
       state: "running",
       rawState: "live",
@@ -363,6 +365,9 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
     expect(st.json.preferences).toEqual({
       onboardingCompleted: false,
       defaultExecutionMode: "worktree",
+      autoStartOnInProgress: true,
+      autoStopOnDone: true,
+      profiles: [...DEFAULT_WORKER_PROFILES],
     });
 
     const list = await fx.req("GET", "/api/workers");
@@ -374,6 +379,55 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
 
     expect(fx.runner.startCalls).toBe(0);
     expect(fx.runner.eventSubscriptions).toBe(0);
+
+    // Finished-only workers still must not subscribe
+    fx.runner.seedWorker(
+      {
+        id: "t-done",
+        projectId: fx.gitProject.id,
+        agent: "custom",
+        mode: "direct",
+        state: "done",
+        rawState: "finished",
+        cwd: fx.gitProject.dir,
+        command: ["echo", "done"],
+        turn: 0,
+        createdAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        exitCode: 0,
+        attachCommand: `HC_SESSION=${fx.runner.session} hc attach t-done`,
+        labels: { "knowns.managed": "true", "knowns.project": fx.gitProject.id },
+      },
+      "line1\nline2\r\nline3\n",
+    );
+    const doneOnly = await fx.req("GET", "/api/workers");
+    expect(doneOnly.status).toBe(200);
+    expect((doneOnly.json.workers as WorkerRecord[]).length).toBe(1);
+    expect(fx.runner.eventSubscriptions).toBe(0);
+
+    // Pre-existing live worker (e.g. after app restart) triggers lazy event subscription once
+    fx.runner.seedWorker({
+      id: "t-live",
+      projectId: fx.gitProject.id,
+      agent: "custom",
+      mode: "direct",
+      state: "running",
+      rawState: "live",
+      cwd: fx.gitProject.dir,
+      command: ["sh"],
+      turn: 0,
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+      attachCommand: `HC_SESSION=${fx.runner.session} hc attach t-live`,
+      labels: { "knowns.managed": "true", "knowns.project": fx.gitProject.id },
+    });
+    const withLive = await fx.req("GET", "/api/workers");
+    expect(withLive.status).toBe(200);
+    expect(fx.runner.eventSubscriptions).toBe(1);
+
+    // Subsequent listings reuse the existing subscription
+    await fx.req("GET", "/api/workers");
+    expect(fx.runner.eventSubscriptions).toBe(1);
   });
 
   test("GET /api/workers/agents and PATCH /api/workers/preferences", async () => {
@@ -406,6 +460,9 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
       defaultExecutionMode: "direct",
       defaultAgent: "codex",
       worktreeBaseDir: wtDir,
+      autoStartOnInProgress: true,
+      autoStopOnDone: true,
+      profiles: [...DEFAULT_WORKER_PROFILES],
     });
 
     const st = await fx.req("GET", "/api/workers/status");
@@ -414,7 +471,81 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
       defaultExecutionMode: "direct",
       defaultAgent: "codex",
       worktreeBaseDir: wtDir,
+      autoStartOnInProgress: true,
+      autoStopOnDone: true,
+      profiles: [...DEFAULT_WORKER_PROFILES],
     });
+
+    // Validation & persistence of profiles + autoStartOnInProgress + autoStopOnDone
+    const badAutoStart = await fx.req("PATCH", "/api/workers/preferences", {
+      body: { autoStartOnInProgress: "yes" },
+    });
+    expect(badAutoStart.status).toBe(400);
+
+    const badAutoStop = await fx.req("PATCH", "/api/workers/preferences", {
+      body: { autoStopOnDone: "no" },
+    });
+    expect(badAutoStop.status).toBe(400);
+
+    const disableAutoStop = await fx.req("PATCH", "/api/workers/preferences", {
+      body: { autoStopOnDone: false },
+    });
+    expect(disableAutoStop.status).toBe(200);
+    expect((disableAutoStop.json.preferences as { autoStopOnDone: boolean }).autoStopOnDone).toBe(
+      false,
+    );
+
+    const badProfileAgent = await fx.req("PATCH", "/api/workers/preferences", {
+      body: {
+        profiles: [{ id: "p1", name: "Bad", assignee: "@bad", agent: "invalid-agent" }],
+      },
+    });
+    expect(badProfileAgent.status).toBe(400);
+
+    const customProfilesPatch = await fx.req("PATCH", "/api/workers/preferences", {
+      body: {
+        autoStartOnInProgress: false,
+        profiles: [
+          {
+            id: "my-runner",
+            name: "My Runner",
+            assignee: "my-runner",
+            agent: "custom",
+            model: "custom-v2",
+            mode: "direct",
+            autoApprove: true,
+            autoStartOnInProgress: true,
+            instructions: "Ship it",
+            customCommand: "echo run",
+          },
+        ],
+      },
+    });
+    expect(customProfilesPatch.status).toBe(200);
+    expect(customProfilesPatch.json.preferences).toMatchObject({
+      autoStartOnInProgress: false,
+      profiles: [
+        {
+          id: "my-runner",
+          name: "My Runner",
+          assignee: "@my-runner",
+          agent: "custom",
+          model: "custom-v2",
+          mode: "direct",
+          autoApprove: true,
+          autoStartOnInProgress: true,
+          instructions: "Ship it",
+          customCommand: "echo run",
+        },
+      ],
+    });
+
+    // Explicit empty profiles list is honored and persisted
+    const emptyProfilesPatch = await fx.req("PATCH", "/api/workers/preferences", {
+      body: { profiles: [] },
+    });
+    expect(emptyProfilesPatch.status).toBe(200);
+    expect((emptyProfilesPatch.json.preferences as { profiles: unknown[] }).profiles).toEqual([]);
   });
 
   test("strict knowns.managed=true isolation rejects non-Knowns terminals on every route", async () => {
@@ -499,6 +630,7 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
     expect(lastArg).toContain("KN-TEST1");
     expect(lastArg).toContain("Implement worker API");
     expect(lastArg).toContain("Report when done");
+    expect(lastArg).toContain("knowns task edit KN-TEST1 -s done");
     expect(fx.runner.eventSubscriptions).toBe(1);
 
     // Non-git folder gracefully falls back to direct mode even when worktree is requested
@@ -702,6 +834,47 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
     // Closing the WebSocket MUST NOT kill the underlying persistent worker!
     const stillLive = await fx.runner.get(started.id);
     expect(stillLive?.rawState).toBe("live");
+
+    // 5. Finished-worker WS replay normalizes LF to CRLF without doubling existing CRLF
+    fx.runner.seedWorker(
+      {
+        id: "t-finished",
+        projectId: fx.gitProject.id,
+        agent: "custom",
+        mode: "direct",
+        state: "done",
+        rawState: "finished",
+        cwd: fx.gitProject.dir,
+        command: ["echo", "done"],
+        turn: 0,
+        createdAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        exitCode: 0,
+        attachCommand: `HC_SESSION=${fx.runner.session} hc attach t-finished`,
+        labels: { "knowns.managed": "true", "knowns.project": fx.gitProject.id },
+      },
+      "line1\nline2\r\nline3\n",
+    );
+    const replayMessages: Array<{ type: string; data?: string; code?: number | null }> = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/api/workers/t-finished/pty?token=${token}`);
+      const timeout = setTimeout(() => reject(new Error("WS finished replay timed out")), 5000);
+      ws.onmessage = (ev) => {
+        replayMessages.push(JSON.parse(String(ev.data)) as { type: string; data?: string });
+      };
+      ws.onclose = () => {
+        clearTimeout(timeout);
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error("WS replay error"));
+      };
+    });
+    expect(replayMessages).toEqual([
+      { type: "output", data: "line1\r\nline2\r\nline3\r\n" },
+      { type: "exit", code: 0 },
+    ]);
   });
 
   test("real HerdrCoreRunner isolated session smoke test (lazy startup, isolation, PTY attach)", async () => {
@@ -798,11 +971,296 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
       // 5. Stop & remove managed worker
       const stopped = await runner.stop(w.id);
       expect(stopped.rawState).toBe("finished");
+      expect(stopped.state).toBe("done");
       expect((await runner.remove(w.id)).removed).toBe(true);
     } finally {
       runner.close();
       spawnSync(bin, ["server", "stop"], { env: testEnv, stdio: "ignore" });
       rmSync(stateDir, { recursive: true, force: true });
     }
+  });
+
+  test("PUT /api/tasks/{id} auto-starts matching worker on todo -> in-progress without double-triggering", async () => {
+    const fx = createWorkersFixture();
+    cleanups.push(() => fx.cleanup());
+
+    // Configure a custom profile that never depends on external binaries on PATH
+    const prefRes = await fx.req("PATCH", "/api/workers/preferences", {
+      body: {
+        autoStartOnInProgress: true,
+        profiles: [
+          {
+            id: "auto-custom",
+            name: "Auto Custom",
+            assignee: "@auto-custom",
+            agent: "custom",
+            model: "test-model",
+            mode: "direct",
+            autoApprove: true,
+            autoStartOnInProgress: true,
+            instructions: "Auto-run instructions",
+            customCommand: "echo auto-worker",
+          },
+        ],
+      },
+    });
+    expect(prefRes.status).toBe(200);
+
+    // Seed two todo tasks assigned to @auto-custom
+    const storage = createStorage(fx.gitProject.store);
+    const now = new Date().toISOString();
+    for (const id of ["KN-AUTO1", "KN-AUTO2"]) {
+      await storage.tasks.create({
+        id,
+        title: `Task ${id}`,
+        description: "Test auto-start",
+        status: "todo",
+        priority: "high",
+        assignee: "@auto-custom",
+        labels: [],
+        acceptanceCriteria: [],
+        createdAt: now,
+        updatedAt: now,
+        archived: false,
+        timeSpent: 0,
+      });
+    }
+
+    // Subscribe to SSE to capture worker:auto-started
+    const sseEvents: Array<{ type: string; data: unknown }> = [];
+    const origBroadcast = fx.server.sse.broadcast.bind(fx.server.sse);
+    fx.server.sse.broadcast = (ev) => {
+      sseEvents.push(ev);
+      origBroadcast(ev);
+    };
+
+    // 1. Transition KN-AUTO1 from todo -> in-progress triggers auto-start
+    const moveRes = await fx.req("PUT", "/api/tasks/KN-AUTO1", {
+      body: { status: "in-progress" },
+    });
+    expect(moveRes.status).toBe(200);
+
+    // Wait briefly for fire-and-forget async auto-start to finish
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(fx.runner.startCalls).toBe(1);
+    const liveWorkers = await fx.runner.list({ includeFinished: false });
+    expect(liveWorkers.length).toBe(1);
+    expect(liveWorkers[0]?.taskId).toBe("KN-AUTO1");
+    expect(liveWorkers[0]?.projectId).toBe(fx.gitProject.id);
+    expect(liveWorkers[0]?.agent).toBe("custom");
+    expect(liveWorkers[0]?.model).toBe("test-model");
+
+    const autoStartedEv = sseEvents.find((e) => e.type === "worker:auto-started");
+    expect(autoStartedEv?.data).toEqual({
+      workerId: liveWorkers[0]?.id,
+      taskId: "KN-AUTO1",
+      projectId: fx.gitProject.id,
+      profileId: "auto-custom",
+      profileName: "Auto Custom",
+      agent: "custom",
+      model: "test-model",
+    });
+
+    // 2. Updating an already in-progress task does NOT double-trigger
+    const secondPut = await fx.req("PUT", "/api/tasks/KN-AUTO1", {
+      body: { title: "Task KN-AUTO1 updated", status: "in-progress" },
+    });
+    expect(secondPut.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fx.runner.startCalls).toBe(1);
+
+    // 3. Passing x-knowns-no-autostart: 1 suppresses auto-start on KN-AUTO2
+    const suppressedPut = await fx.req("PUT", "/api/tasks/KN-AUTO2", {
+      headers: { "x-knowns-no-autostart": "1" },
+      body: { status: "in-progress" },
+    });
+    expect(suppressedPut.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fx.runner.startCalls).toBe(1);
+  });
+
+  test("PUT /api/tasks/{id} auto-starts worker when assignee changes on an already in-progress task without re-triggering on title/notes edits", async () => {
+    const fx = createWorkersFixture();
+    cleanups.push(() => fx.cleanup());
+
+    // Configure an @antigravity profile backed by custom command so test does not rely on PATH
+    const prefRes = await fx.req("PATCH", "/api/workers/preferences", {
+      body: {
+        autoStartOnInProgress: true,
+        profiles: [
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            assignee: "@antigravity",
+            agent: "custom",
+            model: "gemini-4-neon-high",
+            mode: "direct",
+            autoApprove: true,
+            autoStartOnInProgress: true,
+            customCommand: "echo antigravity-worker",
+          },
+        ],
+      },
+    });
+    expect(prefRes.status).toBe(200);
+
+    const storage = createStorage(fx.gitProject.store);
+    const now = new Date().toISOString();
+    await storage.tasks.create({
+      id: "KN-REASSIGN1",
+      title: "Already in-progress human task",
+      description: "Reassign to @antigravity",
+      status: "in-progress",
+      priority: "high",
+      assignee: "howznguyen",
+      labels: [],
+      acceptanceCriteria: [],
+      createdAt: now,
+      updatedAt: now,
+      archived: false,
+      timeSpent: 0,
+    });
+    await storage.tasks.create({
+      id: "KN-REASSIGN2",
+      title: "Already in-progress unassigned task",
+      description: "Assign to @antigravity",
+      status: "in-progress",
+      priority: "medium",
+      labels: [],
+      acceptanceCriteria: [],
+      createdAt: now,
+      updatedAt: now,
+      archived: false,
+      timeSpent: 0,
+    });
+
+    // 1. Updating assignee from "howznguyen" -> "@antigravity" on an already in-progress task auto-starts once
+    const assignRes = await fx.req("PUT", "/api/tasks/KN-REASSIGN1", {
+      body: { assignee: "@antigravity" },
+    });
+    expect(assignRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(fx.runner.startCalls).toBe(1);
+    const live1 = await fx.runner.list({ includeFinished: false });
+    expect(live1.length).toBe(1);
+    expect(live1[0]?.taskId).toBe("KN-REASSIGN1");
+
+    // 2. Updating title / implementationNotes on that same in-progress task without changing assignee does NOT trigger
+    const editRes = await fx.req("PUT", "/api/tasks/KN-REASSIGN1", {
+      body: {
+        title: "Already in-progress human task (updated)",
+        implementationNotes: "Added some notes",
+      },
+    });
+    expect(editRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fx.runner.startCalls).toBe(1);
+
+    // 3. Updating assignee to same handle in different casing/prefix ("Antigravity") does NOT trigger
+    const sameHandleRes = await fx.req("PUT", "/api/tasks/KN-REASSIGN1", {
+      body: { assignee: "Antigravity" },
+    });
+    expect(sameHandleRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(fx.runner.startCalls).toBe(1);
+
+    // 4. Updating unassigned -> "@antigravity" on an already in-progress task also auto-starts once
+    const assignUnassignedRes = await fx.req("PUT", "/api/tasks/KN-REASSIGN2", {
+      body: { assignee: "@antigravity" },
+    });
+    expect(assignUnassignedRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(fx.runner.startCalls).toBe(2);
+    const live2 = await fx.runner.list({ includeFinished: false });
+    expect(live2.map((w) => w.taskId).sort()).toEqual(["KN-REASSIGN1", "KN-REASSIGN2"]);
+  });
+
+  test("PUT /api/tasks/{id} auto-stops live worker on in-progress -> done and respects x-knowns-no-autostop: 1", async () => {
+    const fx = createWorkersFixture();
+    cleanups.push(() => fx.cleanup());
+
+    const storage = createStorage(fx.gitProject.store);
+    const now = new Date().toISOString();
+    for (const id of ["KN-STOP1", "KN-STOP2"]) {
+      await storage.tasks.create({
+        id,
+        title: `Task ${id}`,
+        description: "Test auto-stop",
+        status: "in-progress",
+        priority: "high",
+        labels: [],
+        acceptanceCriteria: [],
+        createdAt: now,
+        updatedAt: now,
+        archived: false,
+        timeSpent: 0,
+      });
+    }
+
+    // Start one live worker for KN-STOP1, one for KN-STOP2, and one for another project with same task ID
+    const w1 = await fx.runner.start({
+      projectId: fx.gitProject.id,
+      taskId: "KN-STOP1",
+      agent: "claude",
+      model: "claude-sonnet-4-6",
+      mode: "direct",
+      cwd: fx.gitProject.dir,
+      command: ["echo", "stop1"],
+    });
+    const w2 = await fx.runner.start({
+      projectId: fx.gitProject.id,
+      taskId: "KN-STOP2",
+      agent: "codex",
+      mode: "direct",
+      cwd: fx.gitProject.dir,
+      command: ["echo", "stop2"],
+    });
+    const otherProjWorker = await fx.runner.start({
+      projectId: fx.nonGitProject.id,
+      taskId: "KN-STOP1",
+      agent: "agy",
+      mode: "direct",
+      cwd: fx.nonGitProject.dir,
+      command: ["echo", "other-proj"],
+    });
+
+    const sseEvents: Array<{ type: string; data: unknown }> = [];
+    const origBroadcast = fx.server.sse.broadcast.bind(fx.server.sse);
+    fx.server.sse.broadcast = (ev) => {
+      sseEvents.push(ev);
+      origBroadcast(ev);
+    };
+
+    // 1. Transition KN-STOP1 from in-progress -> done auto-stops w1 and emits SSE
+    const doneRes = await fx.req("PUT", "/api/tasks/KN-STOP1", {
+      body: { status: "done" },
+    });
+    expect(doneRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect((await fx.runner.get(w1.id))?.rawState).toBe("finished");
+    expect((await fx.runner.get(w2.id))?.rawState).toBe("live");
+    expect((await fx.runner.get(otherProjWorker.id))?.rawState).toBe("live");
+
+    const autoStoppedEv = sseEvents.find((e) => e.type === "worker:auto-stopped");
+    expect(autoStoppedEv?.data).toEqual({
+      workerId: w1.id,
+      taskId: "KN-STOP1",
+      projectId: fx.gitProject.id,
+      agent: "claude",
+      model: "claude-sonnet-4-6",
+    });
+
+    // 2. Passing x-knowns-no-autostop: 1 skips stopping w2 when KN-STOP2 moves to done
+    const skippedRes = await fx.req("PUT", "/api/tasks/KN-STOP2", {
+      headers: { "x-knowns-no-autostop": "1" },
+      body: { status: "done" },
+    });
+    expect(skippedRes.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect((await fx.runner.get(w2.id))?.rawState).toBe("live");
   });
 });

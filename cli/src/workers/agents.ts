@@ -1,6 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, extname, join } from "node:path";
-import type { WorkerAgentId, WorkerAgentInfo } from "./types.ts";
+import type { WorkerAgentId, WorkerAgentInfo, WorkerModelOption } from "./types.ts";
 
 export interface PathLookupOptions {
   pathEnv?: string;
@@ -75,6 +76,14 @@ interface AgentSpec {
   command: string;
   description: string;
   defaultArgs: string[];
+  /** Optional CLI flag required before the initial interactive prompt (e.g. `agy --prompt-interactive`). */
+  promptFlag?: string;
+  /** CLI flag used to select a model (e.g. `--model`). */
+  modelFlag?: string;
+  /** Optional CLI flag to auto-approve tool permissions in unattended worker runs. */
+  autoApproveFlag?: string;
+  /** Curated fallback models when live discovery is unavailable. */
+  fallbackModels: readonly WorkerModelOption[];
 }
 
 const KNOWN_AGENTS: readonly AgentSpec[] = [
@@ -84,6 +93,13 @@ const KNOWN_AGENTS: readonly AgentSpec[] = [
     command: "claude",
     description: "Anthropic Claude Code interactive CLI agent",
     defaultArgs: [],
+    modelFlag: "--model",
+    autoApproveFlag: "--dangerously-skip-permissions",
+    fallbackModels: [
+      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+      { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+      { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
+    ],
   },
   {
     id: "codex",
@@ -91,6 +107,14 @@ const KNOWN_AGENTS: readonly AgentSpec[] = [
     command: "codex",
     description: "OpenAI Codex interactive CLI agent",
     defaultArgs: ["--no-daemon"],
+    modelFlag: "--model",
+    autoApproveFlag: "--full-auto",
+    fallbackModels: [
+      { id: "gpt-5.4", label: "GPT-5.4" },
+      { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
+      { id: "o3", label: "o3" },
+      { id: "o4-mini", label: "o4-mini" },
+    ],
   },
   {
     id: "agy",
@@ -98,14 +122,72 @@ const KNOWN_AGENTS: readonly AgentSpec[] = [
     command: "agy",
     description: "Antigravity interactive CLI coding agent",
     defaultArgs: [],
+    promptFlag: "--prompt-interactive",
+    modelFlag: "--model",
+    autoApproveFlag: "--dangerously-skip-permissions",
+    fallbackModels: [
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+      { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+      { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+      { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+      { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+    ],
   },
 ];
+
+const AGY_MODELS_CACHE_TTL_MS = 5 * 60_000;
+let agyModelsCache: { bin: string; models: WorkerModelOption[]; expiresAt: number } | null = null;
+
+/** Parse tab-separated `agy models` output (`<id>\t<Display Name>`) into model options. */
+export function parseAgyModelsOutput(raw: string): WorkerModelOption[] {
+  const out: WorkerModelOption[] = [];
+  const seen = new Set<string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^fetching\b/i.test(trimmed)) continue;
+    const tabIdx = trimmed.indexOf("\t");
+    if (tabIdx <= 0) continue;
+    const id = trimmed.slice(0, tabIdx).trim();
+    const label = trimmed.slice(tabIdx + 1).trim();
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label });
+  }
+  return out;
+}
+
+function discoverAgyModels(resolvedBin: string): WorkerModelOption[] | null {
+  const now = Date.now();
+  if (agyModelsCache && agyModelsCache.bin === resolvedBin && agyModelsCache.expiresAt > now) {
+    return agyModelsCache.models;
+  }
+  try {
+    const res = spawnSync(resolvedBin, ["models"], {
+      encoding: "utf8",
+      timeout: 2500,
+      windowsHide: true,
+    });
+    if (res.status !== 0 || !res.stdout) return null;
+    const parsed = parseAgyModelsOutput(res.stdout);
+    if (parsed.length === 0) return null;
+    agyModelsCache = { bin: resolvedBin, models: parsed, expiresAt: now + AGY_MODELS_CACHE_TTL_MS };
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export const VALID_WORKER_AGENT_IDS = new Set<string>(["claude", "codex", "agy", "custom"]);
 
 export function detectWorkerAgents(opts: PathLookupOptions = {}): WorkerAgentInfo[] {
+  const skipLiveProbe = opts.pathEnv !== undefined;
   const agents: WorkerAgentInfo[] = KNOWN_AGENTS.map((spec) => {
     const resolvedPath = resolveExecutableOnPath(spec.command, opts);
+    let models: WorkerModelOption[] = [...spec.fallbackModels];
+    if (spec.id === "agy" && resolvedPath && !skipLiveProbe) {
+      const live = discoverAgyModels(resolvedPath);
+      if (live && live.length > 0) models = live;
+    }
     return {
       id: spec.id,
       name: spec.name,
@@ -114,6 +196,8 @@ export function detectWorkerAgents(opts: PathLookupOptions = {}): WorkerAgentInf
       ...(resolvedPath !== undefined ? { resolvedPath } : {}),
       description: spec.description,
       defaultArgs: [...spec.defaultArgs],
+      models,
+      supportsAutoApprove: Boolean(spec.autoApproveFlag),
     };
   });
 
@@ -185,11 +269,14 @@ export function buildAgentCommand(
   agent: WorkerAgentId,
   opts: {
     prompt?: string;
+    model?: string;
+    autoApprove?: boolean;
     customCommand?: string | string[];
     pathLookup?: PathLookupOptions;
   } = {},
 ): string[] {
   const prompt = opts.prompt?.trim() ?? "";
+  const model = opts.model?.trim() ?? "";
 
   if (agent === "custom") {
     const argv = Array.isArray(opts.customCommand)
@@ -208,6 +295,15 @@ export function buildAgentCommand(
   const resolved = resolveExecutableOnPath(spec.command, opts.pathLookup);
   const bin = resolved ?? spec.command;
   const argv = [bin, ...spec.defaultArgs];
-  if (prompt !== "") argv.push(prompt);
+  if (opts.autoApprove && spec.autoApproveFlag) {
+    argv.push(spec.autoApproveFlag);
+  }
+  if (model !== "" && spec.modelFlag) {
+    argv.push(spec.modelFlag, model);
+  }
+  if (prompt !== "") {
+    if (spec.promptFlag) argv.push(spec.promptFlag);
+    argv.push(prompt);
+  }
   return argv;
 }

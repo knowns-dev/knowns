@@ -295,12 +295,14 @@ async function runTaskEdit(ctx: CommandContext): Promise<void> {
     new Error(
       `AC index ${idx} out of range (task has ${(task.acceptanceCriteria ?? []).length} criteria)`,
     );
+  let previousStatus: string | undefined;
   let task: Task;
   try {
     task = await service.updateTask(id, {
       actor: cliLifecycleActor(ctx.env),
       expectedHash: f.string("expected-hash"),
       mutate: (t) => {
+        previousStatus = t.status;
         if (f.changed("title")) t.title = f.string("title");
         if (f.changed("description")) {
           const v = f.string("description");
@@ -386,6 +388,41 @@ async function runTaskEdit(ctx: CommandContext): Promise<void> {
     });
   } catch (e) {
     throw wrapErr("update task", e);
+  }
+  if (
+    previousStatus !== "done" &&
+    task.status === "done" &&
+    ctx.env.KNOWNS_NO_AUTOSTOP !== "1" &&
+    process.env.KNOWNS_NO_AUTOSTOP !== "1"
+  ) {
+    try {
+      const { join } = await import("node:path");
+      const { UserPrefsStore } = await import("../../storage/stores/user-prefs-store.ts");
+      const { HerdrCoreRunner, maybeAutoStopWorkersForTask, resolveWorkerProjectIdentity } =
+        await import("../../workers/index.ts");
+      const runner = new HerdrCoreRunner({
+        env: ctx.env,
+        homeDir: ctx.env.HOME,
+      });
+      try {
+        const identity = resolveWorkerProjectIdentity(storage);
+        const prefsStore = ctx.env.HOME
+          ? new UserPrefsStore(join(ctx.env.HOME, ".knowns", "preferences.json"))
+          : undefined;
+        await maybeAutoStopWorkersForTask({
+          runner,
+          taskId: task.id,
+          taskStatus: task.status,
+          projectId: identity.projectId,
+          projectRoot: storage.store.projectRoot,
+          prefsStore,
+        });
+      } finally {
+        runner.close();
+      }
+    } catch {
+      // best-effort: auto-stop must never fail `knowns task edit`
+    }
   }
   ctx.print(`${renderSuccess(`Updated task ${task.id}`)}\n`);
 }

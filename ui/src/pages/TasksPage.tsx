@@ -87,7 +87,11 @@ export default function TasksPage({
 }: TasksPageProps) {
 	const hub = useHubOptional();
 	const workScope = hub?.workScope ?? { kind: "project" as const, projectId: "" };
-	const isCrossProject = workScope.kind === "all" || workScope.kind === "mine";
+	const hasActiveProject = !hub || Boolean(hub.activeProjectId);
+	const isCrossProject =
+		workScope.kind === "all" ||
+		workScope.kind === "mine" ||
+		(Boolean(hub) && workScope.kind === "project" && !workScope.projectId && !hub?.activeProjectId);
 	const crossViewKind = workScope.kind === "mine" ? "mine" : "all";
 
 	const [viewMode, setViewMode] = useState<ViewMode>(() => {
@@ -214,8 +218,9 @@ export default function TasksPage({
 	// People for the picker come from the server's counts under the lifecycle filter alone.
 	const lifecycleOnly = useMemo<TaskFilters>(() => (lifecycleFilter !== "current" ? { lifecycle: lifecycleFilter } : {}), [lifecycleFilter]);
 	const hasAssigneeFilter = assigneeFilter !== ALL_ASSIGNEES;
-	const { counts: peopleCounts } = useTaskCounts(lifecycleOnly, !isCrossProject);
-	const { counts: filteredCounts } = useTaskCounts(filters, !isCrossProject && hasAssigneeFilter);
+	const projectScopedEnabled = !isCrossProject && hasActiveProject;
+	const { counts: peopleCounts } = useTaskCounts(lifecycleOnly, projectScopedEnabled);
+	const { counts: filteredCounts } = useTaskCounts(filters, projectScopedEnabled && hasAssigneeFilter);
 	const shownCounts = hasAssigneeFilter ? filteredCounts : peopleCounts;
 	const shownTotal = shownCounts?.total ?? null;
 	const [viewTotal, setViewTotal] = useState<number | null>(null);

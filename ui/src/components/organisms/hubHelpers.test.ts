@@ -19,6 +19,8 @@ import {
 	formatActiveTasksPreview,
 	formatWorkspaceTooltip,
 	hasOverflowProjects,
+	resolveDefaultKnowledgeScope,
+	resolveDefaultWorkScope,
 	resolveRailSection,
 	resolveSidebarMode,
 	selectHiddenProjects,
@@ -207,7 +209,6 @@ describe("hubHelpers rail and sidebar routing", () => {
 		expect(resolveRailSection("kanban")).toBe("work");
 		expect(resolveRailSection("dashboard")).toBe("work");
 		expect(resolveRailSection("docs")).toBe("knowledge");
-		expect(resolveRailSection("decisions")).toBe("knowledge");
 		expect(resolveRailSection("memory")).toBe("knowledge");
 		expect(resolveRailSection("graph")).toBe("knowledge");
 		expect(resolveRailSection("integrations")).toBe("tools");
@@ -223,6 +224,36 @@ describe("hubHelpers rail and sidebar routing", () => {
 		expect(formatWorkspaceTooltip(0)).toBe("Local Workspace");
 		expect(formatWorkspaceTooltip(1)).toBe("Local Workspace (1 repo)");
 		expect(formatWorkspaceTooltip(4)).toBe("Local Workspace (4 repos)");
+	});
+});
+
+describe("hubHelpers default scope resolution", () => {
+	it("defaults workScope to all when no project is active and to project when activeProjectId is set", () => {
+		expect(resolveDefaultWorkScope(null)).toEqual({ kind: "all" });
+		expect(resolveDefaultWorkScope(undefined)).toEqual({ kind: "all" });
+		expect(resolveDefaultWorkScope("")).toEqual({ kind: "all" });
+		expect(resolveDefaultWorkScope("   ")).toEqual({ kind: "all" });
+		expect(resolveDefaultWorkScope("p1")).toEqual({ kind: "project", projectId: "p1" });
+		expect(resolveDefaultWorkScope("p1", null)).toEqual({ kind: "project", projectId: "p1" });
+	});
+
+	it("preserves explicit workScope overrides and guards empty project overrides", () => {
+		expect(resolveDefaultWorkScope(null, { kind: "mine" })).toEqual({ kind: "mine" });
+		expect(resolveDefaultWorkScope("p1", { kind: "mine" })).toEqual({ kind: "mine" });
+		expect(resolveDefaultWorkScope("p1", { kind: "all" })).toEqual({ kind: "all" });
+		expect(resolveDefaultWorkScope(null, { kind: "project", projectId: "" })).toEqual({ kind: "all" });
+		expect(resolveDefaultWorkScope("p1", { kind: "project", projectId: "" })).toEqual({ kind: "project", projectId: "p1" });
+		expect(resolveDefaultWorkScope(null, { kind: "project", projectId: "p2" })).toEqual({ kind: "project", projectId: "p2" });
+	});
+
+	it("defaults knowledgeScope to all when no project is active and preserves overrides", () => {
+		expect(resolveDefaultKnowledgeScope(null)).toEqual({ kind: "all" });
+		expect(resolveDefaultKnowledgeScope("")).toEqual({ kind: "all" });
+		expect(resolveDefaultKnowledgeScope("p1")).toEqual({ kind: "project", projectId: "p1" });
+		expect(resolveDefaultKnowledgeScope(null, { kind: "specs" })).toEqual({ kind: "specs" });
+		expect(resolveDefaultKnowledgeScope("p1", { kind: "memory" })).toEqual({ kind: "memory" });
+		expect(resolveDefaultKnowledgeScope(null, { kind: "project", projectId: "" })).toEqual({ kind: "all" });
+		expect(resolveDefaultKnowledgeScope("p1", { kind: "project", projectId: "" })).toEqual({ kind: "project", projectId: "p1" });
 	});
 });
 

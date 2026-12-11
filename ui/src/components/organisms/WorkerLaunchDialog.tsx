@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
 	AlertTriangle,
+	Cpu,
 	FileText,
 	FolderGit2,
 	GitBranch,
 	ListTodo,
 	Loader2,
 	Play,
+	ShieldCheck,
 	SlidersHorizontal,
-	Terminal,
+	Users,
 	X,
 } from "lucide-react";
 import type {
@@ -16,6 +18,7 @@ import type {
 	WorkerExecutionMode,
 	WorkerRecord,
 } from "@/ui/api/client";
+import { WorkerAgentIcon } from "@/ui/components/atoms/WorkerAgentIcon";
 import { Button } from "@/ui/components/ui/button";
 import {
 	Dialog,
@@ -35,6 +38,8 @@ import {
 } from "@/ui/contexts/WorkersContext";
 import { cn } from "@/ui/lib/utils";
 import { resolveDefaultWorkerAgent } from "./workerHelpers";
+
+const CUSTOM_MODEL_SENTINEL = "__custom_model__";
 
 export interface WorkerLaunchDialogProps {
 	open?: boolean;
@@ -56,8 +61,10 @@ export function WorkerLaunchDialog({
 		launchRequest,
 		launchDialogOpen,
 		refreshAgents,
+		updatePreferences,
 		startWorker,
 		openOnboardingDialog,
+		openProfilesDialog,
 		closeDialogs,
 	} = useWorkers();
 	const hub = useHubOptional();
@@ -81,10 +88,32 @@ export function WorkerLaunchDialog({
 	const [agent, setAgent] = useState<WorkerAgentId>(() =>
 		resolveDefaultWorkerAgent(agents, status?.preferences.defaultAgent),
 	);
+	const [selectedModel, setSelectedModel] = useState("");
+	const [customModel, setCustomModel] = useState("");
+	const [autoApprove, setAutoApprove] = useState<boolean>(
+		status?.preferences.autoApprove ?? false,
+	);
 	const [customCommand, setCustomCommand] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+
+	const resolveInitialModelForAgent = (agentId: WorkerAgentId): { select: string; custom: string } => {
+		const saved = status?.preferences.defaultModels?.[agentId] ?? "";
+		const info = agents.find((entry) => entry.id === agentId);
+		const models = info?.models ?? [];
+		if (saved) {
+			if (models.some((m) => m.id === saved)) {
+				return { select: saved, custom: "" };
+			}
+			return { select: CUSTOM_MODEL_SENTINEL, custom: saved };
+		}
+		if (agentId === "agy" && models.length > 0) {
+			const preferred = models.find((m) => m.id === "gemini-4-neon-high") ?? models[0];
+			return { select: preferred?.id ?? "", custom: "" };
+		}
+		return { select: "", custom: "" };
+	};
 
 	useEffect(() => {
 		if (!isOpen) return;
@@ -96,6 +125,9 @@ export function WorkerLaunchDialog({
 			hub?.activeProjectId ||
 			availableProjects[0]?.id ||
 			"";
+		const initialAgent = resolveDefaultWorkerAgent(agents, status?.preferences.defaultAgent);
+		const initialModel = resolveInitialModelForAgent(initialAgent);
+
 		setProjectId(defaultProject);
 		setTaskId(request?.taskId);
 		setTaskTitle(request?.taskTitle);
@@ -104,7 +136,10 @@ export function WorkerLaunchDialog({
 		setPrompt(request?.prompt ?? "");
 		setCustomCommand("");
 		setMode(status?.preferences.defaultExecutionMode ?? "worktree");
-		setAgent(resolveDefaultWorkerAgent(agents, status?.preferences.defaultAgent));
+		setAgent(initialAgent);
+		setSelectedModel(initialModel.select);
+		setCustomModel(initialModel.custom);
+		setAutoApprove(status?.preferences.autoApprove ?? false);
 
 		if (agents.length === 0 && !agentsLoading) {
 			void refreshAgents();
@@ -116,10 +151,19 @@ export function WorkerLaunchDialog({
 		availableProjects,
 		status?.preferences.defaultExecutionMode,
 		status?.preferences.defaultAgent,
+		status?.preferences.defaultModels,
+		status?.preferences.autoApprove,
 		agents,
 		agentsLoading,
 		refreshAgents,
 	]);
+
+	const handleSelectAgent = (nextAgent: WorkerAgentId) => {
+		setAgent(nextAgent);
+		const nextModel = resolveInitialModelForAgent(nextAgent);
+		setSelectedModel(nextModel.select);
+		setCustomModel(nextModel.custom);
+	};
 
 	const handleOpenChange = (nextOpen: boolean) => {
 		if (submitting) return;
@@ -132,6 +176,13 @@ export function WorkerLaunchDialog({
 
 	const runnerUnavailable = status !== null && !status.available;
 	const selectedAgentInfo = agents.find((entry) => entry.id === agent);
+	const agentModels = selectedAgentInfo?.models ?? [];
+	const effectiveModel =
+		agent === "custom"
+			? undefined
+			: selectedModel === CUSTOM_MODEL_SENTINEL
+				? customModel.trim() || undefined
+				: selectedModel.trim() || undefined;
 	const missingCustomCommand = agent === "custom" && customCommand.trim() === "";
 	const canSubmit =
 		!submitting &&
@@ -146,11 +197,22 @@ export function WorkerLaunchDialog({
 		setSubmitting(true);
 		setError(null);
 		try {
+			// Remember chosen model & auto-approve per agent so repeat launches are 1-click.
+			if (agent !== "custom") {
+				void updatePreferences({
+					defaultAgent: agent,
+					defaultModels: { [agent]: effectiveModel ?? null },
+					autoApprove,
+				}).catch(() => {});
+			}
+
 			const worker = await startWorker({
 				projectId: projectId.trim(),
 				taskId: taskId?.trim() || undefined,
 				specPath: specPath?.trim() || undefined,
 				agent,
+				model: effectiveModel,
+				autoApprove: selectedAgentInfo?.supportsAutoApprove ? autoApprove : undefined,
 				mode,
 				prompt: prompt.trim() || undefined,
 				customCommand: agent === "custom" ? customCommand.trim() : undefined,
@@ -201,16 +263,20 @@ export function WorkerLaunchDialog({
 
 					{/* Context attachment pills */}
 					{(taskId || specPath) && (
-						<div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2 text-xs">
+						<div className="flex flex-col gap-1.5 rounded-xl border border-border/70 bg-muted/30 p-2 text-xs">
 							{taskId && (
-								<span className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-background px-2 py-1 text-foreground ring-1 ring-border">
-									<ListTodo className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-									<span className="font-mono text-[11px]">{taskId}</span>
-									{taskTitle && (
-										<span className="truncate text-muted-foreground">
-											{taskTitle}
+								<div className="flex min-w-0 items-center justify-between gap-2 rounded-lg bg-background/90 px-2.5 py-1.5 text-foreground ring-1 ring-border/70">
+									<div className="flex min-w-0 items-center gap-2">
+										<ListTodo className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="shrink-0 whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+											{taskId}
 										</span>
-									)}
+										{taskTitle && (
+											<span className="truncate text-xs text-muted-foreground">
+												{taskTitle}
+											</span>
+										)}
+									</div>
 									<button
 										type="button"
 										onClick={() => {
@@ -218,19 +284,21 @@ export function WorkerLaunchDialog({
 											setTaskTitle(undefined);
 										}}
 										aria-label="Detach task context"
-										className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+										className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
 									>
-										<X className="h-3 w-3" />
+										<X className="size-3" />
 									</button>
-								</span>
+								</div>
 							)}
 
 							{specPath && (
-								<span className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-background px-2 py-1 text-foreground ring-1 ring-border">
-									<FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-									<span className="truncate font-mono text-[11px]">
-										{specTitle || specPath}
-									</span>
+								<div className="flex min-w-0 items-center justify-between gap-2 rounded-lg bg-background/90 px-2.5 py-1.5 text-foreground ring-1 ring-border/70">
+									<div className="flex min-w-0 items-center gap-2">
+										<FileText className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="truncate font-mono text-[11px] text-foreground">
+											{specTitle || specPath}
+										</span>
+									</div>
 									<button
 										type="button"
 										onClick={() => {
@@ -238,11 +306,11 @@ export function WorkerLaunchDialog({
 											setSpecTitle(undefined);
 										}}
 										aria-label="Detach spec context"
-										className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+										className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
 									>
-										<X className="h-3 w-3" />
+										<X className="size-3" />
 									</button>
-								</span>
+								</div>
 							)}
 						</div>
 					)}
@@ -257,7 +325,7 @@ export function WorkerLaunchDialog({
 								id="worker-launch-project"
 								value={projectId}
 								onChange={(e) => setProjectId(e.target.value)}
-								className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+								className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
 							>
 								{availableProjects.map((project) => (
 									<option key={project.id} value={project.id}>
@@ -280,14 +348,24 @@ export function WorkerLaunchDialog({
 					<div className="space-y-1.5">
 						<div className="flex items-center justify-between">
 							<span className="text-xs font-medium text-foreground">Execution Mode</span>
-							<button
-								type="button"
-								onClick={() => openOnboardingDialog()}
-								className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-							>
-								<SlidersHorizontal className="h-3 w-3" />
-								Edit defaults
-							</button>
+							<div className="flex items-center gap-3">
+								<button
+									type="button"
+									onClick={() => openProfilesDialog()}
+									className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+								>
+									<Users className="h-3 w-3" />
+									Profiles
+								</button>
+								<button
+									type="button"
+									onClick={() => openOnboardingDialog()}
+									className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+								>
+									<SlidersHorizontal className="h-3 w-3" />
+									Edit defaults
+								</button>
+							</div>
 						</div>
 
 						<div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Execution mode">
@@ -297,13 +375,15 @@ export function WorkerLaunchDialog({
 								aria-checked={mode === "worktree"}
 								onClick={() => setMode("worktree")}
 								className={cn(
-									"flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+									"flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
 									mode === "worktree"
-										? "border-foreground/70 bg-muted/50 text-foreground"
-										: "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+										? "border-foreground/70 bg-muted/55 text-foreground shadow-xs"
+										: "border-border/80 bg-background text-muted-foreground hover:border-foreground/30 hover:bg-muted/25 hover:text-foreground",
 								)}
 							>
-								<GitBranch className="h-3.5 w-3.5 shrink-0" />
+								<span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background">
+									<GitBranch className="size-3.5 text-foreground/80" />
+								</span>
 								<div className="min-w-0">
 									<div className="font-medium text-foreground">Worktree</div>
 									<div className="truncate text-[11px] text-muted-foreground">
@@ -318,13 +398,15 @@ export function WorkerLaunchDialog({
 								aria-checked={mode === "direct"}
 								onClick={() => setMode("direct")}
 								className={cn(
-									"flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+									"flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
 									mode === "direct"
-										? "border-foreground/70 bg-muted/50 text-foreground"
-										: "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+										? "border-foreground/70 bg-muted/55 text-foreground shadow-xs"
+										: "border-border/80 bg-background text-muted-foreground hover:border-foreground/30 hover:bg-muted/25 hover:text-foreground",
 								)}
 							>
-								<FolderGit2 className="h-3.5 w-3.5 shrink-0" />
+								<span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background">
+									<FolderGit2 className="size-3.5 text-foreground/80" />
+								</span>
 								<div className="min-w-0">
 									<div className="font-medium text-foreground">Direct</div>
 									<div className="truncate text-[11px] text-muted-foreground">
@@ -335,11 +417,11 @@ export function WorkerLaunchDialog({
 						</div>
 					</div>
 
-					{/* CLI Agent picker */}
+					{/* CLI Agent picker with brand icons */}
 					<div className="space-y-1.5">
 						<span className="text-xs font-medium text-foreground">CLI Agent</span>
 						{agentsLoading && agents.length === 0 ? (
-							<div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
+							<div className="flex items-center gap-2 rounded-xl border border-border px-3 py-2.5 text-xs text-muted-foreground">
 								<Loader2 className="h-3.5 w-3.5 animate-spin" />
 								Loading detected agents...
 							</div>
@@ -358,19 +440,26 @@ export function WorkerLaunchDialog({
 											type="button"
 											role="radio"
 											aria-checked={selected}
-											onClick={() => setAgent(entry.id)}
+											onClick={() => handleSelectAgent(entry.id)}
 											className={cn(
-												"flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+												"flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
 												selected
-													? "border-foreground/70 bg-muted/50 text-foreground"
-													: "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground",
+													? "border-foreground/70 bg-muted/55 text-foreground shadow-xs"
+													: "border-border/80 bg-background text-muted-foreground hover:border-foreground/30 hover:bg-muted/25 hover:text-foreground",
 											)}
 										>
-											<div className="flex min-w-0 items-center gap-2">
-												<Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-												<span className="truncate font-medium text-foreground">
-													{entry.name}
+											<div className="flex min-w-0 items-center gap-2.5">
+												<span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background">
+													<WorkerAgentIcon agent={entry.id} className="size-4" />
 												</span>
+												<div className="min-w-0">
+													<div className="truncate font-medium text-foreground">
+														{entry.name}
+													</div>
+													<div className="truncate font-mono text-[10.5px] text-muted-foreground">
+														{isCustom ? "custom argv" : entry.command}
+													</div>
+												</div>
 											</div>
 											{!isCustom && (
 												<span
@@ -397,6 +486,61 @@ export function WorkerLaunchDialog({
 								</p>
 							)}
 					</div>
+
+					{/* Model selector + Auto-approve for built-in CLI agents */}
+					{agent !== "custom" && (
+						<div className="space-y-2.5">
+							<div className="space-y-1.5">
+								<Label htmlFor="worker-launch-model" className="flex items-center gap-1.5 text-xs font-medium">
+									<Cpu className="size-3.5 text-muted-foreground" />
+									<span>Model</span>
+								</Label>
+								<select
+									id="worker-launch-model"
+									value={selectedModel}
+									onChange={(e) => setSelectedModel(e.target.value)}
+									className="flex h-9 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-xs text-foreground shadow-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+								>
+									<option value="">CLI default</option>
+									{agentModels.map((m) => (
+										<option key={m.id} value={m.id}>
+											{m.label} ({m.id})
+										</option>
+									))}
+									<option value={CUSTOM_MODEL_SENTINEL}>Custom model ID...</option>
+								</select>
+
+								{selectedModel === CUSTOM_MODEL_SENTINEL && (
+									<Input
+										value={customModel}
+										onChange={(e) => setCustomModel(e.target.value)}
+										placeholder="e.g. gemini-4-neon-high or claude-sonnet-4-6"
+										className="h-8 font-mono text-xs"
+									/>
+								)}
+							</div>
+
+							{selectedAgentInfo?.supportsAutoApprove && (
+								<label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-xs transition-colors hover:bg-muted/35 select-none">
+									<input
+										type="checkbox"
+										checked={autoApprove}
+										onChange={(e) => setAutoApprove(e.target.checked)}
+										className="mt-0.5 size-3.5 shrink-0 rounded border-border accent-foreground"
+									/>
+									<div className="min-w-0 flex-1">
+										<div className="flex items-center gap-1.5 font-medium text-foreground">
+											<ShieldCheck className="size-3.5 text-muted-foreground" />
+											<span>Auto-approve tool permissions</span>
+										</div>
+										<p className="text-[11px] text-muted-foreground">
+											Skip interactive approval prompts inside this isolated worker session.
+										</p>
+									</div>
+								</label>
+							)}
+						</div>
+					)}
 
 					{/* Custom CLI command */}
 					{agent === "custom" && (

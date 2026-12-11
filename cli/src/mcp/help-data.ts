@@ -522,5 +522,81 @@ export function buildHelpRegistry(): Map<string, HelpEntry> {
     flow: "Use migration_preview first, review one candidate, then migration_apply with an explicit resolution. Never create Memory category decision.",
   });
 
+  // worker
+  add("worker.status", {
+    when: "Check local worker runner availability, session name, active count, and saved preferences without spawning the daemon.",
+    params: {},
+  });
+  add("worker.agents", {
+    when: "List installed CLI coding agents (claude, codex, agy, custom), resolved paths, available models, and auto-approve support.",
+    params: {},
+  });
+  add("worker.list", {
+    when: "List Knowns-managed local workers without spawning the daemon.",
+    params: {
+      includeFinished: "include finished workers (default true)",
+      taskId: "optional task ID filter",
+    },
+  });
+  add("worker.get", {
+    when: "Inspect a worker's metadata, git diff summary, and recent terminal output.",
+    params: {
+      workerId: "required — worker ID",
+      lines: "recent terminal lines to include (default 200)",
+    },
+  });
+  add("worker.read", {
+    when: "Read recent terminal output text from a worker.",
+    params: {
+      workerId: "required — worker ID",
+      lines: "recent terminal lines to read (default 200)",
+    },
+  });
+  add("worker.start", {
+    when: "Launch a local CLI agent worker in the active workspace (auto-assigns linked task unless assignTask=false).",
+    params: {
+      taskId: "optional task ID to work on and auto-assign",
+      specPath: "optional spec doc path to include in the initial prompt",
+      agent: "claude | codex | agy | custom",
+      model: "optional model ID override",
+      mode: "worktree | direct (defaults to saved preference)",
+      autoApprove: "enable unattended permission auto-approval for supported agents",
+      assignTask: "auto-assign linked task and move todo -> in-progress (default true)",
+      prompt: "additional instructions for the worker",
+      customCommand: "required command string when agent is custom",
+    },
+  });
+  add("worker.send", {
+    when: "Send a steering message or reply to a live worker.",
+    params: {
+      workerId: "required — worker ID",
+      text: "required — text to send",
+    },
+  });
+  add("worker.keys", {
+    when: "Send raw key inputs (e.g. enter, esc, ctrl+c) to a live worker.",
+    params: {
+      workerId: "required — worker ID",
+      keys: "required — non-empty array of key names",
+    },
+  });
+  add("worker.interrupt", {
+    when: "Interrupt a live worker (Esc / Ctrl+C).",
+    params: { workerId: "required — worker ID" },
+  });
+  add("worker.stop", {
+    when: "Stop a live worker cleanly.",
+    params: { workerId: "required — worker ID" },
+  });
+  add("worker.remove", {
+    when: "Remove a finished worker and optionally clean up its git worktree.",
+    params: {
+      workerId: "required — worker ID",
+      removeWorktree: "also remove the worker's git worktree and branch",
+      force: "stop a running worker and/or force-remove a dirty worktree",
+      dryRun: "preview removal without mutating",
+    },
+  });
+
   return r;
 }

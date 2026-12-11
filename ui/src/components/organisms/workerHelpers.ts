@@ -3,6 +3,7 @@ import {
 	type WorkerAgentId,
 	type WorkerAgentInfo,
 	type WorkerCounts,
+	type WorkerProfile,
 	type WorkerPtyWsUrlOptions,
 	type WorkerRecord,
 	type WorkerState,
@@ -149,15 +150,27 @@ export function formatRelativeWorkerTime(
 	return `${days}d ago`;
 }
 
-export type WorkerInboxCategory = "approval" | "finished" | "error";
+export type WorkerInboxCategory = "approval" | "reply" | "finished" | "error";
+
+export type WorkerActionabilityFields = Pick<WorkerRecord, "state"> &
+	Partial<Pick<WorkerRecord, "rawState" | "turn">>;
+
+/**
+ * Returns true when a live worker has completed at least one turn and paused in `idle`
+ * waiting for the user's reply or next instruction.
+ */
+export function isWorkerWaitingForReply(worker: WorkerActionabilityFields): boolean {
+	return worker.rawState === "live" && worker.state === "idle" && (worker.turn ?? 0) > 0;
+}
 
 /**
  * Returns true when a worker should appear as an actionable item in Inbox:
- * `waiting_approval`, `done`, or `error`.
+ * `waiting_approval`, waiting for reply (`live` + `idle` + `turn > 0`), `done`, or `error`.
  */
-export function isActionableWorker(worker: Pick<WorkerRecord, "state">): boolean {
+export function isActionableWorker(worker: WorkerActionabilityFields): boolean {
 	return (
 		worker.state === "waiting_approval" ||
+		isWorkerWaitingForReply(worker) ||
 		worker.state === "done" ||
 		worker.state === "error"
 	);
@@ -167,36 +180,25 @@ export function isActionableWorker(worker: Pick<WorkerRecord, "state">): boolean
  * Classifies an actionable worker into its Inbox bucket.
  */
 export function classifyWorkerInboxCategory(
-	worker: Pick<WorkerRecord, "state">,
+	worker: WorkerActionabilityFields,
 ): WorkerInboxCategory | null {
-	switch (worker.state) {
-		case "waiting_approval":
-			return "approval";
-		case "done":
-			return "finished";
-		case "error":
-			return "error";
-		default:
-			return null;
-	}
+	if (worker.state === "waiting_approval") return "approval";
+	if (isWorkerWaitingForReply(worker)) return "reply";
+	if (worker.state === "done") return "finished";
+	if (worker.state === "error") return "error";
+	return null;
 }
 
-export function getWorkerInboxLabel(worker: Pick<WorkerRecord, "state">): string {
-	switch (worker.state) {
-		case "waiting_approval":
-			return "Approval needed";
-		case "done":
-			return "Worker finished";
-		case "error":
-			return "Worker failed";
-		case "running":
-			return "Working";
-		default:
-			return "Idle";
-	}
+export function getWorkerInboxLabel(worker: WorkerActionabilityFields): string {
+	if (worker.state === "waiting_approval") return "Approval needed";
+	if (isWorkerWaitingForReply(worker)) return "Waiting for reply";
+	if (worker.state === "done") return "Worker finished";
+	if (worker.state === "error") return "Worker failed";
+	if (worker.state === "running") return "Working";
+	return "Idle";
 }
 
-export function countActionableWorkers(workers: readonly Pick<WorkerRecord, "state">[]): number {
+export function countActionableWorkers(workers: readonly WorkerActionabilityFields[]): number {
 	let count = 0;
 	for (const worker of workers) {
 		if (isActionableWorker(worker)) count++;
@@ -294,4 +296,40 @@ export async function copyTextSafe(
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Normalizes a worker profile assignee handle so it always begins with `@` and contains no whitespace.
+ */
+export function normalizeProfileAssignee(raw: string): string {
+	const cleaned = raw.trim().replace(/^@+/, "").replace(/\s+/g, "-");
+	return cleaned ? `@${cleaned}` : "";
+}
+
+/**
+ * Generates a stable URL/slug-safe profile ID from a profile name or assignee.
+ */
+export function buildWorkerProfileId(name: string, existingIds: readonly string[] = []): string {
+	const base =
+		name
+			.trim()
+			.toLowerCase()
+			.replace(/^@+/, "")
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "") || "worker-profile";
+	const taken = new Set(existingIds.map((id) => id.toLowerCase()));
+	if (!taken.has(base)) return base;
+	let i = 2;
+	while (taken.has(`${base}-${i}`)) i++;
+	return `${base}-${i}`;
+}
+
+/**
+ * Returns true when a worker profile will auto-start on In Progress given global preferences.
+ */
+export function isProfileAutoStartEnabled(
+	profile: Pick<WorkerProfile, "autoStartOnInProgress">,
+	globalAutoStart?: boolean,
+): boolean {
+	return profile.autoStartOnInProgress !== false && globalAutoStart !== false;
 }

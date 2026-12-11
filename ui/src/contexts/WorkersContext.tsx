@@ -25,8 +25,13 @@ import {
 import {
 	countActionableWorkers,
 	EMPTY_WORKER_COUNTS,
+	formatWorkerTitle,
+	getAgentDisplayName,
+	isWorkerWaitingForReply,
 	needsWorkerOnboarding,
 } from "@/ui/components/organisms/workerHelpers";
+import { toast } from "@/ui/components/ui/sonner";
+import { navigateTo } from "@/ui/lib/navigation";
 import { useSSEEvent } from "./SSEContext";
 
 export interface WorkerLaunchRequest {
@@ -63,8 +68,11 @@ export interface WorkersContextValue {
 	launchRequest: WorkerLaunchRequest | null;
 	onboardingOpen: boolean;
 	launchDialogOpen: boolean;
+	profilesDialogOpen: boolean;
 	openLaunchDialog: (opts?: WorkerLaunchRequest) => void;
 	openOnboardingDialog: () => void;
+	openProfilesDialog: () => void;
+	closeProfilesDialog: () => void;
 	completeOnboarding: () => void;
 	closeDialogs: () => void;
 }
@@ -72,6 +80,28 @@ export interface WorkersContextValue {
 const WorkersContext = createContext<WorkersContextValue | null>(null);
 
 const SSE_DEBOUNCE_MS = 150;
+
+function notifyDesktopIfHidden(title: string, body: string, targetUrl: string): void {
+	try {
+		if (
+			typeof Notification !== "undefined" &&
+			Notification.permission === "granted" &&
+			typeof document !== "undefined" &&
+			document.hidden
+		) {
+			const notification = new Notification(title, { body });
+			notification.onclick = () => {
+				if (typeof window !== "undefined") {
+					window.focus();
+				}
+				void navigateTo(targetUrl);
+				notification.close();
+			};
+		}
+	} catch {
+		// Best-effort native notification; ignore unsupported environments
+	}
+}
 
 export function WorkersProvider({ children }: { children: ReactNode }) {
 	const [status, setStatus] = useState<WorkerStatusResponse | null>(null);
@@ -84,12 +114,14 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 
 	const [launchRequest, setLaunchRequest] = useState<WorkerLaunchRequest | null>(null);
 	const [onboardingOpen, setOnboardingOpen] = useState(false);
+	const [profilesDialogOpen, setProfilesDialogOpen] = useState(false);
 
 	const fetchGenerationRef = useRef(0);
 	const abortControllerRef = useRef<AbortController | null>(null);
 	const agentsAbortRef = useRef<AbortController | null>(null);
 	const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const agentsLoadedRef = useRef(false);
+	const prevWorkersRef = useRef<Map<string, WorkerRecord> | null>(null);
 
 	const refresh = useCallback(async () => {
 		abortControllerRef.current?.abort();
@@ -103,8 +135,64 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 				workersApi.list({ includeFinished: true, signal: controller.signal }),
 			]);
 			if (generation !== fetchGenerationRef.current) return;
+			const nextWorkers = listRes.workers ?? [];
+			const prevMap = prevWorkersRef.current;
+			if (prevMap !== null) {
+				for (const next of nextWorkers) {
+					const prev = prevMap.get(next.id);
+					if (!prev) continue;
+					const title = formatWorkerTitle(next);
+					const targetUrl = `/agents?worker=${encodeURIComponent(next.id)}`;
+
+					if (prev.state !== "waiting_approval" && next.state === "waiting_approval") {
+						const description = next.statusMessage?.trim() || "Action required";
+						toast.warning(`${title} needs approval`, {
+							description,
+							duration: 8000,
+							action: {
+								label: "Review",
+								onClick: () => void navigateTo(targetUrl),
+							},
+						});
+						notifyDesktopIfHidden(`${title} needs approval`, description, targetUrl);
+					} else if (!isWorkerWaitingForReply(prev) && isWorkerWaitingForReply(next)) {
+						const description =
+							next.statusMessage?.trim() ||
+							"Worker paused and is waiting for instructions";
+						toast.info(`${title} needs your reply`, {
+							description,
+							duration: 8000,
+							action: {
+								label: "Reply",
+								onClick: () => void navigateTo(targetUrl),
+							},
+						});
+						notifyDesktopIfHidden(`${title} needs your reply`, description, targetUrl);
+					} else if (prev.state !== "error" && next.state === "error") {
+						const description =
+							next.statusMessage?.trim() ||
+							next.reason?.trim() ||
+							"Inspect output for details";
+						toast.error(`${title} stopped with an error`, {
+							description,
+							duration: 8000,
+							action: {
+								label: "Inspect",
+								onClick: () => void navigateTo(targetUrl),
+							},
+						});
+						notifyDesktopIfHidden(`${title} stopped with an error`, description, targetUrl);
+					}
+				}
+			}
+			const nextMap = new Map<string, WorkerRecord>();
+			for (const worker of nextWorkers) {
+				nextMap.set(worker.id, worker);
+			}
+			prevWorkersRef.current = nextMap;
+
 			setStatus(statusRes);
-			setWorkers(listRes.workers ?? []);
+			setWorkers(nextWorkers);
 			setCounts(listRes.counts ?? EMPTY_WORKER_COUNTS);
 			setError(null);
 		} catch (err) {
@@ -161,6 +249,38 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 	}, [refresh]);
 
 	useSSEEvent("workers:updated", scheduleRefresh, [scheduleRefresh]);
+
+	useSSEEvent(
+		"worker:auto-started",
+		(data) => {
+			scheduleRefresh();
+			const profileLabel = data.profileName || getAgentDisplayName(data.agent);
+			const taskLabel = data.taskId || "task";
+			const detail = data.model ? `${getAgentDisplayName(data.agent)} · ${data.model}` : getAgentDisplayName(data.agent);
+			toast.success(`Started ${profileLabel} on ${taskLabel}`, {
+				description: detail,
+				duration: 7000,
+				action: {
+					label: "View",
+					onClick: () => {
+						void navigateTo(`/agents?worker=${encodeURIComponent(data.workerId)}`);
+					},
+				},
+			});
+		},
+		[scheduleRefresh],
+	);
+
+	useSSEEvent(
+		"worker:auto-stopped",
+		(data) => {
+			scheduleRefresh();
+			toast.info(`Stopped ${getAgentDisplayName(data.agent)} on ${data.taskId}`, {
+				description: "Task marked Done",
+			});
+		},
+		[scheduleRefresh],
+	);
 
 	const updatePreferences = useCallback(
 		async (patch: WorkerPreferencesPatch): Promise<WorkerPreferences> => {
@@ -222,6 +342,7 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 			opts?: { removeWorktree?: boolean; force?: boolean },
 		): Promise<WorkerRemoveResponse> => {
 			const res = await workersApi.remove(id, opts);
+			prevWorkersRef.current?.delete(id);
 			setWorkers((prev) => prev.filter((w) => w.id !== id));
 			scheduleRefresh();
 			return res;
@@ -252,12 +373,24 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 		setOnboardingOpen(true);
 	}, [refreshAgents]);
 
+	const openProfilesDialog = useCallback(() => {
+		if (!agentsLoadedRef.current) {
+			void refreshAgents();
+		}
+		setProfilesDialogOpen(true);
+	}, [refreshAgents]);
+
+	const closeProfilesDialog = useCallback(() => {
+		setProfilesDialogOpen(false);
+	}, []);
+
 	const completeOnboarding = useCallback(() => {
 		setOnboardingOpen(false);
 	}, []);
 
 	const closeDialogs = useCallback(() => {
 		setOnboardingOpen(false);
+		setProfilesDialogOpen(false);
 		setLaunchRequest(null);
 	}, []);
 
@@ -286,8 +419,11 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 			launchRequest,
 			onboardingOpen,
 			launchDialogOpen,
+			profilesDialogOpen,
 			openLaunchDialog,
 			openOnboardingDialog,
+			openProfilesDialog,
+			closeProfilesDialog,
 			completeOnboarding,
 			closeDialogs,
 		}),
@@ -312,8 +448,11 @@ export function WorkersProvider({ children }: { children: ReactNode }) {
 			launchRequest,
 			onboardingOpen,
 			launchDialogOpen,
+			profilesDialogOpen,
 			openLaunchDialog,
 			openOnboardingDialog,
+			openProfilesDialog,
+			closeProfilesDialog,
 			completeOnboarding,
 			closeDialogs,
 		],

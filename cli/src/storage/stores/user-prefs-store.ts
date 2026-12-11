@@ -18,18 +18,74 @@ export interface NormalizedHubPrefs {
 
 export type WorkerExecutionMode = "worktree" | "direct";
 
+export interface WorkerProfile {
+  id: string;
+  name: string;
+  assignee: string; // normalized with leading "@", e.g. "@antigravity"
+  agent: string; // "claude" | "codex" | "agy" | "custom"
+  model?: string;
+  mode?: WorkerExecutionMode;
+  autoApprove?: boolean;
+  autoStartOnInProgress?: boolean;
+  instructions?: string;
+  customCommand?: string;
+}
+
+export const DEFAULT_WORKER_PROFILES: readonly WorkerProfile[] = [
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    assignee: "@antigravity",
+    agent: "agy",
+    model: "gemini-4-neon-high",
+    mode: "worktree",
+    autoApprove: true,
+    autoStartOnInProgress: true,
+  },
+  {
+    id: "claude-code",
+    name: "Claude Code",
+    assignee: "@claude-code",
+    agent: "claude",
+    model: "claude-sonnet-4-6",
+    mode: "worktree",
+    autoApprove: false,
+    autoStartOnInProgress: true,
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    assignee: "@codex",
+    agent: "codex",
+    model: "gpt-5.4",
+    mode: "worktree",
+    autoApprove: false,
+    autoStartOnInProgress: true,
+  },
+];
+
 export interface WorkerPrefs {
   onboardingCompleted?: boolean;
   defaultExecutionMode?: WorkerExecutionMode;
   defaultAgent?: string;
+  defaultModels?: Record<string, string>;
+  autoApprove?: boolean;
   worktreeBaseDir?: string;
+  profiles?: WorkerProfile[];
+  autoStartOnInProgress?: boolean;
+  autoStopOnDone?: boolean;
 }
 
 export interface NormalizedWorkerPrefs {
   onboardingCompleted: boolean;
   defaultExecutionMode: WorkerExecutionMode;
   defaultAgent?: string;
+  defaultModels?: Record<string, string>;
+  autoApprove?: boolean;
   worktreeBaseDir?: string;
+  profiles: WorkerProfile[];
+  autoStartOnInProgress: boolean;
+  autoStopOnDone: boolean;
 }
 
 /** UserPrefs persisted in ~/.knowns/preferences.json; unknown keys are dropped on save. */
@@ -74,6 +130,70 @@ function normalizeExecutionMode(raw: unknown): WorkerExecutionMode | undefined {
   return undefined;
 }
 
+function normalizeModelMap(raw: unknown): Record<string, string> | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim();
+    const val = normalizeNonEmptyString(v);
+    if (key !== "" && val !== undefined) out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const VALID_PROFILE_AGENTS = new Set(["claude", "codex", "agy", "custom"]);
+
+export function normalizeWorkerAssignee(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().replace(/^@+/, "").trim();
+  return trimmed !== "" ? `@${trimmed}` : undefined;
+}
+
+export function normalizeWorkerProfile(raw: unknown): WorkerProfile | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const id = normalizeNonEmptyString(obj.id);
+  const name = normalizeNonEmptyString(obj.name);
+  const assignee = normalizeWorkerAssignee(obj.assignee);
+  const rawAgent = normalizeNonEmptyString(obj.agent)?.toLowerCase();
+  if (!id || !name || !assignee || !rawAgent || !VALID_PROFILE_AGENTS.has(rawAgent)) {
+    return undefined;
+  }
+
+  const profile: WorkerProfile = {
+    id,
+    name,
+    assignee,
+    agent: rawAgent,
+  };
+  const model = normalizeNonEmptyString(obj.model);
+  if (model !== undefined) profile.model = model;
+  const mode = normalizeExecutionMode(obj.mode);
+  if (mode !== undefined) profile.mode = mode;
+  if (typeof obj.autoApprove === "boolean") profile.autoApprove = obj.autoApprove;
+  if (typeof obj.autoStartOnInProgress === "boolean") {
+    profile.autoStartOnInProgress = obj.autoStartOnInProgress;
+  }
+  const instructions = normalizeNonEmptyString(obj.instructions);
+  if (instructions !== undefined) profile.instructions = instructions;
+  const customCommand = normalizeNonEmptyString(obj.customCommand);
+  if (customCommand !== undefined) profile.customCommand = customCommand;
+  return profile;
+}
+
+function normalizeWorkerProfiles(raw: unknown): WorkerProfile[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: WorkerProfile[] = [];
+  for (const item of raw) {
+    const profile = normalizeWorkerProfile(item);
+    if (!profile || seen.has(profile.id)) continue;
+    seen.add(profile.id);
+    out.push(profile);
+  }
+  return out;
+}
+
 function parseWorkerPrefs(raw: unknown): WorkerPrefs | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
@@ -85,8 +205,23 @@ function parseWorkerPrefs(raw: unknown): WorkerPrefs | undefined {
   if (mode !== undefined) out.defaultExecutionMode = mode;
   const defaultAgent = normalizeNonEmptyString(obj.defaultAgent);
   if (defaultAgent !== undefined) out.defaultAgent = defaultAgent;
+  const defaultModels = normalizeModelMap(obj.defaultModels);
+  if (defaultModels !== undefined) out.defaultModels = defaultModels;
+  if (typeof obj.autoApprove === "boolean") {
+    out.autoApprove = obj.autoApprove;
+  }
   const worktreeBaseDir = normalizeNonEmptyString(obj.worktreeBaseDir);
   if (worktreeBaseDir !== undefined) out.worktreeBaseDir = worktreeBaseDir;
+  if (typeof obj.autoStartOnInProgress === "boolean") {
+    out.autoStartOnInProgress = obj.autoStartOnInProgress;
+  }
+  if (typeof obj.autoStopOnDone === "boolean") {
+    out.autoStopOnDone = obj.autoStopOnDone;
+  }
+  if ("profiles" in obj) {
+    const profiles = normalizeWorkerProfiles(obj.profiles);
+    if (profiles !== undefined) out.profiles = profiles;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -110,12 +245,22 @@ export function getHubPrefs(prefs: UserPrefs): NormalizedHubPrefs {
 
 export function getWorkerPrefs(prefs: UserPrefs): NormalizedWorkerPrefs {
   const w = prefs.workers;
+  const savedProfiles = w && "profiles" in w ? normalizeWorkerProfiles(w.profiles) : undefined;
   const out: NormalizedWorkerPrefs = {
     onboardingCompleted: w?.onboardingCompleted === true,
     defaultExecutionMode: normalizeExecutionMode(w?.defaultExecutionMode) ?? "worktree",
+    autoStartOnInProgress: w?.autoStartOnInProgress !== false,
+    autoStopOnDone: w?.autoStopOnDone !== false,
+    profiles:
+      savedProfiles !== undefined
+        ? savedProfiles.map((p) => ({ ...p }))
+        : DEFAULT_WORKER_PROFILES.map((p) => ({ ...p })),
   };
   const defaultAgent = normalizeNonEmptyString(w?.defaultAgent);
   if (defaultAgent !== undefined) out.defaultAgent = defaultAgent;
+  const defaultModels = normalizeModelMap(w?.defaultModels);
+  if (defaultModels !== undefined) out.defaultModels = defaultModels;
+  if (typeof w?.autoApprove === "boolean") out.autoApprove = w.autoApprove;
   const worktreeBaseDir = normalizeNonEmptyString(w?.worktreeBaseDir);
   if (worktreeBaseDir !== undefined) out.worktreeBaseDir = worktreeBaseDir;
   return out;
@@ -135,7 +280,15 @@ export function mergeUserPrefs(loaded: UserPrefs, incoming: Record<string, unkno
     };
   }
   if (loaded.workers) {
-    next.workers = { ...loaded.workers };
+    next.workers = {
+      ...loaded.workers,
+      ...(loaded.workers.defaultModels !== undefined
+        ? { defaultModels: { ...loaded.workers.defaultModels } }
+        : {}),
+      ...(loaded.workers.profiles !== undefined
+        ? { profiles: loaded.workers.profiles.map((p) => ({ ...p })) }
+        : {}),
+    };
   }
   if ("hub" in incoming) {
     const rawHub = incoming.hub;
@@ -177,12 +330,48 @@ export function mergeUserPrefs(loaded: UserPrefs, incoming: Record<string, unkno
           if (val !== undefined) merged.defaultAgent = val;
         }
       }
+      if ("defaultModels" in obj) {
+        if (obj.defaultModels === null) {
+          delete merged.defaultModels;
+        } else if (typeof obj.defaultModels === "object" && !Array.isArray(obj.defaultModels)) {
+          const nextModels: Record<string, string> = { ...(merged.defaultModels ?? {}) };
+          for (const [k, v] of Object.entries(obj.defaultModels as Record<string, unknown>)) {
+            const key = k.trim();
+            if (key === "") continue;
+            if (v === null || v === "") {
+              delete nextModels[key];
+            } else {
+              const val = normalizeNonEmptyString(v);
+              if (val !== undefined) nextModels[key] = val;
+            }
+          }
+          if (Object.keys(nextModels).length > 0) merged.defaultModels = nextModels;
+          else delete merged.defaultModels;
+        }
+      }
+      if ("autoApprove" in obj && typeof obj.autoApprove === "boolean") {
+        merged.autoApprove = obj.autoApprove;
+      }
       if ("worktreeBaseDir" in obj) {
         if (obj.worktreeBaseDir === null || obj.worktreeBaseDir === "") {
           delete merged.worktreeBaseDir;
         } else {
           const val = normalizeNonEmptyString(obj.worktreeBaseDir);
           if (val !== undefined) merged.worktreeBaseDir = val;
+        }
+      }
+      if ("autoStartOnInProgress" in obj && typeof obj.autoStartOnInProgress === "boolean") {
+        merged.autoStartOnInProgress = obj.autoStartOnInProgress;
+      }
+      if ("autoStopOnDone" in obj && typeof obj.autoStopOnDone === "boolean") {
+        merged.autoStopOnDone = obj.autoStopOnDone;
+      }
+      if ("profiles" in obj) {
+        if (obj.profiles === null) {
+          delete merged.profiles;
+        } else {
+          const profiles = normalizeWorkerProfiles(obj.profiles);
+          if (profiles !== undefined) merged.profiles = profiles;
         }
       }
       if (Object.keys(merged).length > 0) next.workers = merged;

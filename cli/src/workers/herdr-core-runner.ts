@@ -131,13 +131,18 @@ export function isKnownsManagedTerminal(
 
 export function mapTerminalState(term: HerdrCoreTerminal): WorkerState {
   if (term.state === "finished") {
-    return term.exit_code === 0 ? "done" : "error";
+    const reason = term.reason?.trim().toLowerCase();
+    if (term.exit_code === 0 || reason === "killed" || reason === "stopped") {
+      return "done";
+    }
+    return "error";
   }
   const s = term.status?.state?.toLowerCase();
   if (s === "blocked") return "waiting_approval";
   if (s === "error") return "error";
-  if (s === "done") return "done";
-  if (s === "idle") return "idle";
+  // A live terminal whose agent finished a turn (`status.state === "done"`) is still alive at its
+  // prompt waiting for user input — only an exited/stopped terminal (`term.state === "finished"`) is "done".
+  if (s === "done" || s === "idle") return "idle";
   return "running";
 }
 
@@ -164,6 +169,7 @@ export function mapTerminalToWorkerRecord(term: HerdrCoreTerminal, session: stri
   };
   if (term.name) record.name = term.name;
   if (labels["knowns.projectName"]) record.projectName = labels["knowns.projectName"];
+  if (labels["knowns.model"]) record.model = labels["knowns.model"];
   if (labels["knowns.task"]) record.taskId = labels["knowns.task"];
   if (labels["knowns.spec"]) record.specPath = labels["knowns.spec"];
   if (labels["knowns.repo"]) record.repoRoot = labels["knowns.repo"];
@@ -231,6 +237,8 @@ export class HerdrCoreRunner implements WorkerRunner {
     const next: NodeJS.ProcessEnv = { ...this.env(), HC_SESSION: this.session };
     delete next.HC_TERMINAL_ID;
     delete next.HC_TERMINAL_SOCKET;
+    if (!next.TERM || next.TERM === "dumb") next.TERM = "xterm-256color";
+    if (!next.COLORTERM) next.COLORTERM = "truecolor";
     return next;
   }
 
@@ -557,6 +565,7 @@ export class HerdrCoreRunner implements WorkerRunner {
       "knowns.mode": req.mode,
     };
     if (req.projectName) labels["knowns.projectName"] = req.projectName;
+    if (req.model) labels["knowns.model"] = req.model;
     if (req.taskId) labels["knowns.task"] = req.taskId;
     if (req.specPath) labels["knowns.spec"] = req.specPath;
     if (req.branch) labels["knowns.branch"] = req.branch;

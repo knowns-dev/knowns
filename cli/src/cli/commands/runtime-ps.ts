@@ -17,6 +17,7 @@ import { lookPath } from "../../domain/setup/env.ts";
 import {
   globalRoot,
   isProcessAlive,
+  isRetiredJobKind,
   isRunning,
   type Job,
   type JobResult,
@@ -704,10 +705,11 @@ function collectProjectJobs(status: Status): ProjectSnapshot[] {
     }
     const snap: ProjectSnapshot = { root: p.projectRoot, running: [], queued: [], recent: [] };
     for (const job of queue.jobs) {
+      if (isRetiredJobKind(job.kind)) continue;
       if (job.startedAt !== undefined && job.startedAt !== null) snap.running.push(job);
       else snap.queued.push(job);
     }
-    snap.recent = queue.recent ?? [];
+    snap.recent = (queue.recent ?? []).filter((r) => !isRetiredJobKind(r.kind));
     out.push(snap);
   }
   return out;

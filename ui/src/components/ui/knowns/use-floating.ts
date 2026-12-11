@@ -200,6 +200,10 @@ export function useFloating<T extends HTMLElement = HTMLElement, F extends HTMLE
     const f = floatingRef.current;
     if (!t || !f || !t.isConnected) return;
     const r = t.getBoundingClientRect();
+    // Guard against hover-only triggers that briefly collapse to display:none when focus moves into the portaled panel.
+    if (r.width === 0 && r.height === 0 && r.left === 0 && r.top === 0 && getComputedStyle(t).display === "none") {
+      return;
+    }
     // Measure the natural size: lift our own limits for the read, then put them back (no paint in between).
     const { maxHeight, maxWidth } = f.style;
     f.style.maxHeight = "none";

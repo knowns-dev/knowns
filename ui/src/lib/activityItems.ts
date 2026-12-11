@@ -6,6 +6,7 @@ import type { NotificationItem } from "@/ui/components/ui/knowns/blocks/applicat
 export type ActivityKind = "status" | "assignee" | "content";
 
 const AGENT_LABELS: Record<string, string> = {
+	antigravity: "Antigravity",
 	"claude-code": "Claude Code",
 	claude: "Claude",
 	codex: "Codex",

@@ -264,7 +264,7 @@ export const memoryMentionClass =
   `${mentionBase} bg-purple-500/8 text-purple-700 hover:bg-purple-500/15 hover:underline decoration-purple-500/40 dark:text-purple-400`;
 
 export const decisionMentionClass =
-  `${mentionBase} bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 hover:underline decoration-amber-500/40 dark:text-amber-300`;
+  "inline-flex items-center gap-1 px-1 py-px rounded text-[0.9em] font-medium cursor-default select-none no-underline bg-muted/60 text-muted-foreground";
 
 export const templateMentionClass =
   `${mentionBase} bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 hover:underline decoration-cyan-500/40 dark:text-cyan-300`;

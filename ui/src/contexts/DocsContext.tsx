@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Task } from "@/ui/models/task";
 import { getDoc, getDocsPage, getTasksBySpec } from "../api/client";
 import { navigateTo } from "../lib/navigation";
+import { useHubOptional } from "./HubContext";
 import { useSSEEvent } from "./SSEContext";
 import { normalizePath, toDisplayPath, isSpec, getSpecStatusOrder, type Doc } from "../lib/utils";
 
@@ -48,6 +49,9 @@ const DOC_PAGE = 200;
 
 export function DocsProvider({ children }: { children: React.ReactNode }) {
 	const location = useRouterState({ select: (state) => state.location });
+	const hub = useHubOptional();
+	const activeProjectId = hub?.activeProjectId ?? null;
+	const hasActiveProject = !hub || Boolean(activeProjectId);
 	const [docs, setDocs] = useState<Doc[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -84,7 +88,7 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
 	const needsBodyPath = selectedRaw && selectedRaw.content === undefined ? selectedRaw.path : null;
 	const needsBodyKey = selectedRaw ? docVersionKey(selectedRaw) : "";
 	useEffect(() => {
-		if (!needsBodyPath) return;
+		if (!needsBodyPath || !hasActiveProject) return;
 		let cancelled = false;
 		getDoc(needsBodyPath)
 			.then((got) => {
@@ -100,13 +104,13 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
 		return () => {
 			cancelled = true;
 		};
-	}, [needsBodyPath, needsBodyKey]);
+	}, [needsBodyPath, needsBodyKey, hasActiveProject]);
 
 	// First open on /docs/<path>: ask for that doc's body at once instead of after the list, and show it
 	// as soon as it arrives. The list still decides the sidebar; its doc then reuses this body.
 	const routeDocPath = location.pathname.match(/^\/docs\/(.+)$/)?.[1] ?? null;
 	useEffect(() => {
-		if (!routeDocPath || docsRef.current.length > 0) return;
+		if (!routeDocPath || !hasActiveProject || docsRef.current.length > 0) return;
 		let live = true;
 		getDoc(decodeURIComponent(routeDocPath))
 			.then((got) => {
@@ -120,7 +124,7 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
 		return () => {
 			live = false;
 		};
-	}, [routeDocPath]);
+	}, [routeDocPath, hasActiveProject]);
 
 	// Persist filter state
 	useEffect(() => {
@@ -138,6 +142,13 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
 	const [walking, setWalking] = useState(false);
 	const loadDocs = useCallback(() => {
 		walkRef.current?.abort();
+		if (!hasActiveProject) {
+			setDocs([]);
+			setError(null);
+			setLoading(false);
+			setWalking(false);
+			return;
+		}
 		const ctl = new AbortController();
 		walkRef.current = ctl;
 		setError(null);
@@ -168,16 +179,21 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
 			setLoading(false);
 			setWalking(false);
 		});
-	}, []);
+	}, [hasActiveProject]);
 	useEffect(() => () => walkRef.current?.abort(), []);
 
-	// Initial load
+	// Initial load (and reload when the active project changes)
 	useEffect(() => {
+		loadedOnce.current = false;
 		loadDocs();
-	}, [loadDocs]);
+	}, [loadDocs, activeProjectId]);
 
 	// Fetch linked tasks when a spec is selected
 	const refreshLinkedTasks = useCallback(() => {
+		if (!hasActiveProject) {
+			setLinkedTasks([]);
+			return;
+		}
 		const doc = selectedDocRef.current;
 		if (doc && isSpec(doc)) {
 			const specPath = toDisplayPath(doc.path).replace(/\.md$/, "");
@@ -187,7 +203,7 @@ export function DocsProvider({ children }: { children: React.ReactNode }) {
 		} else {
 			setLinkedTasks([]);
 		}
-	}, []);
+	}, [hasActiveProject]);
 
 	useEffect(() => {
 		refreshLinkedTasks();

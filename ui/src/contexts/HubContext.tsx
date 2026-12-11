@@ -19,18 +19,15 @@ import {
 import {
 	applyActiveProjectToSummary,
 	applyHubPreferencesToSummary,
+	resolveDefaultKnowledgeScope,
+	resolveDefaultWorkScope,
+	type HubKnowledgeScope,
+	type HubWorkScope,
 } from "@/ui/components/organisms/hubHelpers";
 import { useConfig } from "./ConfigContext";
 import { useSSEEvent } from "./SSEContext";
 
-export type HubWorkScope =
-	| { kind: "project"; projectId: string }
-	| { kind: "all" }
-	| { kind: "mine" };
-
-export type HubKnowledgeScope =
-	| { kind: "project"; projectId: string }
-	| { kind: "all" | "docs" | "specs" | "decisions" | "memory" };
+export type { HubWorkScope, HubKnowledgeScope };
 
 export interface HubContextValue {
 	summary: HubSummaryResponse | null;
@@ -146,14 +143,14 @@ export function HubProvider({ children }: { children: ReactNode }) {
 		return summary.projects.find((project) => project.id === activeProjectId) ?? null;
 	}, [summary, activeProjectId]);
 
-	// Default both scopes to the active project on startup (D2).
+	// Default both scopes to the active project on startup (D2), or cross-project "all" when no project is active.
 	const workScope = useMemo<HubWorkScope>(
-		() => workScopeOverride ?? { kind: "project", projectId: activeProjectId ?? "" },
+		() => resolveDefaultWorkScope(activeProjectId, workScopeOverride),
 		[workScopeOverride, activeProjectId],
 	);
 
 	const knowledgeScope = useMemo<HubKnowledgeScope>(
-		() => knowledgeScopeOverride ?? { kind: "project", projectId: activeProjectId ?? "" },
+		() => resolveDefaultKnowledgeScope(activeProjectId, knowledgeScopeOverride),
 		[knowledgeScopeOverride, activeProjectId],
 	);
 

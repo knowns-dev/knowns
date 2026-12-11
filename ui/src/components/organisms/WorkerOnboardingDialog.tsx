@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Check, FolderGit2, GitBranch, Loader2, RefreshCw, Terminal } from "lucide-react";
+import { Check, FolderGit2, GitBranch, Loader2, RefreshCw, Users } from "lucide-react";
 import type {
 	WorkerAgentId,
 	WorkerExecutionMode,
 	WorkerPreferences,
 } from "@/ui/api/client";
+import { WorkerAgentIcon } from "@/ui/components/atoms/WorkerAgentIcon";
 import { Badge } from "@/ui/components/ui/badge";
 import { Button } from "@/ui/components/ui/button";
 import {
@@ -61,6 +62,7 @@ export function WorkerOnboardingDialog({
 		onboardingOpen,
 		refreshAgents,
 		updatePreferences,
+		openProfilesDialog,
 		completeOnboarding,
 		closeDialogs,
 	} = useWorkers();
@@ -259,37 +261,48 @@ export function WorkerOnboardingDialog({
 													: "border-border bg-background hover:border-foreground/30 hover:bg-muted/25",
 											)}
 										>
-											<div className="min-w-0 flex-1 space-y-0.5">
-												<div className="flex flex-wrap items-center gap-2">
-													<Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-													<span className="text-sm font-medium text-foreground">
-														{agent.name}
-													</span>
-													{!isCustom && (
-														<code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-															{agent.command}
-														</code>
+											<div className="flex min-w-0 flex-1 items-center gap-3">
+												<span
+													className={cn(
+														"flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors",
+														selected
+															? "border-foreground/20 bg-background"
+															: "border-border/60 bg-muted/40",
 													)}
-													{agent.installed && !isCustom ? (
-														<span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300">
-															Installed
+												>
+													<WorkerAgentIcon agent={agent.id} className="size-4" />
+												</span>
+												<div className="min-w-0 flex-1 space-y-0.5">
+													<div className="flex flex-wrap items-center gap-2">
+														<span className="text-sm font-medium text-foreground">
+															{agent.name}
 														</span>
-													) : isCustom ? (
-														<span className="inline-flex items-center rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-															Any CLI
-														</span>
-													) : (
-														<span className="inline-flex items-center rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-															Not detected
-														</span>
-													)}
-												</div>
+														{!isCustom && (
+															<code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+																{agent.command}
+															</code>
+														)}
+														{agent.installed && !isCustom ? (
+															<span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300">
+																Installed
+															</span>
+														) : isCustom ? (
+															<span className="inline-flex items-center rounded-md border border-border bg-muted/60 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+																Any CLI
+															</span>
+														) : (
+															<span className="inline-flex items-center rounded-md border border-border bg-muted/40 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+																Not detected
+															</span>
+														)}
+													</div>
 
-												<p className="truncate text-xs text-muted-foreground">
-													{agent.installed || isCustom
-														? agent.description || (agent.resolvedPath ? `Path: ${agent.resolvedPath}` : "Ready to launch")
-														: `Not found on PATH. Install "${agent.command}" CLI or pick an installed agent.`}
-												</p>
+													<p className="truncate text-xs text-muted-foreground">
+														{agent.installed || isCustom
+															? agent.description || (agent.resolvedPath ? `Path: ${agent.resolvedPath}` : "Ready to launch")
+															: `Not found on PATH. Install "${agent.command}" CLI or pick an installed agent.`}
+													</p>
+												</div>
 											</div>
 
 											<span
@@ -319,32 +332,45 @@ export function WorkerOnboardingDialog({
 					)}
 				</div>
 
-				<DialogFooter className="gap-2 pt-1 sm:space-x-0">
+				<DialogFooter className="flex-wrap items-center justify-between gap-2 pt-1 sm:justify-between sm:space-x-0">
 					<Button
 						type="button"
-						variant="outline"
+						variant="ghost"
 						size="sm"
 						disabled={saving}
-						onClick={() => handleOpenChange(false)}
+						onClick={() => openProfilesDialog()}
+						className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
 					>
-						Cancel
+						<Users className="h-3.5 w-3.5" />
+						Worker Profiles
 					</Button>
-					<Button
-						type="button"
-						size="sm"
-						disabled={saving}
-						onClick={() => void handleSave()}
-						className="min-w-[132px]"
-					>
-						{saving ? (
-							<>
-								<Loader2 className="h-3.5 w-3.5 animate-spin" />
-								Saving...
-							</>
-						) : (
-							"Save & Continue"
-						)}
-					</Button>
+					<div className="flex items-center gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={saving}
+							onClick={() => handleOpenChange(false)}
+						>
+							Cancel
+						</Button>
+						<Button
+							type="button"
+							size="sm"
+							disabled={saving}
+							onClick={() => void handleSave()}
+							className="min-w-[132px]"
+						>
+							{saving ? (
+								<>
+									<Loader2 className="h-3.5 w-3.5 animate-spin" />
+									Saving...
+								</>
+							) : (
+								"Save & Continue"
+							)}
+						</Button>
+					</div>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>

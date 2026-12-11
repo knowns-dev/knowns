@@ -1,4 +1,4 @@
-import { CircleDot, LayoutDashboard, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { CircleDot, FolderOpen, LayoutDashboard, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	auditApi,
@@ -17,8 +17,12 @@ import {
 import { useDashboardTasks } from "../hooks/useDashboardTasks";
 import { useTaskCounts } from "../hooks/useTaskCounts";
 import { useConfig } from "../contexts/ConfigContext";
+import { useHubOptional } from "../contexts/HubContext";
 import { useTimeTracker } from "../contexts/TimeTrackerContext";
 import { useUiMode } from "../contexts/UiModeContext";
+import { Button } from "../components/ui/button";
+import { selectVisibleSidebarProjects } from "../components/organisms/hubHelpers";
+import { navigateTo } from "../lib/navigation";
 import { isOptionalRuntimeService } from "../lib/onboardingFlow";
 import { cn } from "../lib/utils";
 import type { Task } from "@/ui/models/task";
@@ -91,18 +95,29 @@ function EmptyState({
 	);
 }
 
-export default function DashboardPage() {
+interface DashboardPageProps {
+	onAddProject?: () => void;
+	onSelectProject?: () => void;
+}
+
+export default function DashboardPage({ onAddProject, onSelectProject }: DashboardPageProps = {}) {
 	const { config } = useConfig();
+	const hub = useHubOptional();
 	const { isSimpleMode } = useUiMode();
 	const dashboardLayout = useDashboardLayout();
+	const hasActiveProject = !hub || Boolean(hub.activeProjectId);
 	const [tab, setTab] = useState("overview");
 	// The Overview reads a bounded window of recent tasks and takes its headline numbers from the
 	// server's counts; Analytics needs the whole history, so only that tab walks every page.
 	const analyticsOpen = tab === "analytics";
-	const feed = useDashboardTasks({ enabled: true, windowDays: analyticsOpen ? 36_500 : 90, maxPages: analyticsOpen ? 100 : 2 });
+	const feed = useDashboardTasks({
+		enabled: hasActiveProject,
+		windowDays: analyticsOpen ? 36_500 : 90,
+		maxPages: analyticsOpen ? 100 : 2,
+	});
 	const tasks = feed.tasks;
 	const loading = !feed.ready;
-	const { counts: taskCounts } = useTaskCounts({ lifecycle: "current" });
+	const { counts: taskCounts } = useTaskCounts({ lifecycle: "current" }, hasActiveProject);
 	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const { activeTimers, getElapsedForTask } = useTimeTracker();
@@ -111,6 +126,10 @@ export default function DashboardPage() {
 	const [label, setLabel] = useState(ALL);
 	const [remote, setRemote] = useState<RemoteData>(EMPTY_REMOTE_DATA);
 	const loadRemoteData = useCallback(async () => {
+		if (!hasActiveProject) {
+			setRemote({ ...EMPTY_REMOTE_DATA, loading: false });
+			return;
+		}
 		setRemote((current) => ({ ...current, loading: true, errors: [] }));
 		const markError = (label: string) => {
 			setRemote((current) => ({
@@ -144,7 +163,7 @@ export default function DashboardPage() {
 			loading: false,
 			refreshedAt: current.refreshedAt ?? new Date(),
 		}));
-	}, [isSimpleMode]);
+	}, [hasActiveProject, isSimpleMode]);
 
 	useEffect(() => {
 		void loadRemoteData();
@@ -168,6 +187,82 @@ export default function DashboardPage() {
 		].filter((status, index, list) => list.indexOf(status) === index),
 		[config.statuses, tasks],
 	);
+
+	if (hub && !hub.activeProjectId) {
+		if (hub.loading) {
+			return (
+				<div className="analysis-workbench flex h-full items-center justify-center bg-[var(--analysis-canvas)] text-muted-foreground">
+					<span className="text-xs">Loading workspace…</span>
+				</div>
+			);
+		}
+		const visibleProjects = selectVisibleSidebarProjects(hub.summary?.projects ?? [], false);
+		const handleOpenProject = () => {
+			if (onAddProject) {
+				onAddProject();
+			} else if (onSelectProject) {
+				onSelectProject();
+			} else {
+				void navigateTo("/welcome");
+			}
+		};
+		return (
+			<div className="analysis-workbench flex h-full flex-col overflow-auto bg-[var(--analysis-canvas)] text-foreground">
+				<div className="w-full px-4 py-5 sm:px-6">
+					<PageHeader
+						title="Dashboard"
+						description="Select a project to view its overview, throughput, and spec coverage."
+						condense={false}
+						className="bg-transparent"
+					/>
+					<div
+						data-testid="dashboard-no-project"
+						className="mx-auto mt-10 flex max-w-md flex-col items-center rounded-xl border border-border/60 bg-card px-6 py-10 text-center"
+					>
+						<div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-border/60 bg-muted/50 text-muted-foreground">
+							<FolderOpen className="h-5 w-5" aria-hidden="true" />
+						</div>
+						<h2 className="text-sm font-semibold text-foreground">No active project</h2>
+						<p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+							Open a Knowns project folder or pick a saved workspace to load dashboard metrics, recent activity, and analytics.
+						</p>
+						<div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+							<Button size="sm" onClick={handleOpenProject}>
+								Open project
+							</Button>
+							{onSelectProject && onAddProject && (
+								<Button size="sm" variant="outline" onClick={onSelectProject}>
+									Browse saved
+								</Button>
+							)}
+						</div>
+						{visibleProjects.length > 0 && (
+							<div className="mt-6 w-full border-t border-border/60 pt-4 text-left">
+								<p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+									Recent projects
+								</p>
+								<div className="flex flex-col gap-1">
+									{visibleProjects.map((project) => (
+										<button
+											key={project.id}
+											type="button"
+											onClick={() => void hub.switchProject(project.id)}
+											className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted/60"
+										>
+											<span className="truncate font-medium text-foreground">{project.name}</span>
+											<span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+												{project.counts.openTasks} open
+											</span>
+										</button>
+									))}
+								</div>
+							</div>
+						)}
+					</div>
+				</div>
+			</div>
+		);
+	}
 
 	const timedTask = activeTimers
 		.map((timerEntry) => tasks.find((task) => task.id === timerEntry.taskId))
