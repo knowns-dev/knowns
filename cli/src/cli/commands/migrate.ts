@@ -14,6 +14,9 @@ async function printPostMigrationSteps(ctx: CommandContext, heading: string): Pr
     `  1. Optional semantic search: configure an OpenAI-compatible provider with ${renderCmd("knowns provider add --id api --api-base <url>")}\n`,
   );
   ctx.print(`  2. Rebuild the local SQLite index: ${renderCmd("knowns search --reindex")}\n`);
+  ctx.print(
+    `  3. Optional: reclaim disk space from legacy Qdrant/model caches & old locks with ${renderCmd("knowns clean --all --apply")}\n`,
+  );
   ctx.print(`${renderHint(`  Read more: ${SEMANTIC_GUIDANCE_DOCS_URL}`)}\n`);
 }
 

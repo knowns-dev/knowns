@@ -74,7 +74,8 @@ function withoutSpecDeltas(ts: Map<string, string>): Map<string, string> {
       name === "knowns_task_assignees.md" ||
       name === "knowns_qdrant_setup.md" ||
       name === "knowns_decision_restore.md" || // KN-XAA6KA
-      /^knowns_worktree(_[a-z]+)?\.md$/.test(name) // WT-3STYM6, TS-only
+      /^knowns_worktree(_[a-z]+)?\.md$/.test(name) || // WT-3STYM6, TS-only
+      name === "knowns_clean.md" // TS-only legacy cleanup command
     ) {
       continue;
     }
@@ -85,7 +86,11 @@ function withoutSpecDeltas(ts: Map<string, string>): Map<string, string> {
       b = b
         .replace(D8_ROOT_ROW[0], D8_ROOT_ROW[1])
         .split("\n")
-        .filter((l) => !l.startsWith("- [`knowns worktree`](knowns_worktree.md)")) // WT-3STYM6
+        .filter(
+          (l) =>
+            !l.startsWith("- [`knowns worktree`](knowns_worktree.md)") && // WT-3STYM6
+            !l.startsWith("- [`knowns clean`](knowns_clean.md)"),
+        )
         .join("\n");
     }
     if (name === "knowns_qdrant.md") b = b.replace(D14_SETUP_ROW, "");
