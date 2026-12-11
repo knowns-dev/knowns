@@ -186,12 +186,19 @@ describe("config", () => {
         none,
       ),
     ).toMatchObject({ enabled: false, optedOut: true, backend: "none" });
-    // Legacy qdrant config normalizes transparently to embedded sqlite
+    // Legacy qdrant config auto-disables semantic search (normalizing backend to sqlite) until opted back in
     expect(
       resolveSemanticVectorStore(
         { enabled: true, model: "m", vectorStore: { backend: "qdrant" } },
         undefined,
         none,
+      ),
+    ).toMatchObject({ enabled: false, backend: "sqlite", mode: "embedded" });
+    expect(
+      resolveSemanticVectorStore(
+        { enabled: true, model: "m", vectorStore: { backend: "qdrant" } },
+        undefined,
+        (k) => ({ KNOWNS_SEMANTIC_VECTOR_ENABLED: "true" })[k],
       ),
     ).toMatchObject({ enabled: true, backend: "sqlite", mode: "embedded" });
   });
