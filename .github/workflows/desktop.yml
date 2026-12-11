@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - label: macOS Apple Silicon (.dmg)
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             bundles: dmg
             artifact_name: knowns-desktop-macos-arm64
@@ -37,7 +37,7 @@ jobs:
             herdr_url_var: KNOWNS_HERDR_CORE_URL_MACOS_ARM64
             herdr_sha256_var: KNOWNS_HERDR_CORE_SHA256_MACOS_ARM64
           - label: macOS Intel (.dmg)
-            os: macos-14
+            os: macos-latest
             target: x86_64-apple-darwin
             bundles: dmg
             artifact_name: knowns-desktop-macos-x64
