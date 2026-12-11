@@ -73,6 +73,9 @@ function isViewMode(value: unknown): value is ViewMode {
 
 const ALL_PROJECTS = "__all_projects__";
 
+// Lightweight SWR cache so switching back to All tasks / My tasks renders immediately.
+const hubTasksCache = new Map<string, { tasks: HubTask[]; projects: Array<{ id: string; name: string }> }>();
+
 export default function TasksPage({
 	onTasksUpdate,
 	selectedTask: externalSelectedTask,
@@ -109,14 +112,17 @@ export default function TasksPage({
 	const [projectFilter, setProjectFilter] = useState<string>(ALL_PROJECTS);
 
 	// Cross-project aggregated task list
-	const [hubTasks, setHubTasks] = useState<HubTask[]>([]);
-	const [hubProjects, setHubProjects] = useState<Array<{ id: string; name: string }>>([]);
+	const hubScopeKey = isCrossProject ? `${crossViewKind}:${lifecycleFilter}` : "";
+	const initialHubCache = hubScopeKey ? hubTasksCache.get(hubScopeKey) : undefined;
+	const [hubTasks, setHubTasks] = useState<HubTask[]>(() => initialHubCache?.tasks ?? []);
+	const [hubProjects, setHubProjects] = useState<Array<{ id: string; name: string }>>(
+		() => initialHubCache?.projects ?? [],
+	);
 	const [hubLoading, setHubLoading] = useState(false);
-	const [hubLoadedKey, setHubLoadedKey] = useState("");
+	const [hubLoadedKey, setHubLoadedKey] = useState(() => (initialHubCache ? hubScopeKey : ""));
 	const [hubError, setHubError] = useState<string | null>(null);
 	const [hubRefreshTick, setHubRefreshTick] = useState(0);
 	const hubFetchGenRef = useRef(0);
-	const hubScopeKey = isCrossProject ? `${crossViewKind}:${lifecycleFilter}` : "";
 	const hubEffectiveLoading = isCrossProject && (hubLoading || hubLoadedKey !== hubScopeKey);
 
 	const triggerHubRefresh = useCallback(() => {
@@ -133,16 +139,26 @@ export default function TasksPage({
 		const controller = new AbortController();
 		const gen = ++hubFetchGenRef.current;
 		const requestKey = `${crossViewKind}:${lifecycleFilter}`;
-		setHubLoading(true);
+		const cached = hubTasksCache.get(requestKey);
+		if (cached) {
+			setHubTasks(cached.tasks);
+			setHubProjects(cached.projects);
+			setHubLoadedKey(requestKey);
+			setHubLoading(false);
+		} else {
+			setHubLoading(true);
+		}
 		setHubError(null);
 		hubApi
 			.getTasks({
 				view: crossViewKind,
 				includeArchived: lifecycleFilter === "archived" || lifecycleFilter === "all",
+				summary: true,
 				signal: controller.signal,
 			})
 			.then((res) => {
 				if (hubFetchGenRef.current !== gen) return;
+				hubTasksCache.set(requestKey, { tasks: res.tasks, projects: res.projects });
 				setHubTasks(res.tasks);
 				setHubProjects(res.projects);
 				setHubLoadedKey(requestKey);
@@ -197,8 +213,10 @@ export default function TasksPage({
 	);
 	// People for the picker come from the server's counts under the lifecycle filter alone.
 	const lifecycleOnly = useMemo<TaskFilters>(() => (lifecycleFilter !== "current" ? { lifecycle: lifecycleFilter } : {}), [lifecycleFilter]);
+	const hasAssigneeFilter = assigneeFilter !== ALL_ASSIGNEES;
 	const { counts: peopleCounts } = useTaskCounts(lifecycleOnly, !isCrossProject);
-	const { counts: shownCounts } = useTaskCounts(filters, !isCrossProject);
+	const { counts: filteredCounts } = useTaskCounts(filters, !isCrossProject && hasAssigneeFilter);
+	const shownCounts = hasAssigneeFilter ? filteredCounts : peopleCounts;
 	const shownTotal = shownCounts?.total ?? null;
 	const [viewTotal, setViewTotal] = useState<number | null>(null);
 	useEffect(() => {

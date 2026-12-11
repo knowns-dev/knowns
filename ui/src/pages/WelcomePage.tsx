@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useContext, useMemo, useRef } from "react";
 import {
 	AlertTriangle,
+	ArrowLeft,
 	ArrowRight,
 	BookOpen,
 	Check,
@@ -34,6 +35,7 @@ import {
 	type WorkerExecutionMode,
 	type WorkspaceProject,
 } from "@/ui/api/client";
+import { ThemeContext } from "@/ui/App";
 import { IntegrationIcon } from "@/ui/components/atoms/IntegrationIcon";
 import { ThemeToggle } from "@/ui/components/atoms/ThemeToggle";
 import { Button } from "@/ui/components/ui/knowns/button";
@@ -52,6 +54,7 @@ import logoImage from "../public/logo.png";
 
 interface WelcomePageProps {
 	onProjectSelected: () => void;
+	onBack?: () => void;
 }
 
 type OnboardingStage = "intro" | "project" | "tools" | "workers" | "ready";
@@ -102,7 +105,7 @@ function projectMonogram(name: string): string {
 	if (!trimmed) return "P";
 	const parts = trimmed.split(/[\s._-]+/).filter(Boolean);
 	if (parts.length >= 2) {
-		return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+		return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toUpperCase();
 	}
 	return trimmed.slice(0, 2).toUpperCase();
 }
@@ -422,23 +425,15 @@ function OnboardingStepRow({
 
 // ─── Main Colour-Shifting Desktop Onboarding ──────────────────────────────────
 
-export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
+export function WelcomePage({ onProjectSelected, onBack }: WelcomePageProps) {
 	const { isDesktop } = useUiMode();
+	const { isDark, toggle: toggleTheme } = useContext(ThemeContext);
 	const [stage, setStage] = useState<OnboardingStage>("intro");
 	const [projects, setProjects] = useState<WorkspaceProject[]>([]);
 	const [scanning, setScanning] = useState(true);
 	const [switchingId, setSwitchingId] = useState<string | null>(null);
 	const [searchQuery, setSearchQuery] = useState("");
 	const [showFolderTree, setShowFolderTree] = useState(false);
-
-	const [isDark, setIsDark] = useState(() => {
-		if (typeof window !== "undefined") {
-			const saved = localStorage.getItem("theme");
-			if (saved) return saved === "dark";
-			return window.matchMedia("(prefers-color-scheme: dark)").matches;
-		}
-		return false;
-	});
 
 	// Step 1: Project state
 	const [pickingFolder, setPickingFolder] = useState(false);
@@ -478,16 +473,6 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		const id = setTimeout(fn, ms);
 		transitionTimersRef.current.push(id);
 	}, []);
-
-	useEffect(() => {
-		if (isDark) {
-			document.documentElement.classList.add("dark");
-			localStorage.setItem("theme", "dark");
-		} else {
-			document.documentElement.classList.remove("dark");
-			localStorage.setItem("theme", "light");
-		}
-	}, [isDark]);
 
 	const loadProjects = useCallback(async () => {
 		try {
@@ -776,6 +761,8 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 		[integrations],
 	);
 
+	const firstProject = curatedProjects[0];
+
 	const activeStageIndex = STAGE_ORDER.indexOf(stage);
 	const version = import.meta.env.APP_VERSION;
 
@@ -833,7 +820,17 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 				data-tauri-drag-region={isDesktop ? "" : undefined}
 				className="fixed inset-x-0 top-0 z-20 flex h-12 items-center justify-between px-5 select-none"
 			>
-				<div className="flex items-center gap-2.5 pl-[68px]">
+				<div className={cn("flex items-center gap-2.5", isDesktop && "pl-[68px]")}>
+					{onBack && (
+						<button
+							type="button"
+							onClick={onBack}
+							className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-background/70 px-3 py-1 text-xs font-medium text-foreground/85 ring-1 ring-border/50 transition-colors hover:bg-background"
+						>
+							<ArrowLeft className="size-3.5" />
+							<span>Back to workspace</span>
+						</button>
+					)}
 					{stage !== "intro" && stage !== "ready" && (
 						<button
 							type="button"
@@ -868,7 +865,7 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 							)}
 						</>
 					)}
-					<ThemeToggle isDark={isDark} onToggle={() => setIsDark((d) => !d)} size="sm" />
+					<ThemeToggle isDark={isDark} onToggle={toggleTheme} size="sm" />
 				</div>
 			</div>
 
@@ -896,19 +893,19 @@ export function WelcomePage({ onProjectSelected }: WelcomePageProps) {
 								idleIcon={<Sparkles className="size-4" />}
 								onClick={() => goToStage("project")}
 							/>
-							{curatedProjects.length > 0 && (
+							{firstProject && (
 								<button
 									type="button"
-									onClick={() => void handleSelectProject(curatedProjects[0], true)}
+									onClick={() => void handleSelectProject(firstProject, true)}
 									disabled={switchingId !== null}
 									className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-full border border-border/80 bg-card/90 px-5 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted/60 disabled:opacity-50"
 								>
-									{switchingId === curatedProjects[0].id ? (
+									{switchingId === firstProject.id ? (
 										<Loader2 className="size-3.5 animate-spin" />
 									) : (
 										<FolderOpen className="size-3.5 text-muted-foreground" />
 									)}
-									<span>Jump to {curatedProjects[0].name}</span>
+									<span>Jump to {firstProject.name}</span>
 								</button>
 							)}
 						</div>

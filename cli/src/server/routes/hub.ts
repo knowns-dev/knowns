@@ -16,7 +16,7 @@ import {
 import { type App, storageFor } from "../app.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { type Obj, readMap } from "./support.ts";
-import { attachAgent, taskResponse } from "./tasks.ts";
+import { attachAgent, summaryResponse, taskResponse } from "./tasks.ts";
 
 const PREVIEW_LIMIT = 3;
 const DESCRIPTION_PREVIEW_CHARS = 180;
@@ -412,6 +412,7 @@ export function registerHub(r: Router, app: App): void {
     const assigneeOverride = c.query("assignee").trim();
     const includeArchived = parseBoolFlag(c.query("includeArchived"));
     const includeHidden = parseBoolFlag(c.query("includeHidden"));
+    const summary = parseBoolFlag(c.query("summary"));
 
     const preferences = loadHubPrefs();
     const hiddenSet = new Set(preferences.hiddenProjectIds);
@@ -469,7 +470,7 @@ export function registerHub(r: Router, app: App): void {
       if (matching.length === 0) continue;
       attachAgent(storage, matching);
       for (const t of matching) {
-        const wire = taskResponse(t);
+        const wire = summary ? summaryResponse(t) : taskResponse(t);
         wire.projectId = project.id;
         wire.projectName = projectName;
         annotated.push({ wire, updatedMs: timestampMs(t.updatedAt), id: t.id });

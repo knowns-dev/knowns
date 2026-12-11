@@ -68,6 +68,9 @@ const FILTER_TABS: Array<{ id: InboxFilterTab; label: string }> = [
 	{ id: "decisions", label: "Decisions" },
 ];
 
+// Lightweight SWR cache so switching back to Inbox renders immediately without a blank flash.
+let cachedInboxDecisions: HubKnowledgeItem[] | null = null;
+
 function getWorkerBadgeMeta(state: WorkerState): {
 	label: string;
 	dotClass: string;
@@ -139,8 +142,8 @@ export default function InboxPage() {
 	const hub = useHubOptional();
 	const navigate = useNavigate();
 
-	const [decisions, setDecisions] = useState<HubKnowledgeItem[]>([]);
-	const [decisionsLoading, setDecisionsLoading] = useState(true);
+	const [decisions, setDecisions] = useState<HubKnowledgeItem[]>(() => cachedInboxDecisions ?? []);
+	const [decisionsLoading, setDecisionsLoading] = useState(() => cachedInboxDecisions === null);
 	const [activeTab, setActiveTab] = useState<InboxFilterTab>("all");
 	const [readKeys, setReadKeys] = useState<Set<string>>(() =>
 		loadInboxKeySet(INBOX_READ_STORAGE_KEY),
@@ -168,15 +171,21 @@ export default function InboxPage() {
 
 	const loadDraftDecisions = useCallback(async (signal?: AbortSignal) => {
 		const gen = ++decisionsGenRef.current;
-		setDecisionsLoading(true);
+		if (cachedInboxDecisions === null) {
+			setDecisionsLoading(true);
+		}
 		try {
 			const res = await hubApi.getKnowledge({ kind: "decisions", signal });
 			if (decisionsGenRef.current !== gen) return;
-			setDecisions(res.items ?? []);
+			const nextItems = res.items ?? [];
+			cachedInboxDecisions = nextItems;
+			setDecisions(nextItems);
 		} catch (err) {
 			if (err instanceof DOMException && err.name === "AbortError") return;
 			if (decisionsGenRef.current !== gen) return;
-			setDecisions([]);
+			if (cachedInboxDecisions === null) {
+				setDecisions([]);
+			}
 		} finally {
 			if (decisionsGenRef.current === gen) {
 				setDecisionsLoading(false);

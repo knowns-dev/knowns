@@ -1,5 +1,5 @@
 import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import {
 	ArrowLeft,
@@ -64,7 +64,9 @@ import { toast } from "../components/ui/sonner";
 import { DocsDocHeader } from "./docs/DocsDocHeader";
 import { DocsCreateView } from "./docs/DocsCreateView";
 import { PageError, PageLoading } from "../components/templates/PageShell";
-import { DocMiniGraph } from "./docs/DocMiniGraph";
+const DocMiniGraph = lazy(() =>
+	import("./docs/DocMiniGraph").then((m) => ({ default: m.DocMiniGraph })),
+);
 import { DocHistorySheet } from "./docs/DocHistorySheet";
 import { MDRenderWithHighlight } from "../components/editor/MDRenderWithHighlight";
 
@@ -1060,7 +1062,11 @@ function DocsPageInner() {
 													onHeadingSelect={navigateToHeading}
 													className="sticky top-10 hidden max-h-[calc(100dvh-9rem)] overflow-y-auto xl:flex"
 												>
-													{!isCrossProject && <DocMiniGraph docPath={activeDoc.path} />}
+													{!isCrossProject && (
+														<Suspense fallback={null}>
+															<DocMiniGraph docPath={activeDoc.path} />
+														</Suspense>
+													)}
 												</DocsTOC>
 											</div>
 										)}

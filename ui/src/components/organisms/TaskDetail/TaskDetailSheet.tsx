@@ -307,7 +307,20 @@ export function TaskDetailSheet({
 	if (task) lastTask.current = task;
 	const shown = task ?? lastTask.current;
 
-	if (!shown) return null;
+	if (!shown) {
+		// Pre-mount the closed native <dialog> shell and its stylesheet so the very first
+		// task open never triggers a full-document stylesheet recalc on frame 0 of the slide-in.
+		return (
+			<DetailSheet
+				open={false}
+				onOpenChange={() => {}}
+				label="Task details"
+				width={isMaximized && !isMobile ? 1216 : 960}
+			>
+				{() => null}
+			</DetailSheet>
+		);
+	}
 	const view: Task = shown;
 
 	const archived = view.lifecycleState === "archived";
@@ -511,21 +524,23 @@ export function TaskDetailSheet({
 						]}
 						activityContent={<TaskHistoryPanel taskId={view.id} />}
 					/>
-					<TaskLifecycleDialog
-						open={lifecyclePreview !== null}
-						onOpenChange={(open) => {
-							if (!open) closeLifecycleDialog();
-						}}
-						title={lifecyclePreview?.operation === "archive" ? `Archive #${lifecyclePreview.taskId}` : `Restore #${lifecyclePreview?.taskId || view.id}`}
-						response={lifecyclePreview?.response || null}
-						loading={lifecycleLoading}
-						error={lifecycleError}
-						confirmLabel={lifecyclePreview?.operation === "archive" ? "Archive" : "Restore"}
-						onConfirm={executeLifecycle}
-						allowCancelWhileLoading={lifecyclePreview?.phase === "preview"}
-					/>
-					{canHardDelete && (
-						<TaskHardDeleteDialog task={view} open={hardDeleteOpen} onOpenChange={setHardDeleteOpen} loading={lifecycleLoading} error={hardDeleteError} onConfirm={executeHardDelete} />
+					{lifecyclePreview !== null && (
+						<TaskLifecycleDialog
+							open
+							onOpenChange={(open) => {
+								if (!open) closeLifecycleDialog();
+							}}
+							title={lifecyclePreview.operation === "archive" ? `Archive #${lifecyclePreview.taskId}` : `Restore #${lifecyclePreview.taskId || view.id}`}
+							response={lifecyclePreview.response || null}
+							loading={lifecycleLoading}
+							error={lifecycleError}
+							confirmLabel={lifecyclePreview.operation === "archive" ? "Archive" : "Restore"}
+							onConfirm={executeLifecycle}
+							allowCancelWhileLoading={lifecyclePreview.phase === "preview"}
+						/>
+					)}
+					{canHardDelete && hardDeleteOpen && (
+						<TaskHardDeleteDialog task={view} open onOpenChange={setHardDeleteOpen} loading={lifecycleLoading} error={hardDeleteError} onConfirm={executeHardDelete} />
 					)}
 				</div>
 			)}

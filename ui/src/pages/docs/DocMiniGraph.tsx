@@ -196,9 +196,7 @@ export function DocMiniGraph({ docPath }: { docPath: string }) {
 
 	const forceData = useMemo(() => {
 		if (!graphData) return { nodes: [], links: [] };
-		console.log("[DocMiniGraph] docNodeId:", docNodeId, "| total nodes:", graphData.nodes.length, "| total edges:", graphData.edges.length);
 		const edges = graphData.edges.filter((edge) => edge.source === docNodeId || edge.target === docNodeId);
-		console.log("[DocMiniGraph] matching edges:", edges.length);
 
 		const ids = new Set<string>([docNodeId]);
 		edges.forEach((edge) => {

@@ -1,7 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, lazy, Suspense } from "react";
+import { useCallback, useDeferredValue, useEffect, useRef, useState, lazy, Suspense } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import type { Task } from "./models/task";
-import { api, getProjectStatus, workspaceApi, WorkspaceInitError } from "./api/client";
+import {
+	api,
+	getProjectStatus,
+	invalidateClientReadCaches,
+	workspaceApi,
+	WorkspaceInitError,
+} from "./api/client";
 import { useSSEEvent } from "./contexts/SSEContext";
 import {
 	HubSidebar,
@@ -66,20 +72,55 @@ function lazyWithRetry(factory: () => Promise<{ default: React.ComponentType<any
 	);
 }
 
-const AgentsWorkPage = lazyWithRetry(() => import("./pages/AgentsWorkPage"));
-const ConfigPage = lazyWithRetry(() => import("./pages/ConfigPage"));
-const DashboardPage = lazyWithRetry(() => import("./pages/DashboardPage"));
-const DocsPage = lazyWithRetry(() => import("./pages/DocsPage"));
-const ImportsPage = lazyWithRetry(() => import("./pages/ImportsPage"));
-const InboxPage = lazyWithRetry(() => import("./pages/InboxPage"));
-const TasksPage = lazyWithRetry(() => import("./pages/TasksPage"));
-const GraphPage = lazyWithRetry(() => import("./pages/GraphPage"));
-const MemoryPage = lazyWithRetry(() => import("./pages/MemoryPage"));
-const DecisionPage = lazyWithRetry(() => import("./pages/DecisionPage"));
-const AuditPage = lazyWithRetry(() => import("./pages/AuditPage"));
-const ContextPage = lazyWithRetry(() => import("./pages/ContextPage"));
-const RuntimePage = lazyWithRetry(() => import("./pages/RuntimePage"));
-const IntegrationsPage = lazyWithRetry(() => import("./pages/IntegrationsPage"));
+const loadAgentsWorkPage = () => import("./pages/AgentsWorkPage");
+const loadConfigPage = () => import("./pages/ConfigPage");
+const loadDashboardPage = () => import("./pages/DashboardPage");
+const loadDocsPage = () => import("./pages/DocsPage");
+const loadImportsPage = () => import("./pages/ImportsPage");
+const loadInboxPage = () => import("./pages/InboxPage");
+const loadTasksPage = () => import("./pages/TasksPage");
+const loadGraphPage = () => import("./pages/GraphPage");
+const loadMemoryPage = () => import("./pages/MemoryPage");
+const loadDecisionPage = () => import("./pages/DecisionPage");
+const loadAuditPage = () => import("./pages/AuditPage");
+const loadContextPage = () => import("./pages/ContextPage");
+const loadRuntimePage = () => import("./pages/RuntimePage");
+const loadIntegrationsPage = () => import("./pages/IntegrationsPage");
+
+const AgentsWorkPage = lazyWithRetry(loadAgentsWorkPage);
+const ConfigPage = lazyWithRetry(loadConfigPage);
+const DashboardPage = lazyWithRetry(loadDashboardPage);
+const DocsPage = lazyWithRetry(loadDocsPage);
+const ImportsPage = lazyWithRetry(loadImportsPage);
+const InboxPage = lazyWithRetry(loadInboxPage);
+const TasksPage = lazyWithRetry(loadTasksPage);
+const GraphPage = lazyWithRetry(loadGraphPage);
+const MemoryPage = lazyWithRetry(loadMemoryPage);
+const DecisionPage = lazyWithRetry(loadDecisionPage);
+const AuditPage = lazyWithRetry(loadAuditPage);
+const ContextPage = lazyWithRetry(loadContextPage);
+const RuntimePage = lazyWithRetry(loadRuntimePage);
+const IntegrationsPage = lazyWithRetry(loadIntegrationsPage);
+
+// Warm primary navigation chunks after initial paint so switching rail tabs never hits a 300ms Suspense spinner.
+let primaryChunksPrefetched = false;
+function prefetchPrimaryPageChunks(): void {
+	if (primaryChunksPrefetched) return;
+	primaryChunksPrefetched = true;
+	const loaders = [
+		loadTasksPage,
+		loadDocsPage,
+		loadInboxPage,
+		loadAgentsWorkPage,
+		loadIntegrationsPage,
+		loadConfigPage,
+		loadMemoryPage,
+		loadDecisionPage,
+	];
+	for (const load of loaders) {
+		void load().catch(() => {});
+	}
+}
 
 function PageLoading() {
 	return (
@@ -123,7 +164,7 @@ function getTaskIdFromLocation(pathname: string, searchStr: string, page?: strin
 export default function AppShell() {
 	const { config, refetch: refetchConfig } = useConfig();
 	const { currentTaskId, closeTask } = useGlobalTask();
-	const { activeProjectId, switchProject, refreshSummary } = useHub();
+	const { summary: hubSummary, activeProject, activeProjectId, switchProject, refreshSummary } = useHub();
 	const { isDesktop } = useUiMode();
 	const isMacDesktop =
 		isDesktop && typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
@@ -154,6 +195,7 @@ export default function AppShell() {
 	});
 
 	const currentPage = getCurrentPage(location.pathname);
+	const deferredPage = useDeferredValue(currentPage);
 	const routeTaskId = currentPage === "tasks" || currentPage === "kanban"
 		? getTaskIdFromLocation(location.pathname, location.searchStr, currentPage)
 		: null;
@@ -203,25 +245,39 @@ export default function AppShell() {
 			.catch(() => setProjectActive(true));
 	}, []);
 
-	// Sync up to 5 recent projects to the Desktop Menu Bar / System Tray.
-	const syncTrayRecentProjects = useCallback(async () => {
-		if (!isDesktop) return;
-		try {
-			const [projects, status] = await Promise.all([
-				workspaceApi.list().catch(() => []),
-				getProjectStatus().catch(() => null),
-			]);
-			const currentPath = status?.projectPath || activeProjectPath;
-			await updateRecentProjects(buildTrayRecentProjects(projects, currentPath));
-		} catch {
-			// Silent tray sync failure should never interrupt workspace usage.
+	// Prefetch primary route chunks during idle time right after initial workspace load.
+	useEffect(() => {
+		if (projectActive !== true) return;
+		const win = window as Window & {
+			requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+			cancelIdleCallback?: (id: number) => void;
+		};
+		if (typeof win.requestIdleCallback === "function") {
+			const id = win.requestIdleCallback(() => prefetchPrimaryPageChunks(), { timeout: 600 });
+			return () => win.cancelIdleCallback?.(id);
 		}
-	}, [isDesktop, activeProjectPath]);
+		const timer = window.setTimeout(() => prefetchPrimaryPageChunks(), 250);
+		return () => window.clearTimeout(timer);
+	}, [projectActive]);
 
+	// Sync up to 5 recent projects to the Desktop Menu Bar / System Tray using HubContext data (0 extra API calls).
 	useEffect(() => {
 		if (!isDesktop || projectActive !== true) return;
-		void syncTrayRecentProjects();
-	}, [isDesktop, projectActive, config.name, syncTrayRecentProjects]);
+		const projects = hubSummary?.projects;
+		if (!projects || projects.length === 0) return;
+		const currentPath = activeProject?.path || activeProjectPath;
+		void updateRecentProjects(
+			buildTrayRecentProjects(
+				projects.map((p) => ({
+					id: p.id,
+					name: p.name,
+					path: p.path,
+					lastUsed: p.lastUsed || "",
+				})),
+				currentPath,
+			),
+		).catch(() => {});
+	}, [isDesktop, projectActive, hubSummary?.projects, activeProject?.path, activeProjectPath]);
 
 	const refreshProjectStatus = useCallback(async () => {
 		try {
@@ -235,6 +291,7 @@ export default function AppShell() {
 	}, []);
 
 	const refreshAfterWorkspaceSwitch = useCallback(async () => {
+		invalidateClientReadCaches();
 		closeTask();
 		await Promise.all([refreshProjectStatus(), refetchConfig(), refreshSummary()]);
 	}, [closeTask, refetchConfig, refreshProjectStatus, refreshSummary]);
@@ -330,12 +387,18 @@ export default function AppShell() {
 	}, [requestedDirectTaskId, activeProjectId]);
 
 	useSSEEvent("tasks:updated", ({ task }) => {
+		invalidateClientReadCaches();
 		setDirectTask((current) => (current?.id === task.id ? task : current));
+	});
+
+	useSSEEvent("docs:updated", () => {
+		invalidateClientReadCaches();
 	});
 
 	// Handle workspace switch in-place without a full browser reload.
 	// Skip while WelcomePage onboarding is open so Step 2 (AI Connect) can finish.
 	useSSEEvent("refresh", (data) => {
+		invalidateClientReadCaches();
 		if (data?.reason === "workspace-switch" && projectActive === true) {
 			void refreshProjectStatus();
 		}
@@ -452,7 +515,7 @@ export default function AppShell() {
 	}, [navigate]);
 
 	const renderPage = () => {
-		switch (currentPage) {
+		switch (deferredPage) {
 			case "agents":
 				return <AgentsWorkPage />;
 			case "inbox":
@@ -466,7 +529,7 @@ export default function AppShell() {
 				const selectedTask = routeTaskId
 					? (directTask?.id === routeTaskId ? directTask : null)
 					: null;
-				const boardRoute = currentPage === "kanban";
+				const boardRoute = deferredPage === "kanban";
 
 				return (
 					<TasksPage
@@ -564,6 +627,13 @@ export default function AppShell() {
 				<div className="flex min-h-screen flex-col">
 					{updateBanner}
 					<WelcomePage
+						onBack={
+							projectActive === true && isWelcomeRoute
+								? () => {
+										void navigate({ to: "/tasks" });
+									}
+								: undefined
+						}
 						onProjectSelected={() => {
 							if (isWelcomeRoute) {
 								void refreshAfterWorkspaceSwitch().then(() => navigate({ to: "/tasks" }));
@@ -640,12 +710,12 @@ export default function AppShell() {
 							<ErrorBoundary>
 								<Suspense fallback={<PageLoading />}>
 									<div
-										key={`${currentPage}:${activeProjectId ?? ""}`}
+										key={`${deferredPage}:${activeProjectId ?? ""}`}
 										className="animate-kn-page-in flex-1 flex flex-col min-h-0"
 									>
 										{renderPage()}
 									</div>
-							</Suspense>
+								</Suspense>
 						</ErrorBoundary>
 					</div>
 					</main>

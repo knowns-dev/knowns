@@ -1918,13 +1918,38 @@ export interface GraphData {
 	edges: GraphEdge[];
 }
 
+const GRAPH_CACHE_TTL_MS = 15_000;
+const graphCache = new Map<string, { data: GraphData; expiresAt: number }>();
+const graphInFlight = new Map<string, Promise<GraphData>>();
+
+export function clearGraphCache(): void {
+	graphCache.clear();
+	graphInFlight.clear();
+}
+
 export async function getGraph(options?: { includeHistorical?: boolean }): Promise<GraphData> {
 	const params = new URLSearchParams();
 	if (options?.includeHistorical) params.set("includeHistorical", "true");
 	const query = params.toString();
-	const res = await apiFetch(`${API_BASE}/api/graph${query ? `?${query}` : ""}`);
-	if (!res.ok) throw new Error("Failed to fetch graph");
-	return res.json();
+	const cacheKey = query || "__default__";
+	const cached = graphCache.get(cacheKey);
+	if (cached && cached.expiresAt > Date.now()) {
+		return cached.data;
+	}
+	const pending = graphInFlight.get(cacheKey);
+	if (pending) return pending;
+
+	const promise = (async () => {
+		const res = await apiFetch(`${API_BASE}/api/graph${query ? `?${query}` : ""}`);
+		if (!res.ok) throw new Error("Failed to fetch graph");
+		const data = (await res.json()) as GraphData;
+		graphCache.set(cacheKey, { data, expiresAt: Date.now() + GRAPH_CACHE_TTL_MS });
+		return data;
+	})().finally(() => {
+		graphInFlight.delete(cacheKey);
+	});
+	graphInFlight.set(cacheKey, promise);
+	return promise;
 }
 
 
@@ -1968,13 +1993,57 @@ export interface SemanticResolution {
 	found: boolean;
 }
 
-export async function resolveReference(ref: string): Promise<SemanticResolution> {
-	const params = new URLSearchParams({ ref });
-	const res = await apiFetch(`${API_BASE}/api/resolve?${params.toString()}`);
-	if (!res.ok) {
-		throw new Error(`Failed to resolve reference ${ref}`);
+const RESOLVE_CACHE_TTL_MS = 60_000;
+const RESOLVE_CACHE_MAX = 500;
+const resolveCache = new Map<string, { value: SemanticResolution; expiresAt: number }>();
+const resolveInFlight = new Map<string, Promise<SemanticResolution>>();
+
+export function getCachedReference(ref: string): SemanticResolution | null {
+	const entry = resolveCache.get(ref);
+	if (!entry) return null;
+	if (entry.expiresAt <= Date.now()) {
+		resolveCache.delete(ref);
+		return null;
 	}
-	return res.json();
+	return entry.value;
+}
+
+export function clearResolveReferenceCache(): void {
+	resolveCache.clear();
+	resolveInFlight.clear();
+}
+
+export function invalidateClientReadCaches(): void {
+	clearResolveReferenceCache();
+	clearGraphCache();
+}
+
+export async function resolveReference(ref: string): Promise<SemanticResolution> {
+	const cached = getCachedReference(ref);
+	if (cached) return cached;
+
+	const pending = resolveInFlight.get(ref);
+	if (pending) return pending;
+
+	const params = new URLSearchParams({ ref });
+	const promise = (async () => {
+		const res = await apiFetch(`${API_BASE}/api/resolve?${params.toString()}`);
+		if (!res.ok) {
+			throw new Error(`Failed to resolve reference ${ref}`);
+		}
+		const data = (await res.json()) as SemanticResolution;
+		if (resolveCache.size >= RESOLVE_CACHE_MAX) {
+			const oldestKey = resolveCache.keys().next().value;
+			if (oldestKey !== undefined) resolveCache.delete(oldestKey);
+		}
+		resolveCache.set(ref, { value: data, expiresAt: Date.now() + RESOLVE_CACHE_TTL_MS });
+		return data;
+	})().finally(() => {
+		resolveInFlight.delete(ref);
+	});
+
+	resolveInFlight.set(ref, promise);
+	return promise;
 }
 
 // --- Decision API ---
@@ -2879,6 +2948,7 @@ export interface HubTasksParams {
 	assignee?: string;
 	includeArchived?: boolean;
 	includeHidden?: boolean;
+	summary?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -2954,6 +3024,7 @@ export const hubApi = {
 		if (params?.assignee) qs.set("assignee", params.assignee);
 		if (params?.includeArchived) qs.set("includeArchived", "true");
 		if (params?.includeHidden) qs.set("includeHidden", "true");
+		if (params?.summary) qs.set("summary", "true");
 		const query = qs.size ? `?${qs.toString()}` : "";
 		const res = await apiFetch(`${API_BASE}/api/hub/tasks${query}`, params?.signal ? { signal: params.signal } : undefined);
 		if (!res.ok) throw await parseHubError(res, "Failed to load hub tasks");

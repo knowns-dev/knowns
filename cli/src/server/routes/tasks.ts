@@ -202,7 +202,7 @@ const HEAVY_FIELDS = ["description", "implementationPlan", "implementationNotes"
 const PREVIEW_CHARS = 140;
 
 /** Everything but the heavy fields, plus one short line of the description for cards. */
-function summaryResponse(task: Task): Obj {
+export function summaryResponse(task: Task): Obj {
   const wire = taskResponse(task);
   for (const k of HEAVY_FIELDS) delete wire[k];
   const flat = (task.description ?? "").replace(/\s+/g, " ").trim();

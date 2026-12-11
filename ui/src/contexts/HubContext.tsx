@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
 	hubApi,
+	invalidateClientReadCaches,
 	workspaceApi,
 	type HubPreferencesPatch,
 	type HubProjectSummary,
@@ -70,6 +71,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
 	const fetchGenerationRef = useRef(0);
 	const abortControllerRef = useRef<AbortController | null>(null);
 	const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastManualSwitchAtRef = useRef(0);
 
 	const refreshSummary = useCallback(async () => {
 		abortControllerRef.current?.abort();
@@ -121,6 +123,10 @@ export function HubProvider({ children }: { children: ReactNode }) {
 
 	useSSEEvent("refresh", (data) => {
 		if (data?.reason === "workspace-switch") {
+			// Skip the immediate echo SSE fired by our own switchProject() call.
+			if (Date.now() - lastManualSwitchAtRef.current < 800) {
+				return;
+			}
 			void refetchConfig();
 			void refreshSummary();
 		} else {
@@ -165,6 +171,8 @@ export function HubProvider({ children }: { children: ReactNode }) {
 			setSwitchingProjectId(projectId);
 			try {
 				if (projectId !== activeProjectId) {
+					lastManualSwitchAtRef.current = Date.now();
+					invalidateClientReadCaches();
 					await workspaceApi.switchProject(projectId);
 				}
 				setActiveProjectIdOverride(projectId);
