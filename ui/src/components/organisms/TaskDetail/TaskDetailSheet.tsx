@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, type RefObject } from "react";
-import { Archive, ArchiveRestore, CheckCircle2, Link2, Maximize2, Minimize2, AtSign, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, CheckCircle2, Link2, Maximize2, Minimize2, AtSign, Play, Trash2, X } from "lucide-react";
 import { Button } from "@/ui/components/ui/knowns/button";
 import type { PageHeaderAction, PageHeaderCrumb, PageHeaderMeta } from "@/ui/components/ui/knowns/blocks/page-header";
 import { DetailSheet, TaskDetail } from "@/ui/components/ui/knowns/blocks/task-detail";
@@ -25,10 +25,16 @@ import TaskHistoryPanel from "../TaskHistoryPanel";
 import { TaskLifecycleDialog } from "../TaskLifecycleDialog";
 import { TaskHardDeleteDialog } from "../TaskHardDeleteDialog";
 import { useConfig } from "../../../contexts/ConfigContext";
+import { useHubOptional } from "../../../contexts/HubContext";
+import { useWorkersOptional } from "../../../contexts/WorkersContext";
 import { formatTracked, priorityOptions, statusTone } from "./types";
 
 interface TaskDetailSheetProps {
 	task: Task | null;
+	/** Optional owning project ID for cross-project task views. */
+	projectId?: string;
+	/** Optional owning project display name for cross-project task views. */
+	projectName?: string;
 	onClose: () => void;
 	onUpdate: (task: Task) => void;
 	onDelete?: (taskId: string) => void;
@@ -47,6 +53,8 @@ interface LifecyclePreviewState {
 
 export function TaskDetailSheet({
 	task,
+	projectId,
+	projectName,
 	onClose,
 	onUpdate,
 	onDelete,
@@ -65,20 +73,39 @@ export function TaskDetailSheet({
 		if (!relatedId) return;
 		const ctl = new AbortController();
 		const jobs: Promise<Task[]>[] = [];
-		if (relatedParent) jobs.push(api.getTask(relatedParent, { signal: ctl.signal }).then((t) => [t]));
+		if (relatedParent) {
+			jobs.push(
+				api
+					.getTask(relatedParent, { signal: ctl.signal, ...(projectId ? { projectId } : {}) })
+					.then((t) => [t]),
+			);
+		}
 		if (relatedHasSubtasks) {
-			jobs.push(api.getTasksPage({ parent: relatedId, lifecycle: "all", limit: 200, sort: "id", signal: ctl.signal }).then((p) => p.tasks));
+			jobs.push(
+				api
+					.getTasksPage({
+						parent: relatedId,
+						lifecycle: "all",
+						limit: 200,
+						sort: "id",
+						signal: ctl.signal,
+						...(projectId ? { projectId } : {}),
+					})
+					.then((p) => p.tasks),
+			);
 		}
 		Promise.all(jobs)
 			.then((groups) => setRelated(groups.flat()))
 			.catch(() => {});
 		return () => ctl.abort();
-	}, [relatedId, relatedParent, relatedHasSubtasks]);
+	}, [relatedId, relatedParent, relatedHasSubtasks, projectId]);
 	const { preferences, toggleTaskDetailLayout } = useUIPreferences();
 	const [saving, setSaving] = useState(false);
 	const isMaximized = preferences.taskDetailLayout === "maximized";
 	const isMobile = useIsMobile();
 	const { config } = useConfig();
+	const hub = useHubOptional();
+	const workers = useWorkersOptional();
 	const contentRef = useRef<HTMLDivElement>(null);
 	const [lifecyclePreview, setLifecyclePreview] = useState<LifecyclePreviewState | null>(null);
 	const [lifecycleError, setLifecycleError] = useState<string | null>(null);
@@ -107,10 +134,10 @@ export function TaskDetailSheet({
 			if (!task) return;
 			setSaving(true);
 			try {
-				const updated = await updateTask(task.id, updates);
+				const updated = await updateTask(task.id, updates, projectId);
 				onUpdate(updated);
 				toast.success("Task updated", {
-					description: `#${task.id} ${task.title}`,
+					description: projectName ? `#${task.id} ${task.title} (${projectName})` : `#${task.id} ${task.title}`,
 				});
 			} catch (error) {
 				console.error("Failed to update task:", error);
@@ -121,17 +148,17 @@ export function TaskDetailSheet({
 				setSaving(false);
 			}
 		},
-		[task, onUpdate]
+		[task, projectId, projectName, onUpdate]
 	);
 
 	const reconcileLifecycle = useCallback(async (taskId: string) => {
 		try {
-			onUpdate(await api.getTask(taskId));
+			onUpdate(await api.getTask(taskId, projectId ? { projectId } : undefined));
 		} catch {
 			// Hard-delete intentionally makes direct retrieval fail.
 		}
 		onLifecycleChange?.();
-	}, [onUpdate, onLifecycleChange]);
+	}, [projectId, onUpdate, onLifecycleChange]);
 
 	const previewLifecycle = useCallback(async (operation: "archive" | "unarchive") => {
 		if (!task) return;
@@ -280,7 +307,20 @@ export function TaskDetailSheet({
 	if (task) lastTask.current = task;
 	const shown = task ?? lastTask.current;
 
-	if (!shown) return null;
+	if (!shown) {
+		// Pre-mount the closed native <dialog> shell and its stylesheet so the very first
+		// task open never triggers a full-document stylesheet recalc on frame 0 of the slide-in.
+		return (
+			<DetailSheet
+				open={false}
+				onOpenChange={() => {}}
+				label="Task details"
+				width={isMaximized && !isMobile ? 1216 : 960}
+			>
+				{() => null}
+			</DetailSheet>
+		);
+	}
 	const view: Task = shown;
 
 	const archived = view.lifecycleState === "archived";
@@ -290,6 +330,7 @@ export function TaskDetailSheet({
 	const sessions = (view.timeEntries ?? []).filter((e) => e.endedAt).length;
 
 	const breadcrumbs: PageHeaderCrumb[] = [
+		...(projectName ? [{ label: projectName }] : []),
 		{ label: section === "/kanban" ? "Board" : "Tasks", href: section },
 		...(parentTask ? [{ label: `#${parentTask.id}`, href: `${section}/${parentTask.id}` }] : []),
 		{ label: `#${view.id}` },
@@ -343,11 +384,30 @@ export function TaskDetailSheet({
 			? { id: "done", label: "Mark as Done", icon: <CheckCircle2 />, disabled: busy, onSelect: () => handleSave({ status: "done" }) }
 			: undefined;
 
+	const runWorkerAction: PageHeaderAction[] =
+		!archived && workers
+			? [
+					{
+						id: "run-worker",
+						label: "Run Worker",
+						icon: <Play />,
+						disabled: busy,
+						onSelect: () => {
+							workers.openLaunchDialog({
+								projectId: projectId ?? hub?.activeProjectId ?? undefined,
+								taskId: view.id,
+								taskTitle: view.title,
+							});
+						},
+					},
+				]
+			: [];
+
 	const archiveAction: PageHeaderAction[] = archived
 		? []
 		: [{ id: "archive", label: "Archive Task", icon: <Archive />, disabled: busy, onSelect: () => previewLifecycle("archive") }];
 	// Phones: only the primary action sits beside the title; the rest live in the overflow menu.
-	const actions = isMobile ? [] : archiveAction;
+	const actions = isMobile ? [] : [...runWorkerAction, ...archiveAction];
 
 	const copy = (text: string, done: string) => async () => {
 		try {
@@ -359,7 +419,7 @@ export function TaskDetailSheet({
 		return done;
 	};
 	const moreActions: PageHeaderAction[] = [
-		...(isMobile ? archiveAction : []),
+		...(isMobile ? [...runWorkerAction, ...archiveAction] : []),
 		{ id: "copy-link", label: "Copy link", icon: <Link2 />, onSelect: copy(`${window.location.origin}${section}/${view.id}`, "Link copied") },
 		{ id: "copy-ref", label: "Copy reference", icon: <AtSign />, onSelect: copy(`@task-${view.id}`, "Reference copied") },
 		...(canHardDelete
@@ -464,22 +524,23 @@ export function TaskDetailSheet({
 						]}
 						activityContent={<TaskHistoryPanel taskId={view.id} />}
 					/>
-					<TaskLifecycleDialog
-						open={lifecyclePreview !== null}
-						onOpenChange={(open) => {
-							if (!open) closeLifecycleDialog();
-						}}
-						title={lifecyclePreview?.operation === "archive" ? `Archive Task #${lifecyclePreview.taskId}` : `Restore Task #${lifecyclePreview?.taskId || view.id}`}
-						description="Eligibility, skip reasons, retention deadlines, and durable-knowledge warnings are evaluated by the backend."
-						response={lifecyclePreview?.response || null}
-						loading={lifecycleLoading}
-						error={lifecycleError}
-						confirmLabel={lifecyclePreview?.operation === "archive" ? "Archive Task" : "Restore Task"}
-						onConfirm={executeLifecycle}
-						allowCancelWhileLoading={lifecyclePreview?.phase === "preview"}
-					/>
-					{canHardDelete && (
-						<TaskHardDeleteDialog task={view} open={hardDeleteOpen} onOpenChange={setHardDeleteOpen} loading={lifecycleLoading} error={hardDeleteError} onConfirm={executeHardDelete} />
+					{lifecyclePreview !== null && (
+						<TaskLifecycleDialog
+							open
+							onOpenChange={(open) => {
+								if (!open) closeLifecycleDialog();
+							}}
+							title={lifecyclePreview.operation === "archive" ? `Archive #${lifecyclePreview.taskId}` : `Restore #${lifecyclePreview.taskId || view.id}`}
+							response={lifecyclePreview.response || null}
+							loading={lifecycleLoading}
+							error={lifecycleError}
+							confirmLabel={lifecyclePreview.operation === "archive" ? "Archive" : "Restore"}
+							onConfirm={executeLifecycle}
+							allowCancelWhileLoading={lifecyclePreview.phase === "preview"}
+						/>
+					)}
+					{canHardDelete && hardDeleteOpen && (
+						<TaskHardDeleteDialog task={view} open onOpenChange={setHardDeleteOpen} loading={lifecycleLoading} error={hardDeleteError} onConfirm={executeHardDelete} />
 					)}
 				</div>
 			)}

@@ -74,7 +74,7 @@ export function AuditStatsPanel({
 				<section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
 					<div className="flex min-w-0 flex-col">
 						<h3 className="text-sm font-semibold">Activity over time</h3>
-						<p className="mt-0.5 text-xs text-muted-foreground">
+						<p className="mt-1 text-xs text-muted-foreground">
 							{analytics
 								? `${formatRangeDay(analytics.rangeStart)} to ${formatRangeDay(analytics.rangeEnd)}, ${analytics.timezone}`
 								: "Loading range"}
@@ -102,7 +102,7 @@ export function AuditStatsPanel({
 						<AnalyticsSummary analytics={analytics} />
 
 						{analytics.coverage.partial && (
-							<p className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+							<p className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
 								{hasHistory
 									? `Retained history only covers ${formatRangeDay(analytics.coverage.startDate ?? analytics.rangeStart)} to ${formatRangeDay(analytics.coverage.endDate ?? analytics.rangeEnd)}. Days outside that window are shown as uncovered rather than empty.`
 									: "No retained audit history overlaps this range. Older events were rotated out of the log."}
@@ -154,7 +154,7 @@ export function AuditStatsPanel({
 
 function TotalsGroup({ label, children }: { label: string; children: React.ReactNode }) {
 	return (
-		<div className="flex min-w-0 flex-col gap-1.5">
+		<div className="flex min-w-0 flex-col gap-2">
 			<span className="text-xs text-muted-foreground">{label}</span>
 			<div className="flex flex-wrap gap-1.5">{children}</div>
 		</div>

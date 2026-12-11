@@ -16,7 +16,7 @@
 //  - withRetryBudget() gives a whole listing one shared deadline, so one locked file among
 //    hundreds cannot multiply the wait.
 
-import { linkSync, readFileSync, renameSync, statSync, truncateSync } from "node:fs";
+import { linkSync, readFileSync, renameSync, rmSync, statSync, truncateSync } from "node:fs";
 
 /** How long a read, and a rename or link, waits out another handle on Windows. */
 export const READ_BUSY_TIMEOUT_MS = 250;
@@ -137,6 +137,11 @@ export function truncateRetrying(path: string, size: number): void {
 
 export function linkRetrying(from: string, to: string): void {
   retryWhileBusy(() => linkSync(from, to), { target: to });
+}
+
+/** rmSync({ force: true }) with transient Windows busy-file retry for temp-file cleanup. */
+export function rmRetrying(path: string): void {
+  retryWhileBusy(() => rmSync(path, { force: true }), { target: path });
 }
 
 /** readFileSync for a file another process may be replacing. */

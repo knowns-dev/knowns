@@ -13,10 +13,8 @@ import {
   taskLifecycleSettingsSchema,
 } from "../../models/config.ts";
 import {
-  D2_DEFAULT_MODEL_ID,
-  type OllamaGuidance,
-  OllamaState,
-  ollamaStateGuidance,
+  type SemanticGuidance,
+  semanticGuidance,
 } from "../../storage/stores/embedding-registry-defaults.ts";
 import type { JsonObject } from "../../storage/stores/go-shape.ts";
 import { defaultInstructionPlatforms } from "./platforms.ts";
@@ -29,11 +27,11 @@ export interface InitConfig {
   gitTracking: GitTracking;
   enableSemantic: boolean;
   semanticModel: string;
-  /** "ollama" or "api". */
+  /** "api". */
   embeddingSource: string;
   platforms: string[];
   taskLifecycle?: TaskLifecycleSettings;
-  semanticGuidance: OllamaGuidance;
+  semanticGuidance: SemanticGuidance;
 }
 
 export interface GlobalProjectDefaults {
@@ -93,8 +91,8 @@ export function resolveNonInteractiveInit(input: ResolveInitInput): InitConfig {
   let gitMode = "git-tracked";
   let gitTracking: GitTracking = gitTrackingDefaults();
   let enableSemantic = false;
-  let semanticModel = D2_DEFAULT_MODEL_ID;
-  let embeddingSource = "ollama";
+  let semanticModel = "";
+  let embeddingSource = "api";
   let platforms = defaultInstructionPlatforms();
 
   const apply = (s: JsonObject): void => {
@@ -131,8 +129,7 @@ export function resolveNonInteractiveInit(input: ResolveInitInput): InitConfig {
     embeddingSource,
     platforms,
     ...(input.taskLifecycleSeed ? { taskLifecycle: input.taskLifecycleSeed } : {}),
-    // The guidance must not depend on a probe (D8): always the "not installed" state.
-    semanticGuidance: ollamaStateGuidance(OllamaState.NotInstalled, semanticModel),
+    semanticGuidance: semanticGuidance(),
   };
 }
 
@@ -141,7 +138,7 @@ export function buildSemanticSettings(cfg: InitConfig): SemanticSearchSettings |
   if (!cfg.enableSemantic || cfg.semanticModel === "") return undefined;
   return {
     enabled: true,
-    provider: cfg.embeddingSource === "" ? "ollama" : cfg.embeddingSource,
+    provider: cfg.embeddingSource === "" ? "api" : cfg.embeddingSource,
     model: cfg.semanticModel,
     vectorStore: declaredSemanticVectorStoreSettings(),
   };

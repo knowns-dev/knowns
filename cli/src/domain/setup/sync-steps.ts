@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { resolveSkillsScope as resolveScopeChain } from "../../models/config.ts";
 import { goFsMessage, goNotExistReason } from "../../platform/goerror.ts";
+import { locateProject } from "../../storage/core/project-location.ts";
 import { globalSemanticStoreRoot } from "../../storage/core/store.ts";
 import { resolveSemanticSearch } from "../../storage/history/semantic-resolve.ts";
 import {
@@ -165,8 +166,18 @@ export function syncPlatformConfigs(
 
 // --- MCP configs and runtime hooks -------------------------------------------------------------
 
-/** The project root found by walking up from cwd to a .knowns entry, or "". */
+/**
+ * The project (code) root for cwd: a git worktree's own root when it shares its main checkout's
+ * knowledge (it may have no .knowns of its own), else the nearest directory holding a .knowns
+ * entry, or "".
+ */
 export function findProjectRootUpwards(cwd: string): string {
+  try {
+    const loc = locateProject(cwd);
+    if (loc.worktree) return loc.projectRoot;
+  } catch {
+    // not a located project: keep the plain walk below
+  }
   let dir = cwd;
   for (;;) {
     if (existsSync(join(dir, ".knowns"))) return dir;

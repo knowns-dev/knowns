@@ -35,7 +35,6 @@ knowns [options] [command]
 - [`knowns memory`](knowns_memory.md) — Manage memory entries
 - [`knowns migrate`](knowns_migrate.md) — Apply pending project config schema migrations
 - [`knowns provider`](knowns_provider.md) — Manage embedding API providers
-- [`knowns qdrant`](knowns_qdrant.md) — Inspect and control the semantic Qdrant runtime
 - [`knowns quickstart`](knowns_quickstart.md) — Show the short path from an empty project to a finished task
 - [`knowns reconcile`](knowns_reconcile.md) — Preview or apply canonical Task/Doc filesystem reconciliation
 - [`knowns resolve`](knowns_resolve.md) — Resolve a semantic reference
@@ -53,6 +52,7 @@ knowns [options] [command]
 - [`knowns tunnel`](knowns_tunnel.md) — Manage Cloudflare Quick Tunnels for the local server
 - [`knowns update`](knowns_update.md) — Update Knowns CLI to the latest version and sync project configs
 - [`knowns validate`](knowns_validate.md) — Validate tasks, docs, and templates
+- [`knowns worktree`](knowns_worktree.md) — Manage knowledge of git worktrees that share the main checkout's project
 
 ---
 

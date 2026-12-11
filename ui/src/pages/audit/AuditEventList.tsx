@@ -193,7 +193,7 @@ export function AuditEventList({
 			))}
 			{hasMore && (
 				<div className="flex justify-center border-t border-border p-3">
-					<KnButton variant="quiet" size="sm" loading={loadingMore} onClick={onLoadMore}>
+					<KnButton variant="quiet" size="sm" className="min-w-28" loading={loadingMore} onClick={onLoadMore}>
 						{loadingMore ? "Loading" : "Show older"}
 					</KnButton>
 				</div>

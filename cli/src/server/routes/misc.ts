@@ -11,16 +11,23 @@ import { sortKeysDeep } from "../../storage/core/util.ts";
 import type { AuditFilter } from "../../storage/stores/audit-store.ts";
 import { AuditStore } from "../../storage/stores/audit-store.ts";
 import { goTimeJson } from "../../storage/stores/internal.ts";
-import { UserPrefsStore } from "../../storage/stores/user-prefs-store.ts";
-import { type App, requireStore } from "../app.ts";
+import { mergeUserPrefs, UserPrefsStore } from "../../storage/stores/user-prefs-store.ts";
+import { VERSION } from "../../version.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
+import { isDesktopMode } from "../cors.ts";
 import { emptyJson, errMessage, jsonResponse, type Router, respondError } from "../http.ts";
+import {
+  initializeWorkspaceDir,
+  resolveInitPath,
+  validateProjectInitPath,
+} from "../workspace-init.ts";
 import { atoi, goMap, goTop, type Obj, readMap, readStruct } from "./support.ts";
 import { attachAgent, parseIncludeHistorical, taskResponse } from "./tasks.ts";
 
 // ---- search -----------------------------------------------------------------------------------
 
 export function registerSearch(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
   const limitOf = (v: string): number => {
     const n = v === "" ? undefined : atoi(v);
     return n !== undefined && n > 0 ? n : 20;
@@ -28,8 +35,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/search",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const limit = limitOf(c.query("limit"));
       const inc = parseIncludeHistorical(c);
       if (typeof inc === "string") return respondError(400, inc);
@@ -68,8 +74,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/retrieve",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const limit = limitOf(c.query("limit"));
       const raw = c.query("expandReferences");
       const expand = raw !== "" && (raw.toLowerCase() === "true" || raw === "1");
@@ -110,8 +115,7 @@ export function registerSearch(r: Router, app: App): void {
 
   r.get(
     "/api/resolve",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const raw = c.query("ref");
       if (raw.trim() === "") return respondError(400, "missing ref query parameter");
       const { resolveRaw } = await import("../../cli/commands/resolve-support.ts");
@@ -122,17 +126,255 @@ export function registerSearch(r: Router, app: App): void {
       }
     }),
   );
+
+  const maskApiKey = (key: string): string => {
+    const k = key.trim();
+    if (k === "") return "";
+    if (k.length <= 8) return "••••••••";
+    return `${k.slice(0, 3)}••••${k.slice(-4)}`;
+  };
+  const isMaskedApiKey = (key: string): boolean => key.includes("••••") || key === "***";
+
+  const readSemanticState = async (s: ReturnType<App["need"]>) => {
+    const { buildSearchEnvironment } = await import("../../domain/searchenv/index.ts");
+    const { resolveApiKey } = await import("../../search/config.ts");
+    const { resolveSemanticIndexReadiness } = await import("../../search/readiness.ts");
+    const { SQLiteVectorStore } = await import("../../search/sqlite-store.ts");
+    const { EmbeddingSettingsStore } = await import(
+      "../../storage/stores/embedding-settings-store.ts"
+    );
+    const project = s.config.load();
+    const ss = project.settings.semanticSearch;
+    const embStore = new EmbeddingSettingsStore();
+    let embSettings = { providers: {}, models: {} } as ReturnType<
+      InstanceType<typeof EmbeddingSettingsStore>["load"]
+    >;
+    try {
+      embSettings = embStore.load();
+    } catch {
+      // default empty
+    }
+    const model = ss?.model ?? "";
+    const regModel = model ? embSettings.models[model] : undefined;
+    const providerId = regModel?.provider || ss?.provider || "api";
+    const regProvider = embSettings.providers[providerId] ?? embSettings.providers.api;
+    const apiBase = (ss?.apiBase ?? "").trim() || (regProvider?.apiBase ?? "").trim();
+    const rawKey = (ss?.apiKey ?? "").trim() || (regProvider?.apiKey ?? "").trim();
+    const effectiveKey = resolveApiKey(rawKey, process.env);
+    const dimensions = ss?.dimensions ?? regModel?.dimensions ?? 0;
+    const maxTokens = ss?.maxTokens ?? regModel?.maxTokens ?? 0;
+    const enabled = ss?.enabled === true;
+    const configured = apiBase !== "" && model !== "" && dimensions > 0;
+    const env = buildSearchEnvironment();
+    const readiness = resolveSemanticIndexReadiness(s, env);
+    const stats = new SQLiteVectorStore(join(s.store.root, ".search"), "", 0).stats();
+    const indexedCount = readiness.chunkCount ?? stats.chunkCount;
+    return {
+      enabled,
+      provider: "api",
+      apiBase,
+      apiKey: maskApiKey(rawKey),
+      hasApiKey: effectiveKey !== "",
+      model,
+      dimensions,
+      ...(maxTokens > 0 ? { maxTokens } : {}),
+      backend: "sqlite",
+      indexedCount,
+      configured,
+      ready: readiness.ready,
+      ...(stats.indexedAt ? { indexedAt: stats.indexedAt } : {}),
+    };
+  };
+
+  r.get(
+    "/api/search/status",
+    guard(async (_c, s) => {
+      try {
+        const state = await readSemanticState(s);
+        return jsonResponse(200, {
+          enabled: state.enabled,
+          backend: state.backend,
+          indexedCount: state.indexedCount,
+          configured: state.configured,
+          ready: state.ready,
+          ...(state.model ? { model: state.model } : {}),
+          ...(state.dimensions > 0 ? { dimensions: state.dimensions } : {}),
+          ...(state.indexedAt ? { indexedAt: state.indexedAt } : {}),
+        });
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      }
+    }),
+  );
+
+  r.get(
+    "/api/search/settings",
+    guard(async (_c, s) => {
+      try {
+        const state = await readSemanticState(s);
+        return jsonResponse(200, state);
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      }
+    }),
+  );
+
+  const saveSemanticSettings = guard(async (c, s) => {
+    const m = await readMap(c);
+    if (!m.ok) return m.res;
+    const payload = m.v;
+    const { EmbeddingSettingsStore } = await import(
+      "../../storage/stores/embedding-settings-store.ts"
+    );
+    const { SEMANTIC_VECTOR_BACKEND_SQLITE } = await import("../../models/config.ts");
+
+    let project: ReturnType<typeof s.config.load>;
+    try {
+      project = s.config.load();
+    } catch (e) {
+      return respondError(500, `load config: ${errMessage(e)}`);
+    }
+
+    const embStore = new EmbeddingSettingsStore();
+    let embSettings: ReturnType<InstanceType<typeof EmbeddingSettingsStore>["load"]>;
+    try {
+      embSettings = embStore.load();
+    } catch {
+      embSettings = { providers: {}, models: {} };
+    }
+
+    const current = project.settings.semanticSearch ?? { enabled: false, model: "" };
+    const existingProvider = embSettings.providers.api;
+
+    const enabled =
+      typeof payload.enabled === "boolean" ? payload.enabled : (current.enabled ?? false);
+    const model = typeof payload.model === "string" ? payload.model.trim() : (current.model ?? "");
+    const apiBase =
+      typeof payload.apiBase === "string"
+        ? payload.apiBase.trim()
+        : (current.apiBase ?? existingProvider?.apiBase ?? "");
+    const dimensions =
+      typeof payload.dimensions === "number" && Number.isInteger(payload.dimensions)
+        ? payload.dimensions
+        : (current.dimensions ?? (model ? embSettings.models[model]?.dimensions : undefined) ?? 0);
+    const maxTokens =
+      typeof payload.maxTokens === "number" && Number.isInteger(payload.maxTokens)
+        ? payload.maxTokens
+        : current.maxTokens;
+
+    let apiKey = existingProvider?.apiKey ?? "";
+    if (typeof payload.apiKey === "string") {
+      const trimmed = payload.apiKey.trim();
+      if (trimmed === "") apiKey = "";
+      else if (!isMaskedApiKey(trimmed)) apiKey = trimmed;
+    }
+
+    if (apiBase !== "" || apiKey !== "") {
+      embSettings.providers.api = {
+        ...(existingProvider ?? { name: "API Provider", apiBase: "" }),
+        name: existingProvider?.name || "API Provider",
+        apiBase,
+        ...(apiKey !== "" ? { apiKey } : { apiKey: "" }),
+      };
+    }
+    if (model !== "" && dimensions > 0) {
+      embSettings.models[model] = {
+        ...(embSettings.models[model] ?? { provider: "api", model, dimensions }),
+        provider: "api",
+        model,
+        dimensions,
+        ...(maxTokens && maxTokens > 0 ? { maxTokens } : {}),
+      };
+    }
+    try {
+      embStore.save(embSettings);
+    } catch (e) {
+      return respondError(500, `save embedding settings: ${errMessage(e)}`);
+    }
+
+    project.settings.semanticSearch = {
+      enabled,
+      provider: "api",
+      model,
+      ...(apiBase !== "" ? { apiBase } : {}),
+      ...(dimensions > 0 ? { dimensions } : {}),
+      ...(maxTokens && maxTokens > 0 ? { maxTokens } : {}),
+      vectorStore: { backend: SEMANTIC_VECTOR_BACKEND_SQLITE },
+    };
+    try {
+      s.config.save(project);
+    } catch (e) {
+      return respondError(500, `save config: ${errMessage(e)}`);
+    }
+    try {
+      return jsonResponse(200, await readSemanticState(s));
+    } catch (e) {
+      return respondError(500, errMessage(e));
+    }
+  });
+  r.put("/api/search/settings", saveSemanticSettings);
+  r.patch("/api/search/settings", saveSemanticSettings);
+
+  r.post(
+    "/api/search/reindex",
+    guard(async (_c, s) => {
+      const { buildSearchEnvironment } = await import("../../domain/searchenv/index.ts");
+      const { IndexService } = await import("../../runtime/index/index-service.ts");
+      const { initSemanticSqlite } = await import("../../runtime/index/init-semantic.ts");
+      const { SemanticNotConfiguredError } = await import("../../search/errors.ts");
+      const env = buildSearchEnvironment();
+      let sem: ReturnType<typeof initSemanticSqlite>;
+      try {
+        sem = initSemanticSqlite(s, env);
+      } catch (e) {
+        if (e instanceof SemanticNotConfiguredError) {
+          return respondError(
+            400,
+            "semantic search is not enabled; configure an embedding API provider first",
+          );
+        }
+        return respondError(400, errMessage(e));
+      }
+      try {
+        await new IndexService(s, sem.embedder, sem.store).reindex();
+        const indexedCount = sem.store.count();
+        const model = sem.store.model();
+        return jsonResponse(200, {
+          ok: true,
+          backend: "sqlite",
+          indexedCount,
+          configured: true,
+          enabled: true,
+          model,
+        });
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      } finally {
+        sem.embedder.close();
+        sem.store.close();
+      }
+    }),
+  );
 }
 
 // ---- activities, preferences, notify ------------------------------------------------------------
 
 export function registerSmall(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
+
+  r.get("/api/health", () =>
+    jsonResponse(200, {
+      ok: true,
+      status: "ok",
+      version: VERSION,
+      desktopMode: isDesktopMode(),
+      port: app.port,
+    }),
+  );
 
   r.get(
     "/api/activities",
-    guard(async (c) => {
-      const s = app.need();
+    guard(async (c, s) => {
       const v = c.query("limit");
       const n = v === "" ? undefined : atoi(v);
       const limit = n !== undefined && n > 0 ? n : 20;
@@ -164,7 +406,9 @@ export function registerSmall(r: Router, app: App): void {
     }),
   );
 
-  const prefs = new UserPrefsStore();
+  const prefs = new UserPrefsStore(
+    app.registry ? join(dirname(app.registry.filePath), "preferences.json") : undefined,
+  );
   r.get("/api/user-preferences", () => {
     try {
       return jsonResponse(200, prefs.load());
@@ -181,19 +425,19 @@ export function registerSmall(r: Router, app: App): void {
     }
     const m = await readMap(c);
     if (!m.ok) return m.res;
+    const next = mergeUserPrefs(loaded, m.v);
     try {
-      prefs.save(loaded);
+      prefs.save(next);
     } catch (e) {
       return respondError(500, errMessage(e));
     }
-    return jsonResponse(200, loaded);
+    return jsonResponse(200, next);
   });
 
   // MCP -> server notifications relayed as SSE.
   r.post(
     "/api/notify/task/{id}",
-    guard((c) => {
-      const s = app.need();
+    guard((c, s) => {
       try {
         const task = s.tasks.get(c.params.id as string);
         attachAgent(s, [task]);
@@ -214,8 +458,7 @@ export function registerSmall(r: Router, app: App): void {
   );
   r.post(
     "/api/notify/time",
-    guard(async () => {
-      const s = app.need();
+    guard(async (_c, s) => {
       try {
         const { timeStateWire } = await import("./time.ts");
         app.sse.broadcast({ type: "time:updated", data: timeStateWire(s.time.getState().active) });
@@ -662,6 +905,91 @@ export function registerWorkspaces(r: Router, app: App): void {
     return jsonResponse(200, projects.filter((p) => reg.isValid(p)).map(projectJson));
   });
 
+  r.post("/api/workspaces/init", async (c) => {
+    const body = await readStruct(c, "", { path: "string", name: "string" });
+    if (!body.ok) return body.res;
+    const rawPath = ((body.v.path as string | undefined) ?? "").trim();
+    const rawName = ((body.v.name as string | undefined) ?? "").trim();
+    if (rawPath === "") {
+      return jsonResponse(400, {
+        error: "path is required",
+        code: "INVALID_PATH",
+        message: "Please choose a project folder first.",
+      });
+    }
+
+    const reg = app.registry;
+    if (!reg) return respondError(500, "registry not available");
+
+    const absPath = resolveInitPath(rawPath);
+    const checkRaw = validateProjectInitPath(absPath);
+    if (!checkRaw.ok) {
+      return jsonResponse(400, {
+        error: checkRaw.message,
+        code: checkRaw.code,
+        message: checkRaw.message,
+      });
+    }
+
+    let isDir = false;
+    try {
+      isDir = statSync(absPath).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      const msg = "The selected folder does not exist or is not a directory.";
+      return jsonResponse(400, {
+        error: msg,
+        code: "INVALID_DIRECTORY",
+        message: msg,
+      });
+    }
+
+    let resolvedPath = absPath;
+    try {
+      resolvedPath = realpathSync(absPath);
+    } catch {
+      // keep absPath
+    }
+    const checkReal = validateProjectInitPath(resolvedPath);
+    if (!checkReal.ok) {
+      return jsonResponse(400, {
+        error: checkReal.message,
+        code: checkReal.code,
+        message: checkReal.message,
+      });
+    }
+
+    let alreadyInitialized = false;
+    try {
+      ({ alreadyInitialized } = initializeWorkspaceDir(
+        absPath,
+        rawName !== "" ? rawName : undefined,
+      ));
+    } catch (e) {
+      return respondError(500, errMessage(e));
+    }
+
+    let project: RegistryProject;
+    try {
+      project = reg.add(absPath);
+      reg.setActive(project.id);
+      app.manager.switch(absPath);
+    } catch (e) {
+      return respondError(500, errMessage(e));
+    }
+
+    app.sse.broadcast({ type: "refresh", data: { reason: "workspace-switch" } });
+    const canonical = canonicalPath(absPath);
+    const found = reg.projects.find((p) => p.path === canonical) ?? project;
+    return jsonResponse(200, {
+      ok: true,
+      alreadyInitialized,
+      project: projectJson(found),
+    });
+  });
+
   r.post("/api/workspaces/switch", async (c) => {
     const body = await readStruct(c, "", { id: "string", path: "string" });
     const id = body.ok ? ((body.v.id as string | undefined) ?? "") : "";
@@ -720,6 +1048,7 @@ export function registerWorkspaces(r: Router, app: App): void {
     if (!reg) return respondError(500, "registry not available");
     try {
       reg.remove(id);
+      app.manager.invalidateProject(id);
     } catch (e) {
       return respondError(404, errMessage(e));
     }

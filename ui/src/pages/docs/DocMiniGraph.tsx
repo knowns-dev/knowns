@@ -196,9 +196,7 @@ export function DocMiniGraph({ docPath }: { docPath: string }) {
 
 	const forceData = useMemo(() => {
 		if (!graphData) return { nodes: [], links: [] };
-		console.log("[DocMiniGraph] docNodeId:", docNodeId, "| total nodes:", graphData.nodes.length, "| total edges:", graphData.edges.length);
 		const edges = graphData.edges.filter((edge) => edge.source === docNodeId || edge.target === docNodeId);
-		console.log("[DocMiniGraph] matching edges:", edges.length);
 
 		const ids = new Set<string>([docNodeId]);
 		edges.forEach((edge) => {
@@ -308,14 +306,16 @@ export function DocMiniGraph({ docPath }: { docPath: string }) {
 					<div className="relative w-[90vw] h-[80vh] max-w-[1200px] max-h-[800px] rounded-xl border border-border bg-background shadow-2xl overflow-hidden">
 						<div className="absolute top-3 right-3 z-10">
 							<button
+								type="button"
+								aria-label="Close graph"
 								onClick={() => setPopupOpen(false)}
-								className="p-1.5 rounded-md hover:bg-muted transition-colors"
+								className="p-1.5 rounded-md hover:bg-muted transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out)"
 							>
-								<X className="w-5 h-5" />
+								<X className="w-5 h-5" aria-hidden="true" />
 							</button>
 						</div>
-						<div className="absolute top-3 left-4 z-10 text-sm text-muted-foreground">
-							{normalizedPath} — {forceData.nodes.length} nodes, {forceData.links.length} edges
+						<div className="absolute top-3 left-4 z-10 text-sm tabular-nums text-muted-foreground">
+							{normalizedPath} · {forceData.nodes.length} nodes, {forceData.links.length} edges
 						</div>
 						<div ref={popupContainerRef} className="w-full h-full pt-10">
 							{popupSize.width > 0 && popupSize.height > 0 && (

@@ -134,9 +134,6 @@ describe("config", () => {
     expect(() => check({ semanticSearch: { vectorStore: { backend: "pinecone" } } })).toThrow(
       /unsupported backend/,
     );
-    expect(() => check({ semanticSearch: { vectorStore: { mode: "external" } } })).toThrow(
-      /requires externalURL/,
-    );
     expect(() =>
       check({ semanticSearch: { vectorStore: { retention: { previousGenerations: -1 } } } }),
     ).toThrow(/must not be negative/);
@@ -161,31 +158,26 @@ describe("config", () => {
     expect(resolveSemanticVectorStore(undefined, undefined, none)).toMatchObject({
       enabled: false,
       optedOut: false,
-      backend: "qdrant",
-      mode: "managed",
-      install: "lazy",
-      managedRoot: "~/.knowns/runtime/qdrant",
-      retention: { previousGenerations: 1, previousGenerationTTL: "72h" },
+      backend: "sqlite",
+      mode: "embedded",
     });
-    const project = { enabled: true, model: "m", vectorStore: { install: "now" } };
+    const project = { enabled: true, model: "m", vectorStore: { backend: "sqlite" } };
     const global = {
       enabled: false,
       model: "g",
-      vectorStore: { mode: "external", externalURL: "http://x" },
+      vectorStore: { backend: "sqlite" },
     };
     expect(resolveSemanticVectorStore(project, global, none)).toMatchObject({
       enabled: true,
-      install: "now",
-      mode: "external",
-      externalURL: "http://x",
+      backend: "sqlite",
+      mode: "embedded",
     });
-    const env = (k: string) =>
-      ({ KNOWNS_QDRANT_URL: "http://env:6333", KNOWNS_SEMANTIC_VECTOR_ENABLED: "no" })[k];
+    const env = (k: string) => ({ KNOWNS_SEMANTIC_VECTOR_ENABLED: "no" })[k];
     expect(resolveSemanticVectorStore(project, undefined, env)).toMatchObject({
       enabled: false,
       optedOut: true,
-      mode: "external",
-      externalURL: "http://env:6333",
+      backend: "sqlite",
+      mode: "embedded",
     });
     expect(
       resolveSemanticVectorStore(
@@ -193,15 +185,15 @@ describe("config", () => {
         undefined,
         none,
       ),
-    ).toMatchObject({ enabled: false, optedOut: true });
-    // an explicit retention of 0 disables rollback retention instead of inheriting the default
+    ).toMatchObject({ enabled: false, optedOut: true, backend: "none" });
+    // Legacy qdrant config normalizes transparently to embedded sqlite
     expect(
       resolveSemanticVectorStore(
-        { enabled: true, model: "m", vectorStore: { retention: { previousGenerations: 0 } } },
+        { enabled: true, model: "m", vectorStore: { backend: "qdrant" } },
         undefined,
         none,
-      ).retention.previousGenerations,
-    ).toBe(0);
+      ),
+    ).toMatchObject({ enabled: true, backend: "sqlite", mode: "embedded" });
   });
 });
 

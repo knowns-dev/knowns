@@ -1,14 +1,7 @@
-// The HTTP clients against local fakes: request shapes, retry policy, error texts, 404 handling,
-// batching, URL validation and the Ollama detector's boundary parsing.
+// APIEmbedder HTTP client tests against local fakes: request shapes, retry policy, error texts,
+// batching, and validation.
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-  APIEmbedder,
-  OllamaDetector,
-  pathEscape,
-  QDRANT_UPSERT_BATCH_SIZE,
-  QdrantHttpClient,
-  QdrantNotFoundError,
-} from "../../src/search/index.ts";
+import { APIEmbedder } from "../../src/search/index.ts";
 
 interface Seen {
   method: string;
@@ -95,7 +88,7 @@ describe("APIEmbedder", () => {
     expect(s.seen).toHaveLength(3);
   });
 
-  test("429 and 5xx are retried with exponential backoff, then reported with Go's text", async () => {
+  test("429 and 5xx are retried with exponential backoff", async () => {
     const sleeps: number[] = [];
     const s = fake(() => new Response("overloaded", { status: 503 }));
     const e = new APIEmbedder(cfg(s.base), { sleep: async (ms) => void sleeps.push(ms) });
@@ -150,7 +143,7 @@ describe("APIEmbedder", () => {
       "dimensions must be positive",
     );
     const e = new APIEmbedder({ apiBase: "http://x", model: "m", dimensions: 3 });
-    expect(e.modelConfig().maxTokens).toBe(512); // the conservative default
+    expect(e.modelConfig().maxTokens).toBe(512);
     expect(
       new APIEmbedder({
         apiBase: "http://x",
@@ -159,191 +152,5 @@ describe("APIEmbedder", () => {
         maxTokens: 8192,
       }).modelConfig().maxTokens,
     ).toBe(8192);
-  });
-});
-
-describe("QdrantHttpClient", () => {
-  test("URL validation matches the Go client", () => {
-    expect(() => new QdrantHttpClient({ url: "" })).toThrow("qdrant url is required");
-    expect(() => new QdrantHttpClient({ url: "localhost:6333" })).toThrow();
-    expect(() => new QdrantHttpClient({ url: "http://user:pw@127.0.0.1:6333" })).toThrow(
-      "qdrant url must not contain credentials, query secrets, or fragments",
-    );
-    expect(() => new QdrantHttpClient({ url: "http://127.0.0.1:6333?key=x" })).toThrow(
-      "qdrant url must not contain credentials, query secrets, or fragments",
-    );
-    expect(() => new QdrantHttpClient({ url: "http://qdrant.example.com:6333" })).toThrow(
-      "non-loopback Qdrant endpoints require HTTPS",
-    );
-    for (const ok of [
-      "http://127.0.0.1:6333",
-      "http://localhost:6333/",
-      "http://[::1]:6333",
-      "https://q.example.com",
-    ]) {
-      expect(() => new QdrantHttpClient({ url: ok })).not.toThrow();
-    }
-  });
-
-  test("path segments are escaped like url.PathEscape", () => {
-    expect(pathEscape("kn_abc")).toBe("kn_abc");
-    expect(pathEscape("a b/c")).toBe("a%20b%2Fc");
-    expect(pathEscape("a:b@c+d=e&f$g")).toBe("a:b@c+d=e&f$g");
-    expect(pathEscape("é!")).toBe("%C3%A9%21");
-  });
-
-  test("exists/inspect/count and 404 mapping", async () => {
-    const s = fake((req, url) => {
-      if (url.pathname === "/collections/kn_a/exists")
-        return Response.json({ result: { exists: true } });
-      if (url.pathname === "/collections/kn_a") {
-        return Response.json({
-          result: {
-            status: "green",
-            points_count: 7,
-            config: { params: { vectors: { size: 384, distance: "Cosine" } } },
-          },
-        });
-      }
-      if (url.pathname === "/collections/kn_named") {
-        return Response.json({
-          result: {
-            status: "green",
-            points_count: null,
-            config: { params: { vectors: { dense: { size: 8, distance: "Dot" } } } },
-          },
-        });
-      }
-      if (url.pathname === "/collections/kn_named/exists")
-        return Response.json({ result: { exists: true } });
-      if (url.pathname === "/collections/kn_a/points/count")
-        return Response.json({ result: { count: 7 } });
-      if (req.method === "DELETE") return new Response("", { status: 404 });
-      return new Response("{}", { status: 404 });
-    });
-    const c = new QdrantHttpClient({ url: s.base, apiKey: "secret" });
-    expect(await c.collectionExists("kn_a")).toBe(true);
-    expect(await c.collectionExists("kn_missing")).toBe(false);
-    expect(await c.inspectCollection("kn_a")).toEqual({
-      name: "kn_a",
-      exists: true,
-      dimensions: 384,
-      distance: "cosine",
-      status: "green",
-      pointsCount: 7,
-    });
-    expect(await c.inspectCollection("kn_named")).toMatchObject({
-      dimensions: 8,
-      distance: "dot",
-      pointsCount: 0,
-    });
-    expect((await c.inspectCollection("kn_missing")).exists).toBe(false);
-    expect(await c.countPoints("kn_a")).toBe(7);
-    expect(s.seen.find((x) => x.path.endsWith("/count"))?.body).toBe('{"exact":true}');
-    expect(s.seen[0]?.headers.get("api-key")).toBe("secret");
-    await c.deleteCollection("kn_gone"); // missing counts as deleted
-    await expect(c.countPoints("kn_missing")).rejects.toBeInstanceOf(QdrantNotFoundError);
-  });
-
-  test("non-2xx errors carry the method, path, status and body", async () => {
-    const s = fake(() => new Response("  bad things  ", { status: 500 }));
-    const c = new QdrantHttpClient({ url: s.base });
-    await expect(c.countPoints("kn_a")).rejects.toThrow(
-      "qdrant POST /collections/kn_a/points/count: status 500: bad things",
-    );
-  });
-
-  test("a response that is not the documented shape is a decode error", async () => {
-    const s = fake(() => Response.json({ result: { count: "many" } }));
-    await expect(new QdrantHttpClient({ url: s.base }).countPoints("kn_a")).rejects.toThrow(
-      /^decode qdrant response:/,
-    );
-  });
-
-  test("upserts go out in batches of 256 with wait=true", async () => {
-    const s = fake(() => Response.json({ result: {} }));
-    const c = new QdrantHttpClient({ url: s.base });
-    const points = Array.from({ length: QDRANT_UPSERT_BATCH_SIZE * 2 + 5 }, (_, i) => ({
-      id: `id-${i}`,
-      vector: Float32Array.of(0.1, 0.2),
-      payload: { z: 1, a: "x" },
-    }));
-    await c.upsertPoints("kn_a", points);
-    expect(s.seen).toHaveLength(3);
-    expect(s.seen.every((x) => x.method === "PUT" && x.query === "wait=true")).toBe(true);
-    expect((JSON.parse(s.seen[2]?.body ?? "{}") as { points: unknown[] }).points).toHaveLength(5);
-    expect(
-      s.seen[0]?.body.startsWith(
-        '{"points":[{"id":"id-0","vector":[0.1,0.2],"payload":{"a":"x","z":1}}',
-      ),
-    ).toBe(true);
-  });
-
-  test("search sends the vector with float32 digits, limit, filter and threshold", async () => {
-    const s = fake(() =>
-      Response.json({
-        result: [
-          {
-            id: "u",
-            score: 0.9,
-            payload: { chunk_id: "doc:a:chunk:1", type: "doc", doc_path: "a" },
-          },
-        ],
-      }),
-    );
-    const c = new QdrantHttpClient({ url: s.base });
-    const hits = await c.query("kn_a", Float32Array.of(0.1, -0.25), {
-      topK: 7,
-      threshold: 0.3,
-      chunkType: "doc",
-    });
-    expect(s.seen[0]?.body).toBe(
-      '{"vector":[0.1,-0.25],"limit":7,"with_payload":true,"filter":{"must":[{"key":"type","match":{"value":"doc"}}]},"score_threshold":0.3}',
-    );
-    expect(hits).toHaveLength(1);
-    expect(hits[0]).toMatchObject({ id: "doc:a:chunk:1", docPath: "a", score: 0.9 });
-    await c.query("kn_a", Float32Array.of(1), { topK: 0, threshold: 0 });
-    expect(s.seen[1]?.body).toBe('{"vector":[1],"limit":20,"with_payload":true}');
-    await expect(c.query("kn_a", new Float32Array(0), { topK: 1, threshold: 0 })).rejects.toThrow(
-      "query vector is required",
-    );
-  });
-});
-
-describe("OllamaDetector", () => {
-  test("version, models and embedding dimensions", async () => {
-    const s = fake((_req, url, body) => {
-      if (url.pathname === "/api/version") return Response.json({ version: "0.40.13" });
-      if (url.pathname === "/api/tags") {
-        return Response.json({
-          models: [
-            { name: "nomic-embed-text:latest", size: 5 },
-            { name: "llama3:8b", size: 9 },
-          ],
-        });
-      }
-      if (url.pathname === "/api/show") {
-        const name = (JSON.parse(body) as { name: string }).name;
-        return name.startsWith("nomic")
-          ? Response.json({ model_info: { "nomic-bert.embedding_length": 768 }, details: {} })
-          : Response.json({
-              model_info: { "llama.context_length": 8192 },
-              template: "{{ .Prompt }}",
-            });
-      }
-      return new Response("", { status: 404 });
-    });
-    const d = new OllamaDetector(s.base);
-    expect(await d.isRunning()).toEqual({ running: true, version: "0.40.13" });
-    expect(await d.listEmbeddingModels()).toEqual([
-      { name: "nomic-embed-text:latest", shortName: "nomic-embed-text", dimensions: 768, size: 5 },
-    ]);
-    expect(await new OllamaDetector("http://127.0.0.1:9").isRunning()).toEqual({
-      running: false,
-      version: "",
-    });
-    expect(d.getEmbeddingDimensions({ model_info: { "general.embedding_length": 384 } })).toBe(384);
-    expect(d.getEmbeddingDimensions(undefined)).toBe(0);
-    await expect(new OllamaDetector(`${s.base}/nowhere`).listModels()).rejects.toThrow(/HTTP 404/);
   });
 });

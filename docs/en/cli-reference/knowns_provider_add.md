@@ -14,9 +14,9 @@ knowns provider add [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--api-base` | `string` | — | API base URL (e.g., http://localhost:11434/v1) |
-| `--api-key` | `string` | — | API key (optional for local providers) |
-| `--id` | `string` | — | Provider ID (e.g., ollama, openai) |
+| `--api-base` | `string` | — | API base URL (e.g., https://api.openai.com/v1) |
+| `--api-key` | `string` | — | API key (optional for local endpoints) |
+| `--id` | `string` | — | Provider ID (e.g., openai, openrouter) |
 | `--name` | `string` | — | Display name |
 
 ## Inherited flags

@@ -77,9 +77,9 @@ export default function SDDWidget() {
 	if (!hasSpecs) return null;
 
 	return (
-		<div className="bg-card rounded-lg border p-3 sm:p-4 mb-3 sm:mb-4">
+		<div className="bg-card rounded-2xl border border-border p-4 sm:p-5 mb-4">
 			{/* Header */}
-			<div className="flex items-center justify-between mb-3">
+			<div className="flex items-center justify-between mb-4">
 				<div className="flex items-center gap-2">
 					<ClipboardCheck className="w-5 h-5 text-purple-600" />
 					<span className="font-semibold text-sm">SDD Coverage</span>
@@ -89,6 +89,7 @@ export default function SDDWidget() {
 					size="sm"
 					onClick={loadStats}
 					disabled={loading}
+					aria-label="Refresh SDD coverage"
 					className="h-7 w-7 p-0"
 				>
 					<RefreshCw className={cn("w-4 h-4", loading && "animate-spin")} />
@@ -96,12 +97,12 @@ export default function SDDWidget() {
 			</div>
 
 			{/* Stats Grid */}
-			<div className="grid grid-cols-3 gap-3 mb-3">
+			<div className="grid grid-cols-3 gap-3">
 				{/* Specs */}
-				<div className="text-center p-2 bg-muted/50 rounded-lg">
-					<div className="text-2xl font-bold">{stats.specs.total}</div>
+				<div className="text-center p-2 bg-muted/50 rounded-xl">
+					<div className="text-2xl font-semibold tabular-nums">{stats.specs.total}</div>
 					<div className="text-xs text-muted-foreground">Specs</div>
-					<div className="text-xs mt-1">
+					<div className="text-xs mt-1 tabular-nums">
 						<span className="text-green-600">{stats.specs.approved + stats.specs.implemented} approved</span>
 						{stats.specs.draft > 0 && (
 							<span className="text-yellow-600 ml-1">/ {stats.specs.draft} draft</span>
@@ -110,10 +111,10 @@ export default function SDDWidget() {
 				</div>
 
 				{/* Tasks */}
-				<div className="text-center p-2 bg-muted/50 rounded-lg">
-					<div className="text-2xl font-bold">{stats.tasks.total}</div>
+				<div className="text-center p-2 bg-muted/50 rounded-xl">
+					<div className="text-2xl font-semibold tabular-nums">{stats.tasks.total}</div>
 					<div className="text-xs text-muted-foreground">Tasks</div>
-					<div className="text-xs mt-1">
+					<div className="text-xs mt-1 tabular-nums">
 						<span className="text-green-600">{stats.tasks.done} done</span>
 						{stats.tasks.inProgress > 0 && (
 							<span className="text-yellow-600 ml-1">/ {stats.tasks.inProgress} active</span>
@@ -122,29 +123,30 @@ export default function SDDWidget() {
 				</div>
 
 				{/* Coverage */}
-				<div className="text-center p-2 bg-muted/50 rounded-lg">
+				<div className="text-center p-2 bg-muted/50 rounded-xl">
 					<div className={cn(
-						"text-2xl font-bold",
+						"text-2xl font-semibold tabular-nums",
 						stats.coverage.percent >= 75 ? "text-green-600" :
 						stats.coverage.percent >= 50 ? "text-yellow-600" : "text-red-600"
 					)}>
 						{stats.coverage.percent}%
 					</div>
 					<div className="text-xs text-muted-foreground">Linked</div>
-					<div className="text-xs mt-1 text-muted-foreground">
+					<div className="text-xs mt-1 text-muted-foreground tabular-nums">
 						{stats.coverage.linked}/{stats.coverage.total} tasks
 					</div>
 				</div>
 			</div>
 
 			{/* Coverage Progress Bar */}
-			<div className="mb-3">
-				<div className="flex items-center justify-between text-xs mb-1">
+			<div className="mt-4 border-t border-border/60 pt-4">
+				<div className="flex items-baseline justify-between text-xs mb-1">
 					<span className="text-muted-foreground flex items-center gap-1">
 						<ListChecks className="w-3 h-3" />
 						Task-Spec Coverage
 					</span>
 					<span className={cn(
+						"tabular-nums",
 						stats.coverage.percent >= 75 ? "text-green-600" :
 						stats.coverage.percent >= 50 ? "text-yellow-600" : "text-red-600"
 					)}>
@@ -156,7 +158,7 @@ export default function SDDWidget() {
 
 			{/* Warnings Section */}
 			{warnings.length > 0 && (
-				<Collapsible open={warningsOpen} onOpenChange={setWarningsOpen} className="mb-2">
+				<Collapsible open={warningsOpen} onOpenChange={setWarningsOpen} className="mt-4 border-t border-border/60 pt-4">
 					<CollapsibleTrigger className="flex items-center justify-between w-full py-1 text-sm hover:bg-muted/50 rounded px-2 -mx-2">
 						<div className="flex items-center gap-2 text-yellow-600">
 							<AlertTriangle className="w-4 h-4" />
@@ -189,7 +191,7 @@ export default function SDDWidget() {
 
 			{/* Passed Section */}
 			{passed.length > 0 && (
-				<Collapsible open={passedOpen} onOpenChange={setPassedOpen}>
+				<Collapsible open={passedOpen} onOpenChange={setPassedOpen} className="mt-4 border-t border-border/60 pt-4">
 					<CollapsibleTrigger className="flex items-center justify-between w-full py-1 text-sm hover:bg-muted/50 rounded px-2 -mx-2">
 						<div className="flex items-center gap-2 text-green-600">
 							<CheckCircle2 className="w-4 h-4" />

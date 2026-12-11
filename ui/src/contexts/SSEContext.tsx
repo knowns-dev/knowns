@@ -31,13 +31,16 @@ export type SSEEventType =
 	| "time:refresh"
 	| "docs:updated"
 	| "docs:refresh"
+	| "hub:refresh"
 	| "refresh"
 	| "runtime:status"
 	| "service:status"
 	| "operation:started"
 	| "operation:updated"
 	| "operation:finished"
-	| "operation:removed";
+	| "operation:removed"
+	| "workers:updated"
+	| "inbox:updated";
 
 // Event payload types
 export interface SSEEventPayloads {
@@ -53,6 +56,7 @@ export interface SSEEventPayloads {
 	"time:refresh": Record<string, never>;
 	"docs:updated": { docPath: string };
 	"docs:refresh": Record<string, never>;
+	"hub:refresh": { reason?: string };
 	"refresh": { full?: boolean; reason?: string };
 	"runtime:status": Record<string, never>;
 	"service:status": unknown;
@@ -60,6 +64,8 @@ export interface SSEEventPayloads {
 	"operation:updated": OperationEvent;
 	"operation:finished": OperationEvent;
 	"operation:removed": OperationRemovedEvent;
+	"workers:updated": { reason?: string; workerId?: string; projectId?: string; preferences?: unknown };
+	"inbox:updated": { reason?: string; workerId?: string; projectId?: string };
 }
 
 // Callback type for event listeners
@@ -245,6 +251,8 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 						emit("tasks:refresh", {});
 						emit("time:refresh", {});
 						emit("docs:refresh", {});
+						emit("workers:updated", { reason: "reconnect" });
+						emit("inbox:updated", { reason: "reconnect" });
 					}, 100);
 				}
 				wasConnectedRef.current = true;
@@ -355,7 +363,44 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 				emit("docs:refresh", data);
 			});
 
-			addHandler(eventSource, "refresh", () => {
+			addHandler(eventSource, "hub:refresh", (e) => {
+				let data: { reason?: string } = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("hub:refresh", data);
+			});
+
+			addHandler(eventSource, "workers:updated", (e) => {
+				let data: SSEEventPayloads["workers:updated"] = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("workers:updated", data);
+			});
+
+			addHandler(eventSource, "inbox:updated", (e) => {
+				let data: SSEEventPayloads["inbox:updated"] = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("inbox:updated", data);
+			});
+
+			addHandler(eventSource, "refresh", (e) => {
+				let data: { full?: boolean; reason?: string } = {};
+				try {
+					data = JSON.parse(e.data);
+				} catch {
+					// Keep empty payload if server sent blank data.
+				}
+				emit("refresh", data);
 				emit("tasks:refresh", {});
 				emit("time:refresh", {});
 				emit("docs:refresh", {});

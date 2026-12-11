@@ -146,7 +146,7 @@ export function AnnotationBubble({ containerRef, onNavigateToDoc }: AnnotationBu
 
 				{/* Count badge */}
 				{count > 0 && (
-					<span className="absolute -top-1.5 -right-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold rounded-full bg-primary text-primary-foreground shadow">
+					<span className="absolute -top-1.5 -right-1.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-semibold tabular-nums rounded-full bg-primary text-primary-foreground shadow">
 						{count > 99 ? "99+" : count}
 					</span>
 				)}
@@ -271,7 +271,7 @@ function AnnotationPanelItem({
 	return (
 		<div className="group flex items-start gap-2 px-3 py-2 hover:bg-muted/30 transition-colors">
 			{/* Number */}
-			<span className="shrink-0 w-5 h-5 rounded-full bg-primary/10 text-primary text-[10px] font-bold flex items-center justify-center mt-0.5">
+			<span className="shrink-0 w-5 h-5 rounded-full bg-primary/10 text-primary text-[10px] font-semibold tabular-nums flex items-center justify-center mt-0.5">
 				{index}
 			</span>
 

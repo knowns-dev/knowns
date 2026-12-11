@@ -1021,7 +1021,7 @@ function ReviewInbox({
 										>
 											{title}
 										</button>
-										<div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
+										<div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
 											<LayerBadge layer={memory.layer} />
 											{state ? <ReviewStateBadge state={state} /> : null}
 											{reviewItem?.reasons.map((reason) => (
@@ -1466,11 +1466,11 @@ function MemoryDetail({
 													<li key={match.id} className="flex flex-wrap items-start justify-between gap-3 px-3 py-3">
 														<div className="min-w-0 flex-1">
 															<p className="truncate text-[13.5px] font-medium">{match.title || match.id}</p>
-															<p className="mt-0.5 font-mono text-[11.5px] text-muted-foreground">
+															<p className="mt-0.5 font-mono text-[11.5px] tabular-nums text-muted-foreground">
 																@memory/{match.id} · {Math.round(match.score * 100)}% similar
 															</p>
 															{match.snippet ? (
-																<p className="mt-1.5 line-clamp-2 max-w-[56ch] text-[13px] text-muted-foreground">{match.snippet}</p>
+																<p className="mt-2 line-clamp-2 max-w-[56ch] text-[13px] text-muted-foreground">{match.snippet}</p>
 															) : null}
 														</div>
 														<ActionButton
@@ -1490,7 +1490,7 @@ function MemoryDetail({
 
 								{canVerify ? (
 									<DetailSection title={status === "stale" ? "Re-verify this Memory" : "Keep as separate trusted recall"}>
-										<div className="flex flex-col items-start gap-3 rounded-xl border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+										<div className="flex flex-col items-start gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
 											<p className="max-w-[52ch] text-[13.5px] leading-6 text-muted-foreground">
 												This makes the Memory active and available to default retrieval.
 											</p>
@@ -1817,7 +1817,7 @@ function Fact({ label, title, children }: { label: string; title?: string; child
 
 function FactGroup({ label, children }: { label: string; children: ReactNode }) {
 	return (
-		<div className="flex min-w-0 flex-col gap-1.5">
+		<div className="flex min-w-0 flex-col gap-2">
 			<span className="text-[12px] font-medium text-muted-foreground">{label}</span>
 			{children}
 		</div>

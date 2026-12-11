@@ -116,7 +116,7 @@ export function MemoryPreviewDialog({ memoryId, open, onOpenChange, onOpenSource
 									<p className="text-sm italic text-muted-foreground">No content</p>
 								)}
 								{memory.sources && memory.sources.length > 0 && (
-									<div className="mt-6 border-t border-border/50 pt-4">
+									<div className="mt-4 border-t border-border/60 pt-4">
 										<div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
 											Sources
 										</div>

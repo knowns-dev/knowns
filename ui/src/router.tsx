@@ -1,20 +1,50 @@
 import { createBrowserHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import AppShell from "./AppShell";
 import { DocsProvider } from "./contexts/DocsContext";
+import { HubProvider } from "./contexts/HubContext";
+import { WorkersProvider } from "./contexts/WorkersContext";
 
 const EmptyRoute = () => null;
 
 const rootRoute = createRootRoute({
 	component: () => (
-		<DocsProvider>
-			<AppShell />
-		</DocsProvider>
+		<HubProvider>
+			<DocsProvider>
+				<WorkersProvider>
+					<AppShell />
+				</WorkersProvider>
+			</DocsProvider>
+		</HubProvider>
 	),
+});
+
+const indexRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/",
+	component: EmptyRoute,
 });
 
 const dashboardRoute = createRoute({
 	getParentRoute: () => rootRoute,
-	path: "/",
+	path: "/dashboard",
+	component: EmptyRoute,
+});
+
+const agentsRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/agents",
+	component: EmptyRoute,
+});
+
+const inboxRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/inbox",
+	component: EmptyRoute,
+});
+
+const welcomeRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/welcome",
 	component: EmptyRoute,
 });
 
@@ -133,6 +163,12 @@ const runtimeRoute = createRoute({
 	component: EmptyRoute,
 });
 
+const integrationsRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/integrations",
+	component: EmptyRoute,
+});
+
 const configRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/config",
@@ -146,7 +182,11 @@ const fallbackRoute = createRoute({
 });
 
 const routeTree = rootRoute.addChildren([
+	indexRoute,
 	dashboardRoute,
+	agentsRoute,
+	inboxRoute,
+	welcomeRoute,
 	kanbanRoute,
 	kanbanTaskRoute,
 	tasksRoute,
@@ -166,6 +206,7 @@ const routeTree = rootRoute.addChildren([
 	auditRoute,
 	contextRoute,
 	runtimeRoute,
+	integrationsRoute,
 	configRoute,
 	fallbackRoute,
 ]);

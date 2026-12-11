@@ -206,7 +206,7 @@ async function defaultCheckers(
   project: import("../../domain/doctor/foundation.ts").DoctorProject | undefined,
   ctx: CommandContext,
 ) {
-  const { allCheckers, inspectQdrantReadOnly } = await import("../../domain/doctor/index.ts");
+  const { allCheckers } = await import("../../domain/doctor/index.ts");
   const { statusAll, runtimeNames } = await import("../../domain/setup/runtimeinstall.ts");
   const { defaultOptions } = await import("../../domain/setup/runtimeinstall.ts");
   const { lookPath } = await import("../../domain/setup/env.ts");
@@ -279,10 +279,6 @@ async function defaultCheckers(
       exists: defaultExists,
       lookPath: (n) => lookPath(n, env),
       readFile: defaultReadFile,
-      qdrant: (signal) => {
-        if (!project) throw new Error("project store unavailable");
-        return inspectQdrantReadOnly(project, env, signal);
-      },
     },
     undefined,
     proxyChecks,
@@ -330,13 +326,13 @@ show passing and skipped checks.`,
       throw exitError(2, e as Error);
     }
 
-    const { findProjectRoot } = await import("../../storage/core/project-location.ts");
+    const { locateProject } = await import("../../storage/core/project-location.ts");
     const { Store } = await import("../../storage/core/index.ts");
     const { createStorage } = await import("../../storage/adapters.ts");
     let project: import("../../domain/doctor/foundation.ts").DoctorProject | undefined;
     try {
-      const root = findProjectRoot(ctx.cwd);
-      const store = Store.open(root);
+      const loc = locateProject(ctx.cwd);
+      const store = new Store(loc.knowledgeRoot, loc.projectRoot);
       project = { store, storage: createStorage(store) };
     } catch {
       project = undefined;

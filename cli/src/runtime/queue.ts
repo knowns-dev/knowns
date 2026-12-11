@@ -17,11 +17,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, sep } from "node:path";
 import { effectiveRuntimeWatch } from "../models/config.ts";
 import { spawnDetached } from "../platform/detached-spawn.ts";
 import { goJson } from "../search/json.ts";
-import { goClean, isQdrantOwnershipMismatch } from "../search/qdrant/pointer.ts";
 import { goTimeString } from "../search/time.ts";
 import {
   isWindowsFileBusy,
@@ -29,6 +28,7 @@ import {
   renameRetrying,
   retryWhileBusy,
 } from "../storage/core/fs-retry.ts";
+import { sweepGlobalMemoryLocks, sweepHistoryJunk } from "../storage/core/locks.ts";
 import { statSignature, statSignatureStrict } from "../storage/core/stat-signature.ts";
 import { VERSION } from "../version.ts";
 import {
@@ -44,8 +44,22 @@ import {
 } from "./daemon-registry.ts";
 import { clearJobCancel, JobCancelledError, sweepCancelRequests } from "./job-cancel.ts";
 import { hasJobListeners, observeJobs } from "./job-operations.ts";
+import {
+  currentRssBytes,
+  daemonMaxRssBytes,
+  shouldRecycleIdleDaemon,
+  triggerDeferredGc,
+  triggerFullGc,
+} from "./memory-hygiene.ts";
 import { type IdentitySeams, isKnownsRuntimeDaemon } from "./process-identity.ts";
 import { emitRuntimeStatus } from "./status-events.ts";
+
+export function goClean(p: string): string {
+  if (p === "") return ".";
+  const n = normalize(p);
+  if (n.length > 1 && n.endsWith(sep) && !/^[A-Za-z]:\\$/.test(n)) return n.slice(0, -1);
+  return n;
+}
 
 export type JobKind =
   | "index-task"
@@ -61,8 +75,7 @@ export type JobKind =
   | "index-file"
   | "remove-file"
   | "reindex-search"
-  | "reconcile-knowledge"
-  | "reconcile-qdrant";
+  | "reconcile-knowledge";
 
 /** The kinds this version can execute. A job of another kind (written by a newer version) is left
  * alone in the queue: not run, not counted as pending, never dead-lettered. */
@@ -81,11 +94,9 @@ const KNOWN_JOB_KINDS: ReadonlySet<string> = new Set<JobKind>([
   "remove-file",
   "reindex-search",
   "reconcile-knowledge",
-  "reconcile-qdrant",
 ]);
 
 export const JOB_REINDEX: JobKind = "reindex-search";
-export const JOB_QDRANT_RECONCILE: JobKind = "reconcile-qdrant";
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const DEFAULT_IDLE_TIMEOUT_MS = 15_000;
@@ -98,20 +109,6 @@ const DEAD_LETTER_TTL_MS = 7 * 24 * 3_600_000;
 const MAX_DEAD_LETTERS_KEPT = 50;
 const DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_LOG_BACKUPS = 3;
-const QDRANT_RETRY_LIMIT = 8;
-
-/** Content-free handoff from durable history to targeted indexing. */
-export interface QdrantIntent {
-  entityType: string;
-  entityId: string;
-  revision: number;
-  operation: string;
-  canonicalHash?: string;
-  path?: string;
-  previousPath?: string;
-  batchId?: string;
-  generation: number;
-}
 
 export interface JobDetails {
   phase?: string;
@@ -136,7 +133,6 @@ export interface Job {
   processed?: number;
   total?: number;
   details?: JobDetails | null;
-  intent?: QdrantIntent | null;
   deadLetter?: boolean;
 }
 
@@ -442,20 +438,6 @@ function byteCompare(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
-export function intentJson(i: QdrantIntent): unknown {
-  return {
-    entityType: i.entityType,
-    entityId: i.entityId,
-    revision: i.revision,
-    operation: i.operation,
-    ...(i.canonicalHash ? { canonicalHash: i.canonicalHash } : {}),
-    ...(i.path ? { path: i.path } : {}),
-    ...(i.previousPath ? { previousPath: i.previousPath } : {}),
-    ...(i.batchId ? { batchId: i.batchId } : {}),
-    generation: i.generation,
-  };
-}
-
 /** The wire form of a job, in Go's struct field order with omitempty applied. */
 export function jobJson(j: Job): unknown {
   return {
@@ -472,7 +454,6 @@ export function jobJson(j: Job): unknown {
     ...(j.processed ? { processed: j.processed } : {}),
     ...(j.total ? { total: j.total } : {}),
     ...(j.details ? { details: detailsJson(j.details) } : {}),
-    ...(j.intent ? { intent: intentJson(j.intent) } : {}),
     ...(j.deadLetter ? { deadLetter: true } : {}),
   };
 }
@@ -974,6 +955,9 @@ function projectRootMissing(storeRoot: string): boolean {
   return !projectRootExists(storeRoot);
 }
 
+const HISTORY_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const lastHistorySweepAt = new Map<string, number>();
+
 /**
  * Periodic daemon housekeeping: unregister roots missing past the grace period and delete queue
  * files that no registered project owns, hold no jobs, and have not changed for a week.
@@ -1022,6 +1006,35 @@ export function pruneRuntimeFiles(now: number = Date.now()): void {
     }
   }
   if (removed > 0) goLogf(`[runtime] removed ${removed} orphan queue files`);
+
+  // Best-effort periodic sweep of stale .tmp files and legacy per-entity .lock files.
+  for (const project of registered) {
+    const prev = lastHistorySweepAt.get(project) ?? 0;
+    if (now - prev < HISTORY_SWEEP_INTERVAL_MS) continue;
+    lastHistorySweepAt.set(project, now);
+    try {
+      const swept = sweepHistoryJunk(project, { now });
+      if (swept.removedTmp > 0 || swept.removedLegacyLocks > 0) {
+        goLogf(
+          `[runtime] swept history junk in ${project}: ${swept.removedTmp} stale tmp, ${swept.removedLegacyLocks} legacy locks`,
+        );
+      }
+    } catch {
+      // Never let housekeeping disrupt daemon tick.
+    }
+  }
+  const prevGlobal = lastHistorySweepAt.get("__global_memories__") ?? 0;
+  if (now - prevGlobal >= HISTORY_SWEEP_INTERVAL_MS) {
+    lastHistorySweepAt.set("__global_memories__", now);
+    try {
+      const removedMem = sweepGlobalMemoryLocks();
+      if (removedMem > 0) {
+        goLogf(`[runtime] swept ${removedMem} legacy global memory locks`);
+      }
+    } catch {
+      // Ignore housekeeping failure.
+    }
+  }
 }
 
 function registerProject(storeRoot: string): void {
@@ -1356,59 +1369,6 @@ export function enqueueReindex(storeRoot: string): Job {
   return enqueue(storeRoot, JOB_REINDEX, "");
 }
 
-export function qdrantIntentKey(intent: QdrantIntent): string {
-  return `qdrant:${intent.entityType}:${intent.entityId}`;
-}
-
-function jobGeneration(job: Job | undefined): number {
-  return job?.intent ? job.intent.generation : 0;
-}
-
-export function enqueueQdrantIntent(storeRoot: string, input: QdrantIntent): Job {
-  if (storeRoot === "") throw new Error("store root is required");
-  if (input.entityType.trim() === "" || input.entityId.trim() === "") {
-    throw new Error("qdrant intent entity identity is required");
-  }
-  const intent = { ...input };
-  if (!intent.generation) {
-    intent.generation = intent.revision || 1;
-  }
-  prepareEnqueue(storeRoot);
-  let queued: Job | undefined;
-  updateQueue(storeRoot, (state) => {
-    const now = Date.now();
-    const key = qdrantIntentKey(intent);
-    for (const job of state.jobs) {
-      if (job.key !== key) continue;
-      if (job.intent && job.intent.generation >= intent.generation) {
-        queued = { ...job };
-        return;
-      }
-      intent.generation = Math.max(intent.generation, jobGeneration(job) + 1);
-      job.intent = { ...intent };
-      job.requestedAt = nowString(now);
-      job.runAfter = nowString(now + debounceMs(JOB_QDRANT_RECONCILE));
-      job.lastError = "";
-      job.deadLetter = false;
-      if (job.startedAt === undefined || job.startedAt === null) job.attempts = 0;
-      queued = { ...job };
-      return;
-    }
-    const job: Job = {
-      id: randomUUID(),
-      key,
-      kind: JOB_QDRANT_RECONCILE,
-      target: `${intent.entityType}:${intent.entityId}`,
-      requestedAt: nowString(now),
-      runAfter: nowString(now + debounceMs(JOB_QDRANT_RECONCILE)),
-      intent: { ...intent },
-    };
-    state.jobs.push(job);
-    queued = { ...job };
-  });
-  return queued as unknown as Job;
-}
-
 export async function waitForJob(
   storeRoot: string,
   jobId: string,
@@ -1566,12 +1526,6 @@ export function reportDetails(storeRoot: string, jobId: string, details: JobDeta
   });
 }
 
-export function qdrantRetryDelayMs(attempt: number): number {
-  const a = attempt < 1 ? 1 : attempt;
-  const delay = 1000 * 2 ** Math.min(a - 1, 30);
-  return Math.min(delay, 5 * 60_000);
-}
-
 export function completeJob(storeRoot: string, job: Job, err: Error | undefined): void {
   updateQueue(storeRoot, completeMutation(job, err));
 }
@@ -1596,28 +1550,13 @@ function isCancelError(err: Error): boolean {
 function completeMutation(job: Job, err: Error | undefined): (state: QueueState) => void {
   return (state) => {
     let finalJob: Job = job;
-    let queuedCurrent: Job | undefined;
     const jobs: Job[] = [];
     for (const queued of state.jobs) {
       if (queued.id !== job.id) {
         jobs.push(queued);
         continue;
       }
-      queuedCurrent = queued;
       finalJob = { ...queued };
-    }
-    const hasSuccessor =
-      queuedCurrent !== undefined &&
-      job.intent &&
-      queuedCurrent.intent &&
-      queuedCurrent.intent.generation > job.intent.generation;
-    if (queuedCurrent && hasSuccessor) {
-      const copy: Job = { ...queuedCurrent };
-      copy.startedAt = null;
-      copy.attempts = 0;
-      copy.lastError = "";
-      copy.runAfter = nowString();
-      jobs.push(copy);
     }
     state.jobs = jobs;
     const startedAt = finalJob.startedAt ? finalJob.startedAt : finalJob.requestedAt;
@@ -1634,33 +1573,6 @@ function completeMutation(job: Job, err: Error | undefined): (state: QueueState)
     if (finalJob.target) result.target = finalJob.target;
     if (err) result.error = err.message;
     if (err && isCancelError(err)) result.cancelled = true;
-    if (finalJob.kind === JOB_QDRANT_RECONCILE && err && isQdrantOwnershipMismatch(err.message)) {
-      // The project moved: no retry and no dead letter can fix it, only a rebuild. The job is
-      // parked (dropped; the rebuild reads every source again) and the Activity list keeps ONE
-      // result carrying the fix instead of one failure per edited file.
-      result.retryable = false;
-      state.recent = (state.recent ?? []).filter((r) => r.error !== err.message);
-    } else if (finalJob.kind === JOB_QDRANT_RECONCILE && err) {
-      result.retryable = true;
-      if ((finalJob.attempts ?? 0) >= QDRANT_RETRY_LIMIT) {
-        result.deadLetter = true;
-        result.retryable = false;
-        const copy: Job = {
-          ...finalJob,
-          startedAt: null,
-          lastError: err.message,
-          deadLetter: true,
-        };
-        copy.runAfter = nowString(Date.now() + 24 * 3_600_000);
-        jobs.push(copy);
-        state.jobs = jobs;
-      } else if (!hasSuccessor) {
-        const copy: Job = { ...finalJob, startedAt: null, lastError: err.message };
-        copy.runAfter = nowString(Date.now() + qdrantRetryDelayMs(finalJob.attempts ?? 0));
-        jobs.push(copy);
-        state.jobs = jobs;
-      }
-    }
     if (finalJob.details) result.details = finalJob.details;
     else if (finalJob.phase || (finalJob.processed ?? 0) > 0) {
       result.details = {
@@ -1676,7 +1588,7 @@ function completeMutation(job: Job, err: Error | undefined): (state: QueueState)
 // --- dead letters -------------------------------------------------------------------------------
 
 export function isReleasableDeadLetter(job: Job): boolean {
-  return job.kind === JOB_QDRANT_RECONCILE && job.deadLetter === true;
+  return job.deadLetter === true;
 }
 
 function releaseDeadLetter(job: Job, now: string): void {
@@ -1686,32 +1598,12 @@ function releaseDeadLetter(job: Job, now: string): void {
   job.runAfter = now;
 }
 
-/**
- * Drops the dead letters (and parked results) left by an ownership mismatch. Called once a rebuild
- * has taken the pointer over: those jobs described changes the rebuild has just indexed, so they
- * must not be retried and must not keep showing as failures. Returns how many it dropped.
- */
-export function clearOwnershipMismatchJobs(storeRoot: string): number {
-  let dropped = 0;
-  updateQueue(storeRoot, (state) => {
-    const keep = state.jobs.filter(
-      (j) => !(j.deadLetter && isQdrantOwnershipMismatch(j.lastError)),
-    );
-    dropped = state.jobs.length - keep.length;
-    state.jobs = keep;
-    const recent = (state.recent ?? []).filter((r) => !isQdrantOwnershipMismatch(r.error));
-    dropped += (state.recent ?? []).length - recent.length;
-    state.recent = recent;
-  });
-  return dropped;
-}
-
 export function retryJob(storeRoot: string, jobId: string): Job {
   let retried: Job | undefined;
   updateQueue(storeRoot, (state) => {
     const job = state.jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`job ${jobId} not found`);
-    if (!isReleasableDeadLetter(job)) throw new Error(`job ${jobId} is not a qdrant dead letter`);
+    if (!isReleasableDeadLetter(job)) throw new Error(`job ${jobId} is not a dead letter`);
     releaseDeadLetter(job, nowString());
     retried = { ...job };
   });
@@ -2589,6 +2481,17 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
         }
         missingRoots = new Set(projects.filter(projectRootMissing));
         pruneQueueScanCache(projects);
+        const maxRss = daemonMaxRssBytes();
+        if (
+          running === undefined &&
+          opts.busy?.() !== true &&
+          maxRss > 0 &&
+          currentRssBytes() > Math.round(maxRss * 1.25)
+        ) {
+          triggerFullGc(tickNow);
+        } else {
+          triggerDeferredGc(tickNow);
+        }
       }
       // A root that came back (a drive remounted) is picked up on this tick, not at housekeeping.
       for (const p of [...missingRoots]) if (!projectRootMissing(p)) missingRoots.delete(p);
@@ -2730,24 +2633,38 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
         !keepAlive &&
         opts.busy?.() !== true
       ) {
+        const maxRss = daemonMaxRssBytes();
+        const rssNow = maxRss > 0 ? currentRssBytes() : 0;
+        const rssExceeded = shouldRecycleIdleDaemon(rssNow, maxRss);
         if (idleSince === 0) idleSince = Date.now();
-        else if (Date.now() - idleSince >= idleTimeoutMs()) {
-          // Stop advertising first, then look once more: a proxy that connected a moment ago
-          // keeps the daemon (re-register and listen again); otherwise nobody is sent to a
-          // daemon that is leaving.
-          await opts.retire?.();
-          unregisterDaemon(VERSION);
-          releaseRunner();
-          if (!opts.busy?.()) return;
-          try {
-            registerDaemon(VERSION);
-          } catch {
-            return; // a replacement of this version started meanwhile: leave it the field
+        if (rssExceeded || Date.now() - idleSince >= idleTimeoutMs()) {
+          if (rssExceeded) {
+            triggerFullGc();
           }
-          isRunner = claimRunner(VERSION);
-          if (isRunner) takeRunnerFiles();
-          await opts.reopen?.();
-          idleSince = 0;
+          const postGcRss = rssExceeded ? currentRssBytes() : rssNow;
+          if (!rssExceeded || shouldRecycleIdleDaemon(postGcRss, maxRss)) {
+            if (rssExceeded) {
+              goLogf(
+                `[runtime] idle rss ${Math.round(postGcRss / (1024 * 1024))}MB exceeds cap ${Math.round(maxRss / (1024 * 1024))}MB; recycling daemon`,
+              );
+            }
+            // Stop advertising first, then look once more: a proxy that connected a moment ago
+            // keeps the daemon (re-register and listen again); otherwise nobody is sent to a
+            // daemon that is leaving.
+            await opts.retire?.();
+            unregisterDaemon(VERSION);
+            releaseRunner();
+            if (!opts.busy?.()) return;
+            try {
+              registerDaemon(VERSION);
+            } catch {
+              return; // a replacement of this version started meanwhile: leave it the field
+            }
+            isRunner = claimRunner(VERSION);
+            if (isRunner) takeRunnerFiles();
+            await opts.reopen?.();
+            idleSince = 0;
+          }
         }
       } else {
         idleSince = 0;
@@ -2792,6 +2709,7 @@ export async function runDaemon(signal: AbortSignal, opts: DaemonOptions): Promi
           if (hasJobListeners()) observeJobs(scanned);
           running = undefined;
           cooldownUntil = Date.now() + jobGapMs(Date.now() - current.startedMs);
+          triggerDeferredGc();
         }
       } else {
         await tick;

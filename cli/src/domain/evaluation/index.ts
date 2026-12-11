@@ -11,7 +11,6 @@ import type { ContextItem, RetrievalResponse } from "../../models/search.ts";
 import { goFsError } from "../../platform/goerror.ts";
 import { GoJsonError, scanFirstValue } from "../../server/gojson.ts";
 import { readFileRetrying, renameRetrying } from "../../storage/core/fs-retry.ts";
-import { D2_MODELS } from "../../storage/stores/embedding-registry-defaults.ts";
 import { formatFloat } from "../codegen/gofmt.ts";
 import { CANONICAL_BASELINE_JSON, CANONICAL_FIXTURE_JSON } from "./canonical-data.ts";
 
@@ -1380,9 +1379,7 @@ export function writeEvaluationBaseline(path: string, text: string): void {
   }
 }
 
-/** PinnedSemanticRuntimeID: the D2 default model. */
+/** Default semantic runtime identity for evaluation baselines. */
 export function pinnedSemanticRuntimeId(): string {
-  const m = D2_MODELS.find((d) => d.default);
-  if (!m) throw new Error("search: no default model in the D2 registry");
-  return `ollama/${m.id}@${m.model.dimensions}`;
+  return "api/sqlite";
 }

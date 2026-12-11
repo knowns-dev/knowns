@@ -60,22 +60,11 @@ async function testProviderConnectivity(apiBase: string, apiKey: string): Promis
 async function runAdd(ctx: CommandContext): Promise<void> {
   const m = await settingsStore();
   const { store, settings } = loadSettings(m);
-  let id = ctx.flags.string("id");
+  const id = ctx.flags.string("id");
   let name = ctx.flags.string("name");
-  let apiBase = ctx.flags.string("api-base");
+  const apiBase = ctx.flags.string("api-base");
   const apiKey = ctx.flags.string("api-key");
-  const { OllamaDetector, OLLAMA_DEFAULT_BASE } = await import("../../search/ollama.ts");
 
-  if (id === "" && apiBase === "") {
-    const detected = await new OllamaDetector(OLLAMA_DEFAULT_BASE).isRunning();
-    if (!detected.running) {
-      throw new Error(`no --api-base provided and Ollama not detected at ${OLLAMA_DEFAULT_BASE}`);
-    }
-    ctx.print(`✓ Detected Ollama ${detected.version} at ${OLLAMA_DEFAULT_BASE}\n`);
-    id = "ollama";
-    name = "Ollama Local";
-    apiBase = `${OLLAMA_DEFAULT_BASE}/v1`;
-  }
   if (id === "") throw new Error("--id is required");
   if (apiBase === "") throw new Error("--api-base is required");
   if (name === "") name = id;
@@ -97,22 +86,6 @@ async function runAdd(ctx: CommandContext): Promise<void> {
   }
   ctx.print(`✓ Provider ${q(id)} registered\n`);
   ctx.print(`  API Base: ${apiBase}\n`);
-
-  if (apiBase.includes("11434") || name.toLowerCase().includes("ollama")) {
-    const ollamaBase = apiBase.endsWith("/v1") ? apiBase.slice(0, -3) : apiBase;
-    let models: Awaited<ReturnType<InstanceType<typeof OllamaDetector>["listEmbeddingModels"]>> =
-      [];
-    try {
-      models = await new OllamaDetector(ollamaBase).listEmbeddingModels();
-    } catch {
-      models = [];
-    }
-    if (models.length > 0) {
-      ctx.print("\n  Available embedding models:\n");
-      for (const model of models) ctx.print(`    • ${model.shortName} (${model.dimensions}d)\n`);
-      ctx.print("\n  Select one: knowns config set settings.semanticSearch.model <name>\n");
-    }
-  }
 }
 
 async function runList(ctx: CommandContext): Promise<void> {
@@ -121,7 +94,7 @@ async function runList(ctx: CommandContext): Promise<void> {
   const ids = Object.keys(settings.providers);
   if (ids.length === 0) {
     ctx.print("No providers registered.\n");
-    ctx.print("  Add one: knowns provider add --id ollama --api-base http://localhost:11434/v1\n");
+    ctx.print("  Add one: knowns provider add --id openai --api-base https://api.openai.com/v1\n");
     return;
   }
   let out = `Embedding Providers\n${"─".repeat(50)}\n`;
@@ -206,14 +179,14 @@ export default defineCommand({
       short: "Register a new embedding provider",
       long: "Register an OpenAI-compatible embedding API provider. Tests connectivity before saving.",
       flags: [
-        { type: "string", name: "id", usage: "Provider ID (e.g., ollama, openai)" },
+        { type: "string", name: "id", usage: "Provider ID (e.g., openai, openrouter)" },
         { type: "string", name: "name", usage: "Display name" },
         {
           type: "string",
           name: "api-base",
-          usage: "API base URL (e.g., http://localhost:11434/v1)",
+          usage: "API base URL (e.g., https://api.openai.com/v1)",
         },
-        { type: "string", name: "api-key", usage: "API key (optional for local providers)" },
+        { type: "string", name: "api-key", usage: "API key (optional for local endpoints)" },
       ],
       run: runAdd,
     }),

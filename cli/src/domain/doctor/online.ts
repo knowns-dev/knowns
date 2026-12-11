@@ -2,10 +2,7 @@
 // doctor invocation, every probe is bounded, and an unreachable network is a warning so offline
 // and air-gapped runs stay usable.
 import { join } from "node:path";
-import {
-  OllamaState,
-  ollamaStateGuidance,
-} from "../../storage/stores/embedding-registry-defaults.ts";
+import { resolveApiKey } from "../../search/config.ts";
 import {
   EmbeddingSettingsStore,
   getModel,
@@ -20,8 +17,6 @@ import type { Checker, CheckOutcome, Evidence } from "./model.ts";
 
 export const DEFAULT_VERSION_ENDPOINT = "https://registry.npmjs.org/knowns/latest";
 const ONLINE_CHECK_TIMEOUT_MS = 3000;
-/** Bounds the /api/tags round trip well inside the runner's 2s default budget (NFR-5, AC-20). */
-const OLLAMA_PROBE_TIMEOUT_MS = 1000;
 const CLIENT_TIMEOUT_MS = 2500;
 
 export interface ProviderTarget {
@@ -52,20 +47,42 @@ export function defaultOnlineDeps(
     loadProvider: () => {
       if (!project) return undefined;
       const semantic = project.storage.config.load().settings.semanticSearch;
-      if (!semantic?.enabled || (semantic.provider !== "api" && semantic.provider !== "ollama")) {
+      if (!semantic?.enabled || (semantic.model ?? "").trim() === "") {
         return undefined;
       }
       const settings = new EmbeddingSettingsStore(
         join(userHomeDir(env), ".knowns", "settings.json"),
       ).load();
-      const model = getModel(settings, semantic.model);
-      const provider = getProvider(settings, model.provider);
+      const inlineBase = (semantic.apiBase ?? "").trim();
+      let regModel: ReturnType<typeof getModel> | undefined;
+      try {
+        regModel = getModel(settings, semantic.model);
+      } catch {
+        regModel = undefined;
+      }
+      if (regModel) {
+        const provider = getProvider(settings, regModel.provider);
+        const apiBase = inlineBase || providerWithDefaults(provider).apiBase;
+        return {
+          id: regModel.provider,
+          kind: semantic.provider || "api",
+          model: regModel.model,
+          apiBase,
+          apiKey: resolveApiKey(semantic.apiKey || provider.apiKey, env),
+        };
+      }
+      const fallbackProvider =
+        settings.providers[semantic.provider || "api"] ?? settings.providers.api;
+      const apiBase = inlineBase || (fallbackProvider?.apiBase ?? "").trim();
+      if (apiBase === "") {
+        throw new Error(`embedding model "${semantic.model}" is missing provider configuration`);
+      }
       return {
-        id: model.provider,
-        kind: semantic.provider,
-        model: model.model,
-        apiBase: providerWithDefaults(provider).apiBase,
-        apiKey: provider.apiKey ?? "",
+        id: semantic.provider || "api",
+        kind: semantic.provider || "api",
+        model: semantic.model,
+        apiBase,
+        apiKey: resolveApiKey(semantic.apiKey || fallbackProvider?.apiKey, env),
       };
     },
   };
@@ -150,97 +167,6 @@ const providerWarning = (
   status: "warn",
 });
 
-function ollamaGuidanceResult(
-  state: OllamaState,
-  target: ProviderTarget,
-  evidence: Evidence,
-): CheckOutcome {
-  const g = ollamaStateGuidance(state, target.model);
-  const summary =
-    state === OllamaState.NotInstalled
-      ? "Ollama is not installed"
-      : state === OllamaState.NotRunning
-        ? "Ollama is not serving the configured endpoint"
-        : state === OllamaState.ModelMissing
-          ? "Configured Ollama model is not pulled"
-          : "Ollama state could not be determined";
-  return {
-    status: "warn",
-    summary,
-    evidence,
-    remediation: { description: g.description, command: g.command },
-  };
-}
-
-const canonicalTag = (name: string): string =>
-  name.includes(":") ? name.replace(/:latest$/, "") : name;
-function ollamaModelMatches(served: string, configured: string): boolean {
-  const s = served.trim().toLowerCase();
-  const c = configured.trim().toLowerCase();
-  return s !== "" && c !== "" && canonicalTag(s) === canonicalTag(c);
-}
-
-async function ollamaEndpointResult(
-  deps: OnlineDeps,
-  target: ProviderTarget,
-  base: URL,
-  signal: AbortSignal,
-): Promise<CheckOutcome> {
-  if (deps.lookPath("ollama") === undefined) {
-    return ollamaGuidanceResult(OllamaState.NotInstalled, target, {
-      provider: "ollama",
-      model: target.model,
-      installed: false,
-    });
-  }
-  const endpoint = `${base.protocol}//${base.host}/api/tags`;
-  const r = await request(deps, endpoint, { method: "GET" }, OLLAMA_PROBE_TIMEOUT_MS, signal);
-  if ("code" in r) {
-    return ollamaGuidanceResult(OllamaState.NotRunning, target, {
-      provider: "ollama",
-      model: target.model,
-      installed: true,
-      reachable: false,
-      errorCode: r.code,
-    });
-  }
-  const resp = r.res;
-  if (resp.status !== 200) {
-    return providerWarning(
-      target.id,
-      "Ollama returned an unexpected response",
-      "provider_unexpected_status",
-      resp.status,
-    );
-  }
-  let tags: { models?: Array<{ name?: string }> | null };
-  try {
-    tags = (await resp.json()) as typeof tags;
-  } catch {
-    return providerWarning(
-      target.id,
-      "Ollama returned an invalid model listing",
-      "provider_invalid_response",
-      resp.status,
-    );
-  }
-  for (const m of tags.models ?? []) {
-    if (ollamaModelMatches(m.name ?? "", target.model)) {
-      return {
-        status: "pass",
-        summary: ollamaStateGuidance(OllamaState.Ready, target.model).description,
-        evidence: { provider: "ollama", model: target.model, pulled: true, reachable: true },
-      };
-    }
-  }
-  return ollamaGuidanceResult(OllamaState.ModelMissing, target, {
-    provider: "ollama",
-    model: target.model,
-    pulled: false,
-    reachable: true,
-  });
-}
-
 function parseHttpUrl(raw: string): URL | undefined {
   let u: URL;
   try {
@@ -291,12 +217,12 @@ export function onlineCheckers(deps: OnlineDeps): Checker[] {
             0,
           );
         }
-        if (target.kind === "ollama") return ollamaEndpointResult(deps, target, base, signal);
 
         const probe = new URL(base.toString());
         probe.search = "";
         probe.hash = "";
-        probe.pathname = `${probe.pathname.replace(/\/+$/, "")}/embeddings`;
+        const cleanPath = probe.pathname.replace(/\/+$/, "");
+        probe.pathname = cleanPath.endsWith("/embeddings") ? cleanPath : `${cleanPath}/embeddings`;
         const headers: Record<string, string> = {};
         if (target.apiKey !== "") headers.Authorization = `Bearer ${target.apiKey}`;
         const r = await request(

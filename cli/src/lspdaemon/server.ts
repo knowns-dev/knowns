@@ -392,25 +392,27 @@ export class Server {
 
 // ---- project manager construction (newProjectManager / projectStore) ----
 
-/** The knowledge root of the project whose code lives at root, following a store link. */
-async function projectKnowledgeRoot(root: string): Promise<string> {
+/**
+ * The Store of the project whose code lives at root, following a store link or a git worktree's
+ * main checkout. The LSP daemon is keyed by the code root, so the code root stays `root`.
+ */
+async function projectStoreForCodeRoot(root: string) {
+  const { Store } = await import("../storage/core/store.ts");
   try {
     const { locateProjectAt } = await import("../storage/core/project-location.ts");
-    return locateProjectAt(root).knowledgeRoot;
+    return new Store(locateProjectAt(root).knowledgeRoot, root);
   } catch {
-    return join(root, ".knowns");
+    return Store.open(join(root, ".knowns"));
   }
 }
 
 export async function loadProjectLspConfig(root: string) {
-  const knowledgeRoot = await projectKnowledgeRoot(root);
-  const { Store } = await import("../storage/core/store.ts");
-  const { inStoresDir } = await import("../storage/core/project-location.ts");
+  const { configCodeRoot, inStoresDir } = await import("../storage/core/project-location.ts");
   const { ConfigStore } = await import("../storage/stores/config-store.ts");
-  const store = Store.open(knowledgeRoot);
+  const store = await projectStoreForCodeRoot(root);
   const project = new ConfigStore(
     store.root,
-    inStoresDir(store.root) ? store.projectRoot : undefined,
+    inStoresDir(store.root) ? configCodeRoot(store) : undefined,
   ).load();
   let defaults: { settings?: unknown } | undefined;
   try {

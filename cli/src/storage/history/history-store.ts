@@ -25,7 +25,12 @@ import type {
   TaskVersionHistory,
 } from "../../models/version.ts";
 import { readFileRetrying, renameRetrying, truncateRetrying } from "../core/fs-retry.ts";
-import { type LockOptions, safeHistoryId, withHistoryEntityLock } from "../core/locks.ts";
+import {
+  historyEntityLockPath,
+  type LockOptions,
+  safeHistoryId,
+  withHistoryEntityLock,
+} from "../core/locks.ts";
 import { goJsonStringify } from "../core/util.ts";
 import {
   applyDocChangesToState,
@@ -269,11 +274,7 @@ export class HistoryStore {
 
   lockPath(entityType: string, entityId: string): string {
     if (!validHistoryEntityType(entityType)) return "";
-    return join(
-      this.historyRoot(),
-      "locks",
-      `${entityType.toLowerCase()}-${safeHistoryId(entityId)}.lock`,
-    );
+    return historyEntityLockPath(this.root, entityType.toLowerCase() as "task" | "doc", entityId);
   }
 
   hasHistory(entityType: string, entityId: string): boolean {

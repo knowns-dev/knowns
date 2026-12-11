@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Brain, FileCode, FileText, GitBranch } from "lucide-react";
-import { resolveReference, type SemanticResolution } from "../../api/client";
+import { getCachedReference, resolveReference, type SemanticResolution } from "../../api/client";
 import { navigateTo } from "../../lib/navigation";
 import {
   STATUS_STYLES,
@@ -49,11 +49,22 @@ function unresolvedDisplay(rawRef: string): string {
 }
 
 export function SemanticReferenceBadge({ rawRef, onDocLinkClick, onTaskLinkClick }: SemanticReferenceBadgeProps) {
-  const [resolution, setResolution] = useState<SemanticResolution | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  const initialCached = getCachedReference(rawRef);
+  const [resolution, setResolution] = useState<SemanticResolution | null>(initialCached);
+  const [loading, setLoading] = useState(initialCached === null);
+  const [notFound, setNotFound] = useState(
+    initialCached !== null ? !initialCached.found || !initialCached.entity : false,
+  );
 
   useEffect(() => {
+    const cached = getCachedReference(rawRef);
+    if (cached) {
+      setResolution(cached);
+      setNotFound(!cached.found || !cached.entity);
+      setLoading(false);
+      return;
+    }
+
     let cancelled = false;
     setLoading(true);
 

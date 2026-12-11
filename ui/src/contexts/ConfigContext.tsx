@@ -43,8 +43,10 @@ export interface Config {
 	platforms?: string[];
 	semanticSearch?: {
 		enabled?: boolean;
-		model?: string;
 		provider?: string;
+		apiBase?: string;
+		apiKey?: string;
+		model?: string;
 		dimensions?: number;
 		maxTokens?: number;
 	};

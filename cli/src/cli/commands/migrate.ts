@@ -6,22 +6,18 @@ import { getStoreErr } from "../core/helpers.ts";
 import { renderCmd, renderHint, renderSuccess, StyleBold } from "../core/plainoutput.ts";
 
 async function printPostMigrationSteps(ctx: CommandContext, heading: string): Promise<void> {
-  const { recommendedModels, OLLAMA_INSTALL_URL, OLLAMA_GUIDANCE_DOCS_URL } = await import(
+  const { SEMANTIC_GUIDANCE_DOCS_URL } = await import(
     "../../storage/stores/embedding-registry-defaults.ts"
   );
-  let pull = "";
-  for (const m of recommendedModels()) {
-    if (m.default) {
-      pull = m.pullCommand;
-      break;
-    }
-    if (pull === "") pull = m.pullCommand;
-  }
   ctx.print(`${StyleBold.render(heading)}\n`);
-  ctx.print(`  1. Install Ollama: ${OLLAMA_INSTALL_URL}\n`);
-  ctx.print(`  2. Pull the model: ${pull}\n`);
-  ctx.print(`  3. Reindex: ${renderCmd("knowns search index --wait")}\n`);
-  ctx.print(`${renderHint(`  Read more: ${OLLAMA_GUIDANCE_DOCS_URL}`)}\n`);
+  ctx.print(
+    `  1. Optional semantic search: configure an OpenAI-compatible provider with ${renderCmd("knowns provider add --id api --api-base <url>")}\n`,
+  );
+  ctx.print(`  2. Rebuild the local SQLite index: ${renderCmd("knowns search --reindex")}\n`);
+  ctx.print(
+    `  3. Optional: reclaim disk space from legacy Qdrant/model caches & old locks with ${renderCmd("knowns clean --all --apply")}\n`,
+  );
+  ctx.print(`${renderHint(`  Read more: ${SEMANTIC_GUIDANCE_DOCS_URL}`)}\n`);
 }
 
 export default defineCommand({

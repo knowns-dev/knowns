@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { Button } from "@/ui/components/ui/knowns/button";
 import { Select } from "@/ui/components/ui/knowns/select";
 import { Switch } from "@/ui/components/ui/knowns/switch";
@@ -7,6 +7,8 @@ import { Textarea } from "@/ui/components/ui/knowns/textarea";
 import { SettingsRow, SettingsSection } from "@/ui/components/ui/knowns/blocks/settings/settings-layout";
 import { toast } from "@/ui/components/ui/sonner";
 import DecisionMigrationTool from "@/ui/components/organisms/DecisionMigrationTool";
+import { useUiMode } from "@/ui/contexts/UiModeContext";
+import { SearchCodeSection } from "./SearchCodeSection";
 import { editableConfig, type ConfigDraft } from "./useConfigDraft";
 import type { Config } from "@/ui/contexts/ConfigContext";
 
@@ -26,6 +28,8 @@ const PLATFORM_OPTIONS = [
 
 export function AdvancedSection({ draft }: { draft: ConfigDraft }) {
 	const { config, update, updateConfig, setConfig } = draft;
+	const { isSimpleMode } = useUiMode();
+	const [showOptionalCapabilities, setShowOptionalCapabilities] = useState(false);
 	const [jsonText, setJsonText] = useState("");
 	const [jsonError, setJsonError] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
@@ -56,6 +60,39 @@ export function AdvancedSection({ draft }: { draft: ConfigDraft }) {
 
 	return (
 		<>
+			{isSimpleMode && (
+				<SettingsSection
+					id="settings-optional-capabilities"
+					title="Semantic Search & Code Intelligence"
+					description="Optional RAG semantic search and LSP integrations. Knowns works out of the box with fast local keyword and graph search."
+					actions={
+						<Button
+							size="sm"
+							variant="secondary"
+							aria-expanded={showOptionalCapabilities}
+							iconRight={
+								<ChevronDown
+									className={`transition-transform duration-(--kn-dur-fast) ease-(--kn-ease-out) ${showOptionalCapabilities ? "rotate-180" : ""}`}
+								/>
+							}
+							onClick={() => setShowOptionalCapabilities((open) => !open)}
+						>
+							{showOptionalCapabilities ? "Hide options" : "Configure"}
+						</Button>
+					}
+				>
+					{showOptionalCapabilities ? (
+						<div className="mt-4 space-y-4 border-t border-border/60 pt-4">
+							<SearchCodeSection draft={draft} />
+						</div>
+					) : (
+						<p className="text-[13px] text-muted-foreground">
+							Keyword BM25 and graph search work immediately with no extra services required. Expand Configure if you want to enable optional RAG semantic search or language servers.
+						</p>
+					)}
+				</SettingsSection>
+			)}
+
 			<SettingsSection id="settings-git" title="Git tracking" description="How the .knowns directory interacts with git">
 				<SettingsRow label="Mode" htmlFor="settings-git-mode">
 					<Select

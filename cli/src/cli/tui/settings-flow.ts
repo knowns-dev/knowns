@@ -14,13 +14,7 @@ import {
   type SkillsScope,
 } from "../../models/config.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
-import type { OllamaDetector } from "../../search/ollama.ts";
 import type { ConfigStore } from "../../storage/stores/config-store.ts";
-import {
-  D2_DEFAULT_MODEL_ID,
-  OllamaState,
-  ollamaStateGuidance,
-} from "../../storage/stores/embedding-registry-defaults.ts";
 import {
   EmbeddingSettingsStore,
   getProvider,
@@ -41,7 +35,6 @@ export interface SettingsDeps {
   env: Env;
   cwd: string;
   /** Test seams. */
-  detector?: () => Pick<OllamaDetector, "isRunning" | "listEmbeddingModels">;
   fetchFn?: typeof fetch;
 }
 
@@ -67,15 +60,12 @@ async function ask<T>(run: () => Promise<T>): Promise<T | undefined> {
 }
 
 function semanticProviderOptions() {
-  return [
-    { label: "Ollama (local API)", value: "ollama" },
-    { label: "API (OpenAI-compatible)", value: "api" },
-  ];
+  return [{ label: "API (OpenAI-compatible)", value: "api" }];
 }
 
-/** normalizedSemanticProvider: "" and the legacy "local" are Ollama. */
+/** normalizedSemanticProvider: "" and legacy "local" normalize to "api". */
 export function normalizedSemanticProvider(provider: string): string {
-  return provider === "" || provider === "local" ? "ollama" : provider;
+  return provider === "" || provider === "local" ? "api" : provider;
 }
 
 const asObject = (v: unknown): Record<string, unknown> | undefined =>
@@ -226,8 +216,8 @@ export async function configureSemanticDefaults(
 ): Promise<void> {
   const ss = asObject(settings.semanticSearch);
   let enabled = ss?.enabled === true;
-  let provider = "ollama";
-  let model = D2_DEFAULT_MODEL_ID;
+  let provider = "api";
+  let model = "";
   if (ss) {
     if (typeof ss.provider === "string" && ss.provider !== "") provider = ss.provider;
     if (typeof ss.model === "string" && ss.model !== "") model = ss.model;
@@ -296,7 +286,7 @@ async function toggleEmbedding(
 ): Promise<void> {
   let enabled = embeddingEnabled.value;
   let model = "";
-  let provider = "ollama";
+  let provider = "api";
   const ss = project.settings.semanticSearch;
   if (ss) {
     model = ss.model ?? "";
@@ -307,91 +297,27 @@ async function toggleEmbedding(
   const on = await ask(() =>
     d.prompter.confirm({
       title: "Enable Semantic Search",
-      description: "Embedding-based search for docs and code",
+      description: "Opt-in OpenAI-compatible embedding API with local SQLite vector index",
       value: enabled,
     }),
   );
   if (on === undefined) return;
   enabled = on;
-  if (enabled) {
-    const p = await ask(() =>
-      d.prompter.select({ title: "Provider", options: semanticProviderOptions(), value: provider }),
-    );
-    if (p === undefined) return;
-    provider = p;
-  }
 
   if (!enabled) {
     embeddingEnabled.value = false;
     try {
       config.set("settings.semanticSearch.enabled", false);
     } catch {
-      // Go ignores the error.
+      // ignore
     }
     return;
   }
 
+  provider = "api";
   const store = new EmbeddingSettingsStore(join(userHomeDir(d.env), ".knowns", "settings.json"));
 
-  if (provider === "ollama") {
-    const { OllamaDetector, OLLAMA_DEFAULT_BASE } = await import("../../search/ollama.ts");
-    const detector = d.detector?.() ?? new OllamaDetector(OLLAMA_DEFAULT_BASE);
-    const { running, version } = await detector.isRunning();
-    if (!running) {
-      dim(d, `  Ollama not detected at ${OLLAMA_DEFAULT_BASE}`);
-      dim(d, "  Start Ollama first, then retry.");
-      return;
-    }
-    dim(d, `  Ollama ${version} detected`);
-    let embModels: Awaited<ReturnType<OllamaDetector["listEmbeddingModels"]>> = [];
-    try {
-      embModels = await detector.listEmbeddingModels();
-    } catch {
-      embModels = [];
-    }
-    if (embModels.length === 0) {
-      const guidance = ollamaStateGuidance(OllamaState.ModelMissing, "");
-      dim(d, "  No embedding models found in Ollama.");
-      dim(d, `  Pull one: ${guidance.command}`);
-      return;
-    }
-    const chosen = await ask(() =>
-      d.prompter.select({
-        title: "Select Embedding Model",
-        options: embModels.map((m) => ({
-          label: `${m.name} (${m.dimensions}d)`,
-          value: m.name,
-        })),
-        value: model,
-      }),
-    );
-    if (chosen === undefined) return;
-    model = chosen;
-    provider = "ollama";
-    for (const [k, v] of [
-      ["settings.semanticSearch.enabled", true],
-      ["settings.semanticSearch.provider", provider],
-      ["settings.semanticSearch.model", model],
-    ] as const) {
-      try {
-        config.set(k, v);
-      } catch {
-        // Go ignores the error.
-      }
-    }
-    embeddingEnabled.value = true;
-    try {
-      const embSettings = store.load();
-      const dims = embModels.find((m) => m.name === model)?.dimensions ?? 0;
-      embSettings.models[model] = { provider: "ollama", model, dimensions: dims };
-      store.save(embSettings);
-    } catch {
-      // Go ignores the error.
-    }
-    return;
-  }
-
-  // Generic API provider: retry until the endpoint answers.
+  // OpenAI-compatible API provider: retry until the endpoint answers.
   let apiBase = "";
   let apiKey = "";
   let embSettings: ReturnType<EmbeddingSettingsStore["load"]> | undefined;

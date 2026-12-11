@@ -3,6 +3,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { ConfigProvider } from "./contexts/ConfigContext";
 import { UserProvider } from "./contexts/UserContext";
 import { UIPreferencesProvider } from "./contexts/UIPreferencesContext";
+import { UiModeProvider } from "./contexts/UiModeContext";
 import { SSEProvider } from "./contexts/SSEContext";
 import { OperationsProvider } from "./contexts/OperationsContext";
 import { ServerUpdateNotice } from "./components/organisms/ServerUpdateNotice";
@@ -41,17 +42,19 @@ export default function App() {
 				<ConfigProvider>
 					<UserProvider>
 						<UIPreferencesProvider>
-							<SSEProvider>
-								<OperationsProvider>
-									<TimeTrackerProvider>
-										<GlobalTaskProvider>
-											<RouterProvider router={router} />
-											<ServerUpdateNotice />
-											{import.meta.env.DEV && <Agentation />}
-										</GlobalTaskProvider>
-									</TimeTrackerProvider>
-								</OperationsProvider>
-							</SSEProvider>
+							<UiModeProvider>
+								<SSEProvider>
+									<OperationsProvider>
+										<TimeTrackerProvider>
+											<GlobalTaskProvider>
+												<RouterProvider router={router} />
+												<ServerUpdateNotice />
+												{import.meta.env.DEV && <Agentation />}
+											</GlobalTaskProvider>
+										</TimeTrackerProvider>
+									</OperationsProvider>
+								</SSEProvider>
+							</UiModeProvider>
 						</UIPreferencesProvider>
 					</UserProvider>
 				</ConfigProvider>

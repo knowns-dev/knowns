@@ -18,8 +18,8 @@ import { recordDetectedLanguages } from "../../domain/setup/lsp-config.ts";
 import { gitTrackingDefaults, type Project } from "../../models/config.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
 import { createStorage } from "../../storage/adapters.ts";
-import { Store } from "../../storage/core/index.ts";
-import { OLLAMA_GUIDANCE_DOCS_URL } from "../../storage/stores/embedding-registry-defaults.ts";
+import { locateProjectAt, Store, WORKTREE_SHARE_ENV } from "../../storage/core/index.ts";
+import { SEMANTIC_GUIDANCE_DOCS_URL } from "../../storage/stores/embedding-registry-defaults.ts";
 import { EmbeddingSettingsStore } from "../../storage/stores/embedding-settings-store.ts";
 import { maximumNArgs } from "../core/args.ts";
 import { defineCommand } from "../core/define.ts";
@@ -86,6 +86,19 @@ Creates a .knowns/ directory with the required structure and a default config.js
 
     const cwd = ctx.cwd;
     const root = join(cwd, ".knowns");
+    // A git worktree sharing its main checkout's project would get a .knowns that every later
+    // command ignores, so say where its knowledge lives instead.
+    try {
+      const loc = locateProjectAt(cwd);
+      if (loc.worktree) {
+        throw new Error(
+          `this git worktree already uses the project of its main checkout ${loc.worktree.mainCheckout} (knowledge in ${loc.knowledgeRoot}); there is nothing to initialize. Set ${WORKTREE_SHARE_ENV}=0 to give this worktree its own .knowns`,
+        );
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith("this git worktree already uses")) throw e;
+      // not a project yet: initialize below
+    }
     const hasGitRepo = isGitRepo(cwd);
     const hasGit = lookPath("git", ctx.env) !== undefined;
 
@@ -229,7 +242,7 @@ Creates a .knowns/ directory with the required structure and a default config.js
       });
     }
     if (taskLifecycleSeed) cfg.taskLifecycle = taskLifecycleSeed;
-    if (cfg.embeddingSource === "") cfg.embeddingSource = "ollama";
+    if (cfg.embeddingSource === "") cfg.embeddingSource = "api";
 
     const steps: InitStep[] = [];
     if (!hasGitRepo && hasGit) {
@@ -299,13 +312,6 @@ Creates a .knowns/ directory with the required structure and a default config.js
       throw new Error(`init failed: ${(e as Error).message}`);
     }
 
-    // Not in Go (rewrite spec D14, qdrant-setup-wizard D3): the wizard that enabled semantic search
-    // also finds a Qdrant for it. On a managed platform this stays lazy and asks nothing.
-    if (wizardRan && cfg.enableSemantic) {
-      const { setupQdrantAfterInit } = await import("./qdrant-setup.ts");
-      await setupQdrantAfterInit(ctx);
-    }
-
     ctx.print("\n");
     ctx.print(`${StyleTitle.render("Get started:")}\n`);
     ctx.print(`${StyleDim.render('  knowns task create "My first task"')}\n`);
@@ -328,7 +334,7 @@ Creates a .knowns/ directory with the required structure and a default config.js
       if (cfg.semanticGuidance.command !== "") {
         ctx.print(`${StyleDim.render(`  ${cfg.semanticGuidance.command}`)}\n`);
       }
-      ctx.print(`${StyleDim.render(`  Read more: ${OLLAMA_GUIDANCE_DOCS_URL}`)}\n`);
+      ctx.print(`${StyleDim.render(`  Read more: ${SEMANTIC_GUIDANCE_DOCS_URL}`)}\n`);
     }
     ctx.print("\n");
 

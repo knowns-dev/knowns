@@ -8,8 +8,30 @@ const ALLOWED_HEADERS = new Set([
   "authorization",
   "content-type",
   "x-csrf-token",
+  "x-knowns-project",
   "origin",
 ]);
+
+/** Exact WebView origins used by Tauri v2 on macOS (tauri://) and Windows (http(s)://tauri.localhost). */
+export const TAURI_ORIGINS = [
+  "tauri://localhost",
+  "http://tauri.localhost",
+  "https://tauri.localhost",
+] as const;
+
+const TAURI_ORIGIN_SET = new Set<string>(TAURI_ORIGINS);
+
+export interface TrustedOriginOptions {
+  desktopMode?: boolean;
+}
+
+export function isDesktopMode(): boolean {
+  return process.env.KNOWNS_DESKTOP_MODE === "1";
+}
+
+function isTrustedTauriOrigin(origin: string): boolean {
+  return TAURI_ORIGIN_SET.has(origin.toLowerCase());
+}
 
 export function isLoopbackHost(host: string): boolean {
   const h = host.replace(/^\[|\]$/g, "");
@@ -41,6 +63,7 @@ export function trustedOrigin(
   req: Request,
   allowPublicHost: () => boolean,
   allowedOrigins: readonly string[] = [],
+  opts?: TrustedOriginOptions,
 ): Response | undefined {
   const requestHost = requestHostOf(req.headers.get("host") ?? new URL(req.url).host);
   if (!isLoopbackHost(requestHost) && !allowPublicHost()) {
@@ -48,6 +71,10 @@ export function trustedOrigin(
   }
   const origin = req.headers.get("origin") ?? "";
   if (origin === "") return undefined;
+  const desktopMode = opts?.desktopMode ?? isDesktopMode();
+  if (desktopMode && isLoopbackHost(requestHost) && isTrustedTauriOrigin(origin)) {
+    return undefined;
+  }
   let u: URL;
   try {
     u = new URL(origin);

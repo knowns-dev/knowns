@@ -191,7 +191,7 @@ export function LspSettings({ draft }: { draft: ConfigDraft }) {
 					<Switch aria-label="Enable language servers" checked={config.lsp?.enabled ?? false} onCheckedChange={(checked) => update({ lsp: { ...(config.lsp || {}), enabled: checked } })} />
 				</SettingsRow>
 
-				<div className="mt-3 border-t pt-4">
+				<div className="mt-4 border-t border-border/60 pt-4">
 					{entries.length === 0 ? (
 						<div className="rounded-lg border bg-muted/20 py-6 text-center">
 							<Code2 className="mx-auto size-8 text-muted-foreground" aria-hidden />

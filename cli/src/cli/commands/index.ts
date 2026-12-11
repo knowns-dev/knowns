@@ -50,7 +50,6 @@ export const commandLoaders: Record<string, CommandLoader> = {
   "runtime-memory": { load: () => import("./runtime-memory.ts") },
   provider: { load: () => import("./provider.ts") },
   eval: { load: () => import("./eval.ts") },
-  qdrant: { load: () => import("./qdrant.ts") },
   migrate: { load: () => import("./migrate.ts") },
   doctor: { load: () => import("./doctor.ts") },
   update: { load: () => import("./update.ts") },
@@ -65,4 +64,16 @@ export const commandLoaders: Record<string, CommandLoader> = {
   audit: { load: () => import("./audit.ts") },
   "__lsp-daemon": { load: () => import("./lsp-daemon.ts"), short: "", hidden: true },
   __runtime: { load: () => import("./runtime-daemon.ts") },
+  // TS-only. Hidden so root help stays byte-identical to 0.34.1; the orphaned-knowledge warning
+  // names the command where it is needed.
+  worktree: {
+    load: () => import("./worktree.ts"),
+    short: "Manage knowledge of git worktrees that share the main checkout's project",
+    hidden: true,
+  },
+  clean: {
+    load: () => import("./clean.ts"),
+    short: "Clean up legacy Qdrant/model caches and orphaned lock or temp files",
+    hidden: true,
+  },
 };

@@ -16,24 +16,24 @@ describe("resolveSemanticSearch", () => {
     expect(resolveSemanticSearch(undefined)).toBeUndefined();
   });
 
-  test("legacy local resolves to ollama D2 default without mutating input", () => {
+  test("legacy local normalizes to api and drops huggingFaceId without mutating input", () => {
     const input = legacy();
     const r = resolveSemanticSearch(input);
     expect(r).toMatchObject({
       enabled: true,
-      provider: "ollama",
-      model: "qwen3-embedding:0.6b",
-      dimensions: 1024,
-      maxTokens: 32768,
+      provider: "api",
+      model: "multilingual-e5-small",
+      dimensions: 384,
+      maxTokens: 512,
     });
     expect(r?.huggingFaceId).toBeUndefined();
     expect(input).toEqual(legacy());
   });
 
-  test("omitted provider resolves like local", () => {
+  test("omitted provider stays unset without injecting ollama", () => {
     const r = resolveSemanticSearch({ model: "", dimensions: 384 });
-    expect(r?.provider).toBe("ollama");
-    expect(r?.dimensions).toBe(1024);
+    expect(r?.provider).toBeUndefined();
+    expect(r?.dimensions).toBe(384);
   });
 
   test("other providers are returned unchanged as a copy", () => {

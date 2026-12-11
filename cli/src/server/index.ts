@@ -1,7 +1,7 @@
 // internal/server/server.go: the HTTP server behind `knowns browser`. REST routes live in
 // ./routes, SSE in ./sse.ts, the embedded UI in ./static.ts. Nothing here is imported until a
 // command that serves HTTP runs, so `--version` startup is unaffected.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadRuntimeReadiness } from "../domain/readiness/index.ts";
 import { partialOf } from "../domain/tasklifecycle/errors.ts";
@@ -13,9 +13,10 @@ import { Manager } from "../storage/core/manager.ts";
 import type { Store } from "../storage/core/store.ts";
 import { Registry } from "../storage/stores/registry.ts";
 import { VERSION } from "../version.ts";
+import { HerdrCoreRunner, type WorkerPtySession, type WorkerRunner } from "../workers/index.ts";
 import { type App, type ServerOptions, storageFor } from "./app.ts";
 import { AuthManager, authRoutes } from "./auth.ts";
-import { applyCors, corsPreflight, trustedOrigin } from "./cors.ts";
+import { applyCors, corsPreflight, isDesktopMode, trustedOrigin } from "./cors.ts";
 import { fileDismissals } from "./dismissed-operations.ts";
 import { finishApiResponse } from "./encoding.ts";
 import { goEncode } from "./gojson.ts";
@@ -37,7 +38,9 @@ import { registerConfig } from "./routes/config.ts";
 import { registerDecisions } from "./routes/decisions.ts";
 import { registerDocs } from "./routes/docs.ts";
 import { registerEmbeddingModels, registerGraph } from "./routes/graph.ts";
+import { registerHub } from "./routes/hub.ts";
 import { registerImports } from "./routes/imports.ts";
+import { registerIntegrations } from "./routes/integrations.ts";
 import { registerMemories } from "./routes/memories.ts";
 import {
   registerAudit,
@@ -50,6 +53,7 @@ import { registerOperations } from "./routes/operations.ts";
 import { lifecycleService, registerTasks } from "./routes/tasks.ts";
 import { registerTemplates, registerValidate } from "./routes/templates.ts";
 import { registerTime } from "./routes/time.ts";
+import { registerWorkers } from "./routes/workers.ts";
 import { ServiceMonitor, type ServiceStatusLike } from "./service-monitor.ts";
 import { detectRuntimeServices, goDurationSeconds, registerRuntimeServices } from "./services.ts";
 import { SSEBroker } from "./sse.ts";
@@ -57,6 +61,43 @@ import { serveUi } from "./static.ts";
 import { registerTunnel, ServerTunnelManager } from "./tunnel.ts";
 
 export type { ServerOptions };
+
+interface WorkerPtyWsData {
+  workerId: string;
+  cols?: number;
+  rows?: number;
+  history?: number;
+  closed: boolean;
+  session?: WorkerPtySession;
+  pendingMessages: string[];
+}
+
+interface BunServerLike {
+  requestIP(req: Request): { address: string } | null;
+  upgrade?: (req: Request, opts: { data: WorkerPtyWsData }) => boolean;
+}
+
+function parseWorkerPtyPath(pathname: string): string | undefined {
+  const m = /^\/api\/workers\/([^/]+)\/pty$/.exec(pathname);
+  if (!m) return undefined;
+  try {
+    const id = decodeURIComponent(m[1] as string).trim();
+    return id !== "" ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePositiveInt(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function wsMessageToString(raw: string | Buffer | Uint8Array): string {
+  if (typeof raw === "string") return raw;
+  return new TextDecoder().decode(raw);
+}
 
 const SERVICE_STATUS_INTERVAL_MS = 7000;
 /** The service monitor runs only this long after a request that shows runtime or service status. */
@@ -71,6 +112,7 @@ export class Server {
   readonly manager: Manager;
   readonly registry: Registry | undefined;
   readonly tunnel: ServerTunnelManager;
+  readonly workerRunner: WorkerRunner;
   private lspManager: LspManager | undefined;
   private readonly router = new Router();
   private bun: ReturnType<typeof Bun.serve> | undefined;
@@ -80,6 +122,8 @@ export class Server {
   });
   private serviceMonitor: ServiceMonitor | undefined;
   private unsubStatus: (() => void) | undefined;
+  private workersCleanup: (() => void) | undefined;
+  private readonly activePtySockets = new Set<Bun.ServerWebSocket<WorkerPtyWsData>>();
   private readonly operations: OperationRegistry;
   private sweepTimer: ReturnType<typeof setTimeout> | undefined;
   private stopped = false;
@@ -93,6 +137,7 @@ export class Server {
   ) {
     this.auth = new AuthManager(opts.password ?? "");
     this.tunnel = new ServerTunnelManager(port);
+    this.workerRunner = opts.workerRunner ?? new HerdrCoreRunner();
     let registry: Registry | undefined;
     try {
       registry = new Registry();
@@ -132,6 +177,7 @@ export class Server {
     this.app = {
       sse: this.sse,
       operations: this.operations,
+      workerRunner: this.workerRunner,
       watchServices: () => this.watchServices(),
       auth: this.auth,
       manager: this.manager,
@@ -199,6 +245,9 @@ export class Server {
     registerSkills(r, app);
     registerAudit(r);
     registerWorkspaces(r, app);
+    registerHub(r, app);
+    registerIntegrations(r, app);
+    this.workersCleanup = registerWorkers(r, app).cleanup;
     if (this.lspManager) registerLsp(r, app, () => this.lspManager);
     registerTunnel(r, app, this.tunnel, () => this.auth.hasPassword());
 
@@ -208,24 +257,212 @@ export class Server {
   }
 
   /** The handler to install on a Bun listener. */
-  fetchHandler(): (
-    req: Request,
-    srv: { requestIP(req: Request): { address: string } | null },
-  ) => Promise<Response> {
-    return (req, srv) => this.handle(req, srv.requestIP(req)?.address ?? "");
+  fetchHandler(): (req: Request, srv: BunServerLike) => Promise<Response> {
+    return (req, srv) => this.handleWithServer(req, srv);
+  }
+
+  private async handleWithServer(req: Request, srv: BunServerLike): Promise<Response> {
+    const remote = srv.requestIP(req)?.address ?? "";
+    const upgrade = req.headers.get("upgrade")?.toLowerCase();
+    if (upgrade === "websocket") {
+      const url = new URL(req.url);
+      const workerId = parseWorkerPtyPath(routingPath(url.pathname));
+      if (workerId !== undefined) {
+        const rejected = trustedOrigin(
+          req,
+          () => this.auth.hasPassword(),
+          this.opts.allowedOrigins ?? [],
+        );
+        if (rejected) return rejected;
+        const ctx0 = makeCtx(req, remote, { id: workerId });
+        const denied = this.auth.check(ctx0);
+        if (denied) {
+          applyCors(req, denied);
+          return denied;
+        }
+        if (typeof srv.upgrade === "function") {
+          const data: WorkerPtyWsData = {
+            workerId,
+            cols: parsePositiveInt(url.searchParams.get("cols")),
+            rows: parsePositiveInt(url.searchParams.get("rows")),
+            history: parsePositiveInt(url.searchParams.get("history")),
+            closed: false,
+            pendingMessages: [],
+          };
+          if (srv.upgrade(req, { data })) {
+            return undefined as unknown as Response;
+          }
+          return httpError(400, "WebSocket upgrade failed");
+        }
+        return httpError(501, "WebSocket upgrade unsupported");
+      }
+    }
+    return this.handle(req, remote);
+  }
+
+  private dispatchPtyMessage(ws: Bun.ServerWebSocket<WorkerPtyWsData>, rawStr: string): void {
+    const data = ws.data;
+    const session = data.session;
+    if (!session || data.closed) return;
+
+    const trimmed = rawStr.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          if (parsed.type === "input" && typeof parsed.data === "string") {
+            session.write(parsed.data);
+            return;
+          }
+          if (
+            parsed.type === "resize" &&
+            typeof parsed.cols === "number" &&
+            typeof parsed.rows === "number" &&
+            Number.isFinite(parsed.cols) &&
+            Number.isFinite(parsed.rows) &&
+            parsed.cols >= 1 &&
+            parsed.rows >= 1
+          ) {
+            session.resize(Math.floor(parsed.cols), Math.floor(parsed.rows));
+            return;
+          }
+          if (
+            parsed.type === "keys" &&
+            Array.isArray(parsed.keys) &&
+            parsed.keys.every((k) => typeof k === "string" && k.trim() !== "")
+          ) {
+            const keys = parsed.keys as string[];
+            const sendPromise = session.sendKeys
+              ? session.sendKeys(keys)
+              : this.workerRunner.keys(data.workerId, keys).then(() => undefined);
+            void sendPromise.catch((e) => {
+              if (!data.closed) {
+                ws.send(JSON.stringify({ type: "error", message: errMessage(e) }));
+              }
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through and treat as raw UTF-8 terminal input
+      }
+    }
+
+    session.write(rawStr);
+  }
+
+  /** Native Bun WebSocket handler for `WS /api/workers/:id/pty`. */
+  websocketHandler(): Bun.WebSocketHandler<WorkerPtyWsData> {
+    const sendJson = (
+      ws: Bun.ServerWebSocket<WorkerPtyWsData>,
+      payload: Record<string, unknown>,
+    ): void => {
+      if (ws.data.closed) return;
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // socket already closed
+      }
+    };
+
+    return {
+      open: (ws) => {
+        this.activePtySockets.add(ws);
+        const data = ws.data;
+        void (async () => {
+          try {
+            const worker = await this.workerRunner.get(data.workerId);
+            if (data.closed) return;
+            if (!worker) {
+              sendJson(ws, { type: "error", message: "worker not found" });
+              ws.close(4404, "worker not found");
+              return;
+            }
+            if (worker.rawState !== "live") {
+              try {
+                const readRes = await this.workerRunner.read(data.workerId, data.history ?? 200);
+                if (!data.closed && readRes.text) {
+                  sendJson(ws, { type: "output", data: readRes.text });
+                }
+              } catch {
+                // ignore read errors on finished worker
+              }
+              if (!data.closed) {
+                sendJson(ws, { type: "exit", code: worker.exitCode ?? null });
+                ws.close(1000, "worker finished");
+              }
+              return;
+            }
+
+            const session = await this.workerRunner.attach(
+              data.workerId,
+              {
+                cols: data.cols,
+                rows: data.rows,
+                history: data.history,
+              },
+              {
+                onData: (chunk) => sendJson(ws, { type: "output", data: chunk }),
+                onExit: (code) => {
+                  sendJson(ws, { type: "exit", code: code ?? null });
+                  if (!data.closed) {
+                    ws.close(1000, "worker detached");
+                  }
+                },
+                onError: (message) => sendJson(ws, { type: "error", message }),
+              },
+            );
+
+            if (data.closed) {
+              session.close();
+              return;
+            }
+
+            data.session = session;
+            const queued = data.pendingMessages.splice(0, data.pendingMessages.length);
+            for (const msg of queued) {
+              this.dispatchPtyMessage(ws, msg);
+            }
+          } catch (e) {
+            if (!data.closed) {
+              sendJson(ws, { type: "error", message: errMessage(e) });
+              ws.close(1011, "attach failed");
+            }
+          }
+        })();
+      },
+      message: (ws, raw) => {
+        if (ws.data.closed) return;
+        const text = wsMessageToString(raw);
+        if (!ws.data.session) {
+          ws.data.pendingMessages.push(text);
+          return;
+        }
+        this.dispatchPtyMessage(ws, text);
+      },
+      close: (ws) => {
+        ws.data.closed = true;
+        this.activePtySockets.delete(ws);
+        ws.data.pendingMessages.length = 0;
+        const session = ws.data.session;
+        ws.data.session = undefined;
+        session?.close();
+      },
+    };
   }
 
   /** Start: bind 127.0.0.1:port and serve (Go: Server.Start). */
   async start(): Promise<void> {
     let bun: ReturnType<typeof Bun.serve>;
     try {
-      bun = Bun.serve({
+      bun = Bun.serve<WorkerPtyWsData>({
         port: this.port,
         hostname: "127.0.0.1",
         idleTimeout: 0,
         fetch: this.fetchHandler(),
+        websocket: this.websocketHandler(),
         error: () => httpError(500, "Internal Server Error"),
-      });
+      }) as unknown as ReturnType<typeof Bun.serve>;
     } catch (e) {
       const addr = `127.0.0.1:${this.port}`;
       const inUse = (e as { code?: string }).code === "EADDRINUSE";
@@ -284,8 +521,10 @@ export class Server {
     const { collectProjectRuntimeStatuses, lspStatusFromRuntime } = await import(
       "../lsp/project.ts"
     );
-    let statuses = await lspRuntimeStatuses(this.app, this.lspManager, storage, true);
-    if (!statuses) statuses = await collectProjectRuntimeStatuses(store.projectRoot);
+    const statuses = isDesktopMode()
+      ? []
+      : ((await lspRuntimeStatuses(this.app, this.lspManager, storage, true)) ??
+        (await collectProjectRuntimeStatuses(store.projectRoot)));
     const payload = buildReadiness(storage, buildSearchEnvironment(), {
       lsp: statuses.map((s) => lspStatusFromRuntime(s) as never),
       runtime: loadRuntimeReadiness(process.env),
@@ -489,10 +728,11 @@ export class Server {
     if (this.projectRoot) roots.add(this.projectRoot);
     const active = this.manager.getStore();
     if (active?.root) roots.add(active.projectRoot);
-    const { newClient, disabledByEnv } = await import("../lspdaemon/index.ts");
+    const { newClient, disabledByEnv, pathsForProject } = await import("../lspdaemon/index.ts");
     if (disabledByEnv()) return;
     for (const root of roots) {
       try {
+        if (isDesktopMode() && !existsSync(pathsForProject(root).tokenPath)) continue;
         const signal = AbortSignal.timeout(2000);
         await newClient(root).tryReleaseLease(signal, "webui");
       } catch {
@@ -522,6 +762,16 @@ export class Server {
 
   private begin(bun: ReturnType<typeof Bun.serve>): void {
     this.bun = bun;
+    if (typeof bun.reload === "function") {
+      try {
+        (bun as unknown as Bun.Server<WorkerPtyWsData>).reload({
+          fetch: this.fetchHandler(),
+          websocket: this.websocketHandler(),
+        });
+      } catch {
+        // best effort when caller owns a non-reloadable listener
+      }
+    }
     this.startTaskSweeper();
     const pf = this.portFile();
     if (pf) {
@@ -590,6 +840,16 @@ export class Server {
       if (this.sweepTimer) clearInterval(this.sweepTimer);
     });
     await step(() => this.unsubStatus?.());
+    await step(() => this.workersCleanup?.());
+    await step(() => {
+      for (const ws of [...this.activePtySockets]) {
+        ws.data.closed = true;
+        ws.data.session?.close();
+        ws.close(1001, "server shutting down");
+      }
+      this.activePtySockets.clear();
+    });
+    await step(() => this.workerRunner.close());
     await step(() => this.operations.close());
     await step(() => this.sse.closeAll());
     await step(() => this.bun?.stop(true));

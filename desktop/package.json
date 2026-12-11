@@ -1,0 +1,15 @@
+{
+  "name": "knowns-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Knowns Desktop App (Tauri v2 shell)",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri",
+    "icons": "tauri icon ../images/logo.png -o src-tauri/icons"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

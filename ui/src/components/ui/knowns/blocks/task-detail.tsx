@@ -2,7 +2,7 @@
 /** @registry name="task-detail" type="block" title="Task detail" description="A task's own page in a side sheet, built on Page header: breadcrumbs, status, meta, progress, milestones, steps, activity and files, with move and overflow actions." */
 
 import { createPortal } from "react-dom";
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { startTransition, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { popLayer, pushLayer } from "@/ui/components/ui/modal-layer";
 import { cn, focusRing, writeClipboard } from "@/ui/lib/knowns/utils";
 import { modelIcon } from "@/ui/lib/knowns/icons/model-icons";
@@ -542,28 +542,39 @@ export function TaskDetail({
  * just close at once). Reduced motion: opacity only.
  */
 const SHEET_CSS = `
-[data-kn-td-sheet]{translate:0 0;opacity:1;transition:translate var(--kn-dur-slow) var(--kn-ease-out),opacity var(--kn-dur-slow) var(--kn-ease-out),overlay var(--kn-dur-slow) allow-discrete,display var(--kn-dur-slow) allow-discrete}
-[data-kn-td-sheet]:not([open]){translate:24px 0;opacity:0;transition-duration:var(--kn-dur);transition-timing-function:var(--kn-ease-out)}
+[data-kn-td-sheet]{translate:0 0;opacity:1;will-change:translate,opacity;contain:layout style;transition:translate var(--kn-dur-slow) var(--kn-ease-out),opacity var(--kn-dur-slow) var(--kn-ease-out),overlay var(--kn-dur-slow) allow-discrete,display var(--kn-dur-slow) allow-discrete}
+[data-kn-td-sheet]:not([open]){translate:24px 0;opacity:0;will-change:auto;transition-duration:var(--kn-dur);transition-timing-function:var(--kn-ease-out)}
 @starting-style{[data-kn-td-sheet][open]{translate:24px 0;opacity:0}}
-[data-kn-td-sheet]::backdrop{background:rgb(0 0 0/.35);backdrop-filter:blur(2px);opacity:1;transition:opacity var(--kn-dur) var(--kn-ease-out),overlay var(--kn-dur) allow-discrete,display var(--kn-dur) allow-discrete}
+[data-kn-td-sheet]::backdrop{background:rgb(0 0 0/.38);opacity:1;transition:opacity var(--kn-dur) var(--kn-ease-out),overlay var(--kn-dur) allow-discrete,display var(--kn-dur) allow-discrete}
 [data-kn-td-sheet]:not([open])::backdrop{opacity:0}
 @starting-style{[data-kn-td-sheet][open]::backdrop{opacity:0}}
 @media (prefers-reduced-motion:reduce){[data-kn-td-sheet],[data-kn-td-sheet]:not([open]){translate:0 0!important;transition-property:opacity,overlay,display}}
 `;
 
-/** Keeps the sheet's content for the exit. (Swap for the motion lib's useExiting once it is on main.) */
-function useKeepWhileClosing(open: boolean, ms = 200) {
-  const [kept, setKept] = useState(open);
+/**
+ * Separates opening the native `<dialog>` from mounting the heavy sheet body by 1 animation frame:
+ * 1. Frame 0: `showModal()` promotes the lightweight `<dialog>` shell into the top layer so the CSS
+ *    slide-in starts immediately with zero dropped frames and the dialog already has its real width.
+ * 2. Frame 1: `children` mounts once into the live layout box (so PageHeader / Tabs measure real
+ *    dimensions on their first pass instead of 0px -> ResizeObserver -> re-render).
+ * 3. Closing: keeps the body mounted during the 200ms exit transition, then unmounts cleanly.
+ */
+function useSheetBodyMounted(open: boolean, closeMs = 200) {
+  const [mounted, setMounted] = useState(open);
   useEffect(() => {
     if (open) {
-      setKept(true);
-      return;
+      if (mounted) return;
+      const raf = requestAnimationFrame(() => {
+        startTransition(() => setMounted(true));
+      });
+      return () => cancelAnimationFrame(raf);
     }
+    if (!mounted) return;
     const reduce = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const t = setTimeout(() => setKept(false), reduce ? 0 : ms);
+    const t = setTimeout(() => setMounted(false), reduce ? 0 : closeMs);
     return () => clearTimeout(t);
-  }, [open, ms]);
-  return open || kept;
+  }, [open, mounted, closeMs]);
+  return mounted;
 }
 
 /**
@@ -586,7 +597,7 @@ export function DetailSheet({
   const ref = useRef<HTMLDialogElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const id = useId();
-  const showBody = useKeepWhileClosing(open);
+  const showBody = useSheetBodyMounted(open);
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -594,13 +605,20 @@ export function DetailSheet({
       d.showModal();
       // Like the app's other modals: hide the page behind from assistive tech, not just from the pointer.
       pushLayer(d);
-      d.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     }
     if (!open && d.open) {
       d.close();
       popLayer(d);
     }
   }, [open]);
+  useEffect(() => {
+    if (!open || !showBody) return;
+    const d = ref.current;
+    if (!d || !d.open) return;
+    if (!d.contains(document.activeElement)) {
+      d.querySelector<HTMLElement>("[data-autofocus]")?.focus({ preventScroll: true });
+    }
+  }, [open, showBody]);
   useEffect(() => {
     const d = ref.current;
     return () => {

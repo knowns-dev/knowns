@@ -1,0 +1,11 @@
+# Compiled `knowns` and version-pinned `herdr-core` sidecar binaries are placed here
+# at build/package time using Tauri's target-triple naming convention, e.g.:
+#   knowns-aarch64-apple-darwin
+#   knowns-x86_64-apple-darwin
+#   knowns-x86_64-pc-windows-msvc.exe
+#   herdr-core-aarch64-apple-darwin
+#   herdr-core-x86_64-apple-darwin
+#   herdr-core-x86_64-pc-windows-msvc.exe
+#
+# During local development/testing you can also point to binaries via:
+#   KNOWNS_SIDECAR_BIN / KNOWNS_HERDR_CORE_BIN

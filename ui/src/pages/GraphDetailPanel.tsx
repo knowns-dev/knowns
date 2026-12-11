@@ -307,7 +307,7 @@ export function GraphDetailPanel({ node: nodeProp, colors, onClose, onNavigate, 
 			aria-hidden={leaving || undefined}
 			inert={leaving || undefined}
 		>
-			<header className="flex shrink-0 items-start gap-2 border-b border-border/70 px-4 pb-3 pt-3.5">
+			<header className="flex shrink-0 items-start gap-2 border-b border-border/70 px-4 py-3">
 				<div className="min-w-0 flex-1">
 					<div className="mb-1 flex min-w-0 items-center gap-2">
 						<Badge

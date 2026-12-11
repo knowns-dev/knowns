@@ -125,14 +125,26 @@ describe("cors", () => {
 
 describe("GET /api/activities", () => {
   test("an empty history is [] rather than null", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { Store } = await import("../../src/storage/core/store.ts");
     const { registerSmall } = await import("../../src/server/routes/misc.ts");
-    const r = new Router();
-    const store = { versions: { listRecentActivities: () => [] } };
-    const app = { manager: { getStore: () => store }, need: () => store };
-    registerSmall(r, app as never);
-    const hit = r.resolve("GET", "/api/activities");
-    if (!("handler" in hit)) throw new Error("no route");
-    const res = await hit.handler({ query: () => "" } as never);
-    expect(await res.json()).toEqual({ activities: [] });
+    const dir = mkdtempSync(join(tmpdir(), "knowns-activities-unit-"));
+    try {
+      const r = new Router();
+      const store = new Store(join(dir, ".knowns"), dir);
+      const app = { manager: { getStore: () => store } };
+      registerSmall(r, app as never);
+      const hit = r.resolve("GET", "/api/activities");
+      if (!("handler" in hit)) throw new Error("no route");
+      const res = await hit.handler({
+        query: () => "",
+        req: new Request("http://localhost/api/activities"),
+      } as never);
+      expect(await res.json()).toEqual({ activities: [] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

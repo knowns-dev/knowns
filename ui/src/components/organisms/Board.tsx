@@ -1,22 +1,21 @@
 // The Tasks board, on Knowns UI's KanbanBoard: keyboard and touch drag that saves status and order,
-// swimlanes per assignee that reassign, quick add, and column visibility saved to config.
+// swimlanes per assignee that reassign, quick add, canonical 5-status columns, and compact 3-row cards.
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, FileText } from "lucide-react";
+import { Columns3 } from "lucide-react";
 import type { Task, TaskStatus } from "@/ui/models/task";
-import { getTaskLifecycleState } from "@/ui/models/taskLifecycle";
 import { cn } from "@/ui/lib/utils";
-import { agentIcon, agentName } from "@/ui/lib/agent";
 import { PageError } from "@/ui/components/templates/PageShell";
 import { CardSkeleton, ListTail } from "../molecules/ListTail";
 import { useTaskColumns } from "../../hooks/useTaskColumns";
 import { useTaskCounts } from "../../hooks/useTaskCounts";
-import type { TaskFilters } from "../../api/client";
-import { TaskLifecycleBadge } from "../molecules/TaskLifecycleBadge";
+import type { HubTask, TaskFilters } from "../../api/client";
 import { api } from "../../api/client";
 import { useConfig } from "../../contexts/ConfigContext";
 import { DEFAULT_STATUS_COLORS, type ColorName } from "../../utils/colors";
 import { toast } from "../ui/sonner";
 import { useIsMobile } from "../../hooks/useMobile";
+import { Button } from "../ui/button";
+import { Menu, type MenuItem, type MenuSection } from "../ui/knowns/menu";
 import { KanbanBoard } from "../ui/knowns/kanban/kanban-board";
 import type {
 	KanbanCard,
@@ -24,25 +23,13 @@ import type {
 	KanbanMove,
 	KanbanPerson,
 } from "../ui/knowns/kanban/types";
-
-const DEFAULT_COLUMN_LABELS: Record<string, string> = {
-	todo: "To Do",
-	"in-progress": "In Progress",
-	"in-review": "In Review",
-	done: "Done",
-	blocked: "Blocked",
-	"on-hold": "On Hold",
-};
-
-function columnLabel(status: string): string {
-	return (
-		DEFAULT_COLUMN_LABELS[status] ??
-		status
-			.split("-")
-			.map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-			.join(" ")
-	);
-}
+import {
+	CANONICAL_BOARD_STATUSES,
+	columnLabel,
+	resolveBoardColumns,
+	toggleBoardColumn,
+} from "./boardHelpers";
+import { TaskCard } from "./TaskCard";
 
 type Tone = NonNullable<KanbanColumn["tone"]>;
 
@@ -56,164 +43,378 @@ const TONE_BY_COLOR: Partial<Record<ColorName, Tone>> = {
 	purple: "accent",
 };
 
-const PRIORITY_TONE: Record<string, Tone> = { high: "danger", medium: "warning", low: "neutral" };
-function toCard(task: Task): KanbanCard {
-	const ac = task.acceptanceCriteria ?? [];
+function toKanbanCard(task: Task, cardId?: string): KanbanCard {
 	return {
-		id: task.id,
+		id: cardId ?? task.id,
 		column: task.status,
 		title: task.title,
-		key: `#${task.id}`,
-		labels: [
-			{ text: task.priority, tone: PRIORITY_TONE[task.priority] ?? "neutral" },
-			...(task.labels ?? []).slice(0, 2).map((text) => ({ text })),
-		],
+		key: task.id,
 		...(task.assignee ? { assignee: task.assignee } : {}),
-		...(ac.length > 0
-			? { checklist: { done: ac.filter((a) => a.completed).length, total: ac.length } }
-			: {}),
 		...(task.status === "blocked"
 			? { state: "blocked" as const }
 			: task.workedBy?.active
 				? { state: "busy" as const }
 				: {}),
-		...(hasFooter(task) ? { footer: <CardFooter task={task} /> } : {}),
 	};
 }
 
-const hasFooter = (task: Task) =>
-	!!task.workedBy ||
-	!!task.description || !!task.descriptionPreview || !!task.spec || getTaskLifecycleState(task) !== "active";
-
-/** What the old board showed under the title: description, spec link, and a non-active lifecycle. */
-function CardFooter({ task }: { task: Task }) {
-	const lifecycle = getTaskLifecycleState(task);
-	return (
-		<div className="flex min-w-0 flex-col gap-1.5">
-			{task.workedBy && (
-				<span
-					data-testid="worked-by"
-					title={`Worked by ${agentName(task.workedBy.client)}${task.workedBy.active ? "" : " (timer not running)"}`}
-					className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
-				>
-					<span aria-hidden className="grid size-4 flex-none place-items-center [&>*]:size-full [&_svg]:size-full">
-						{agentIcon(task.workedBy.client)}
-					</span>
-					<span className="truncate">{agentName(task.workedBy.client)}</span>
-				</span>
-			)}
-			{(task.description ?? task.descriptionPreview) && (
-				<p className="line-clamp-2 text-xs leading-4 text-muted-foreground">{task.description ?? task.descriptionPreview}</p>
-			)}
-			{(task.spec || lifecycle !== "active") && (
-				<div className="flex min-w-0 flex-wrap items-center gap-1.5">
-					{task.spec && (
-						<a
-							href={`/docs/${task.spec}`}
-							className="flex min-w-0 items-center gap-1 text-xs text-purple-600 hover:underline dark:text-purple-400"
-						>
-							<FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-							<span className="truncate">{task.spec.replace(/^specs\//, "")}</span>
-						</a>
-					)}
-					{lifecycle !== "active" && <TaskLifecycleBadge state={task.lifecycleState} />}
-				</div>
-			)}
-		</div>
-	);
+function crossProjectCardId(task: HubTask): string {
+	return `${task.projectId}::${task.id}`;
 }
+
+/**
+ * Board canvas rules:
+ * - Full-height single-lane board: stretches every column 100% down to the bottom padding rail
+ *   (including empty columns) with each column's card list scrolling cleanly inside.
+ * - Assignee swimlane mode (no [data-lane="__all"]) keeps standard vertical board scrolling.
+ * - Empty column hover/focus create card (aligned with knowns-team KT-29):
+ *   collapses empty list height so the dashed Add card button sits cleanly at the top on hover/focus.
+ */
+const BOARD_CANVAS_CLASS = cn(
+	"flex h-full min-h-0 flex-1 flex-col overflow-hidden",
+	"[&>section>header]:shrink-0 [&>section>header]:pb-2",
+	"[&>section>div:has([data-lane='__all'])]:min-h-0",
+	"[&>section>div:has([data-lane='__all'])]:flex-1",
+	"[&>section>div:has([data-lane='__all'])]:overflow-x-auto!",
+	"[&>section>div:has([data-lane='__all'])]:overflow-y-hidden!",
+	"[&>section>div:has([data-lane='__all'])]:pb-4!",
+	"[&>section>div:has([data-lane='__all'])>div]:h-full",
+	"[&>section>div:has([data-lane='__all'])>div]:min-h-0",
+	"[&>section>div:has([data-lane='__all'])>div]:grid-rows-[auto_minmax(0,1fr)]",
+	"[&_[data-kb-cell][data-lane='__all']]:flex",
+	"[&_[data-kb-cell][data-lane='__all']]:h-full",
+	"[&_[data-kb-cell][data-lane='__all']]:min-h-0",
+	"[&_[data-kb-cell][data-lane='__all']]:flex-col",
+	"[&_[data-kb-cell][data-lane='__all']]:overflow-y-auto",
+	"[&_[data-kb-cell][data-lane='__all']]:overscroll-y-contain",
+	"[&_[data-kb-list]]:gap-2",
+	"[&_[data-kb-list]:not(:has([data-kb-card],[data-kb-slot]))]:min-h-0",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>[data-kb-list]+div]:mt-0",
+	"[@media(hover:hover)]:[&_[data-kb-cell]>button]:opacity-0",
+	"[&_[data-kb-cell]:not(:has([data-kb-slot])):hover>button]:opacity-100",
+	"[&_[data-kb-cell]:not(:has([data-kb-slot])):focus-within>button]:opacity-100",
+	"[&_[data-kb-cell]>button:focus-visible]:opacity-100",
+	"[&_[data-kb-cell]:has([data-kb-slot])>button]:pointer-events-none",
+	"[&_[data-kb-cell]:has([data-kb-slot])>button]:opacity-0",
+	"[&_[data-kb-cell]>button]:transition-[opacity,background-color,border-color,color,box-shadow,scale]",
+	"[&_[data-kb-cell]>button]:duration-(--kn-dur)",
+	"[&_[data-kb-cell]>button]:ease-(--kn-ease-out)",
+	"motion-reduce:[&_[data-kb-cell]>button]:transition-none",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:mt-0",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:h-20",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:justify-center!",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:px-3!",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:gap-1.5",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:rounded-lg",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border-dashed",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border-[color:color-mix(in_srgb,var(--foreground)_16%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:bg-[color-mix(in_srgb,var(--card)_72%,transparent)]",
+	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:bg-[color-mix(in_srgb,var(--card)_55%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:text-[13px]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:font-medium",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:text-muted-foreground",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button_svg]:size-3.5",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:bg-card",
+	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:text-foreground",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:shadow-[0_1px_2px_rgb(0_0_0/0.05)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:bg-card",
+	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
+	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:text-foreground",
+);
 
 /** Cards a column asks for per page; the next page loads as its scroll nears the end. */
 const COLUMN_PAGE = 20;
+const RESET_COLUMNS_ID = "__reset_canonical_columns__";
 
 interface BoardProps {
 	/** Server-side filters shared by every column (the assignee picker); status is the column's. */
 	filters?: TaskFilters;
-	onTaskClick: (task: Task) => void;
-	/** Called when a local change (a created card) makes the rest of the page worth refreshing. */
+	onTaskClick: (task: Task | HubTask) => void;
+	/** Called when a local change (a created card or cross-project move) makes the rest of the page worth refreshing. */
 	onChanged?: () => void;
+	/** When supplied, renders aggregated cross-project tasks and routes updates via task.projectId. */
+	crossProjectTasks?: HubTask[];
+	crossProjectLoading?: boolean;
+	crossProjectError?: string | null;
+	onCrossProjectRetry?: () => void;
 }
 
 const NO_FILTERS: TaskFilters = {};
 
-export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: BoardProps) {
+export default function Board({
+	filters = NO_FILTERS,
+	onTaskClick,
+	onChanged,
+	crossProjectTasks,
+	crossProjectLoading = false,
+	crossProjectError = null,
+	onCrossProjectRetry,
+}: BoardProps) {
 	const { config, updateConfig } = useConfig();
 	const isMobile = useIsMobile();
-	const statuses = (config?.statuses as TaskStatus[]) || ["todo", "in-progress", "in-review", "done", "blocked"];
-	// Settings can save an empty or stale list (every column unticked, a status removed): show all then,
-	// since a board with no columns has nothing to drop onto.
-	const saved = ((config?.visibleColumns as TaskStatus[] | undefined) ?? []).filter((s) => statuses.includes(s));
-	const visible = new Set(config?.visibleColumns && saved.length > 0 ? saved : statuses);
-	const visibleStatuses = useMemo(() => statuses.filter((s) => visible.has(s)), [statuses.join("|"), [...visible].join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+	const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+	const isCrossProject = crossProjectTasks !== undefined;
 
-	// Each visible column is its own server-paged list in the user's manual order (sort=order).
+	const { counts, refresh: refreshCounts } = useTaskCounts(filters, !isCrossProject);
+	// Optimistic status/assignee overrides while cross-project updates are in flight.
+	const [optimisticOverrides, setOptimisticOverrides] = useState<
+		Record<string, { status?: TaskStatus; assignee?: string }>
+	>({});
+
+	const effectiveCrossTasks = useMemo<HubTask[]>(() => {
+		if (!crossProjectTasks) return [];
+		if (Object.keys(optimisticOverrides).length === 0) return crossProjectTasks;
+		return crossProjectTasks.map((task) => {
+			const override = optimisticOverrides[crossProjectCardId(task)];
+			return override ? { ...task, ...override } : task;
+		});
+	}, [crossProjectTasks, optimisticOverrides]);
+
+	const crossProjectStatusCounts = useMemo(() => {
+		if (!crossProjectTasks) return undefined;
+		const map: Record<string, number> = {};
+		for (const task of effectiveCrossTasks) {
+			map[task.status] = (map[task.status] ?? 0) + 1;
+		}
+		return map;
+	}, [crossProjectTasks, effectiveCrossTasks]);
+	const resolved = useMemo(
+		() =>
+			resolveBoardColumns({
+				configStatuses: config?.statuses,
+				savedVisibleColumns: config?.visibleColumns,
+				statusCounts: isCrossProject ? crossProjectStatusCounts : counts?.byStatus,
+			}),
+		[config?.statuses, config?.visibleColumns, isCrossProject, crossProjectStatusCounts, counts?.byStatus],
+	);
+	const {
+		canonicalStatuses,
+		extraStatuses,
+		allStatuses,
+		visibleStatuses,
+		hiddenExtraWithTasks,
+		isDefaultColumns,
+	} = resolved;
+	const visibleSet = useMemo(() => new Set<string>(visibleStatuses), [visibleStatuses]);
+
+	// Each visible column is its own server-paged list in the user's manual order (sort=board).
 	const filtersFor = useCallback((status: string): TaskFilters => ({ ...filters, status }), [filters]);
-	const feeds = useTaskColumns({ keys: visibleStatuses, filtersFor, sort: "board", pageSize: COLUMN_PAGE });
-	const { counts, refresh: refreshCounts } = useTaskCounts(filters);
+	const feeds = useTaskColumns({
+		keys: visibleStatuses,
+		filtersFor,
+		sort: "board",
+		pageSize: COLUMN_PAGE,
+		enabled: !isCrossProject,
+	});
 
-	const toggleColumn = (status: TaskStatus) => {
-		const next = new Set(visible);
-		if (next.has(status)) next.delete(status);
-		else next.add(status);
-		// Keep the configured order; at least one column stays visible.
-		if (next.size === 0) return;
-		updateConfig({ visibleColumns: statuses.filter((s) => next.has(s)) }).catch((err: unknown) =>
-			toast.error("Failed to save columns", { description: err instanceof Error ? err.message : String(err) }),
-		);
-	};
+	const persistVisibleColumns = useCallback(
+		(next: TaskStatus[]) => {
+			updateConfig({ visibleColumns: next }).catch((err: unknown) =>
+				toast.error("Failed to save columns", {
+					description: err instanceof Error ? err.message : String(err),
+				}),
+			);
+		},
+		[updateConfig],
+	);
+
+	const toggleColumn = useCallback(
+		(status: TaskStatus) => {
+			const next = toggleBoardColumn({
+				currentVisible: visibleStatuses,
+				status,
+				allStatuses,
+			});
+			if (!next) return;
+			persistVisibleColumns(next);
+		},
+		[visibleStatuses, allStatuses, persistVisibleColumns],
+	);
 
 	const countFor = useCallback(
-		(status: string) => counts?.byStatus[status] ?? (visibleStatuses.includes(status as TaskStatus) ? feeds.column(status).total : 0),
-		[counts, feeds, visibleStatuses],
+		(status: string) =>
+			isCrossProject
+				? (crossProjectStatusCounts?.[status] ?? 0)
+				: (counts?.byStatus[status] ?? (visibleSet.has(status) ? feeds.column(status).total : 0)),
+		[isCrossProject, crossProjectStatusCounts, counts, feeds, visibleSet],
 	);
 
-	const columnToggles = (
-		<div
-			className="-mx-1 flex max-w-full items-center gap-1 overflow-x-auto px-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible"
-			role="group"
-			aria-label="Visible columns"
-		>
-			{statuses.map((status) => {
-				const on = visible.has(status);
-				return (
-					<button
-						key={status}
+	const columnMenuSections = useMemo<MenuSection[]>(() => {
+		const toItem = (status: TaskStatus): MenuItem => {
+			const checked = visibleSet.has(status);
+			return {
+				id: status,
+				label: columnLabel(status),
+				kind: "checkbox",
+				checked,
+				disabled: checked && visibleStatuses.length === 1,
+				trailing: (
+					<span className="text-[11.5px] tabular-nums text-muted-foreground">
+						{countFor(status)}
+					</span>
+				),
+			};
+		};
+
+		const sections: MenuSection[] = [
+			{
+				id: "canonical",
+				label: "Workflow columns",
+				items: canonicalStatuses.map(toItem),
+			},
+		];
+
+		if (extraStatuses.length > 0) {
+			sections.push({
+				id: "extra",
+				label: "Other statuses",
+				items: extraStatuses.map(toItem),
+			});
+		}
+
+		if (!isDefaultColumns) {
+			sections.push({
+				id: "reset",
+				items: [
+					{
+						id: RESET_COLUMNS_ID,
+						label: "Reset to default 5",
+						keepOpen: false,
+					},
+				],
+			});
+		}
+
+		return sections;
+	}, [canonicalStatuses, extraStatuses, visibleSet, visibleStatuses.length, countFor, isDefaultColumns]);
+
+	const columnControls = (
+		<div className="flex items-center gap-1.5">
+			{hiddenExtraWithTasks.length > 0 && (
+				<button
+					type="button"
+					onClick={() => setColumnsMenuOpen(true)}
+					title={hiddenExtraWithTasks.map((entry) => `${entry.label} (${entry.count})`).join(", ")}
+					className="inline-flex h-7 items-center rounded-md border border-border/70 bg-muted/40 px-2 text-[12px] font-medium tabular-nums text-muted-foreground transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:border-border hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+				>
+					+{hiddenExtraWithTasks.length} more {hiddenExtraWithTasks.length === 1 ? "status" : "statuses"}
+				</button>
+			)}
+			<Menu
+				aria-label="Board columns"
+				align="end"
+				open={columnsMenuOpen}
+				onOpenChange={setColumnsMenuOpen}
+				items={columnMenuSections}
+				onSelect={(item) => {
+					if (item.id === RESET_COLUMNS_ID) {
+						persistVisibleColumns([...CANONICAL_BOARD_STATUSES]);
+						return;
+					}
+					toggleColumn(item.id);
+				}}
+				trigger={
+					<Button
 						type="button"
-						aria-pressed={on}
-						onClick={() => toggleColumn(status)}
-						className={cn(
-							"flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-							on ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
-						)}
+						variant="outline"
+						size="sm"
+						aria-label="Columns"
+						className="h-7 gap-1.5 px-2.5 text-[12.5px] font-medium text-muted-foreground hover:text-foreground"
 					>
-						{on ? <Eye className="h-3.5 w-3.5" aria-hidden="true" /> : <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />}
-						<span>
-							{columnLabel(status)} <span className="tabular-nums text-muted-foreground">{countFor(status)}</span>
-						</span>
-					</button>
-				);
-			})}
+						<Columns3 className="size-3.5" aria-hidden="true" />
+						<span>Columns</span>
+					</Button>
+				}
+			/>
 		</div>
 	);
+
 	const statusColors = (config?.statusColors as Record<string, ColorName>) || DEFAULT_STATUS_COLORS;
 
-	const columns: KanbanColumn[] = visibleStatuses.map((s) => ({
-		id: s,
-		title: columnLabel(s),
-		tone: TONE_BY_COLOR[statusColors[s] ?? "gray"] ?? "neutral",
-	}));
+	const columns: KanbanColumn[] = useMemo(
+		() =>
+			visibleStatuses.map((status) => ({
+				id: status,
+				title: columnLabel(status),
+				tone: TONE_BY_COLOR[statusColors[status] ?? "gray"] ?? "neutral",
+			})),
+		[visibleStatuses, statusColors],
+	);
 
-	const loadedTasks = feeds.all;
-	const cards = useMemo(() => visibleStatuses.flatMap((s) => feeds.column(s).items.map(toCard)), [feeds, visibleStatuses]);
-	const columnCounts = useMemo(() => Object.fromEntries(visibleStatuses.map((s) => [s, countFor(s)])), [visibleStatuses, countFor]);
+	const loadedTasks: Array<Task | HubTask> = isCrossProject ? effectiveCrossTasks : feeds.all;
+	const taskByCardId = useMemo(() => {
+		if (isCrossProject) {
+			return new Map<string, Task | HubTask>(
+				effectiveCrossTasks.map((task) => [crossProjectCardId(task), task]),
+			);
+		}
+		return new Map<string, Task | HubTask>(feeds.all.map((task) => [task.id, task]));
+	}, [isCrossProject, effectiveCrossTasks, feeds.all]);
+
+	const cards = useMemo(() => {
+		if (isCrossProject) {
+			return visibleStatuses.flatMap((status) =>
+				effectiveCrossTasks
+					.filter((task) => task.status === status)
+					.map((task) => toKanbanCard(task, crossProjectCardId(task))),
+			);
+		}
+		return visibleStatuses.flatMap((status) => feeds.column(status).items.map((task) => toKanbanCard(task)));
+	}, [isCrossProject, visibleStatuses, effectiveCrossTasks, feeds]);
+
+	const columnCounts = useMemo(
+		() => Object.fromEntries(visibleStatuses.map((status) => [status, countFor(status)])),
+		[visibleStatuses, countFor],
+	);
+
+	const renderCard = useCallback(
+		(card: KanbanCard, { dragging }: { dragging: boolean; person?: KanbanPerson }) => {
+			const task = taskByCardId.get(card.id);
+			if (!task) return null;
+			return <TaskCard task={task} dragging={dragging} showProject={isCrossProject} />;
+		},
+		[taskByCardId, isCrossProject],
+	);
 
 	// Skeleton cards where the next page lands, a sentinel a little before the end of the column's own
 	// scroll, and a retry if the last page failed. A finished column renders nothing here.
 	const renderColumnFooter = useCallback(
 		(column: KanbanColumn) => {
+			if (isCrossProject) {
+				if (crossProjectLoading && effectiveCrossTasks.length === 0) {
+					return (
+						<ListTail
+							hasMore
+							busy
+							error={null}
+							count={0}
+							onMore={() => {}}
+							onRetry={() => onCrossProjectRetry?.()}
+							skeleton={<CardSkeleton />}
+							skeletonCount={2}
+						/>
+					);
+				}
+				return null;
+			}
 			const col = feeds.column(column.id);
 			if (col.status === "loading" && col.items.length === 0) {
-				return <ListTail hasMore busy error={null} count={0} onMore={() => {}} onRetry={() => feeds.retry(column.id)} skeleton={<CardSkeleton />} skeletonCount={3} />;
+				return (
+					<ListTail
+						hasMore
+						busy
+						error={null}
+						count={0}
+						onMore={() => {}}
+						onRetry={() => feeds.retry(column.id)}
+						skeleton={<CardSkeleton />}
+						skeletonCount={3}
+					/>
+				);
 			}
 			return (
 				<ListTail
@@ -228,68 +429,134 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 				/>
 			);
 		},
-		[feeds],
+		[isCrossProject, crossProjectLoading, effectiveCrossTasks.length, onCrossProjectRetry, feeds],
 	);
 
 	const people: KanbanPerson[] = useMemo(() => {
-		const ids = [...new Set(loadedTasks.map((t) => t.assignee).filter((a): a is string => !!a))];
+		const ids = [...new Set(loadedTasks.map((task) => task.assignee).filter((assignee): assignee is string => !!assignee))];
 		return ids.map((id) => ({ id, name: id.replace(/^@/, "") }));
 	}, [loadedTasks]);
 
 	const tasksRef = useRef(loadedTasks);
 	tasksRef.current = loadedTasks;
+	const taskByCardIdRef = useRef(taskByCardId);
+	taskByCardIdRef.current = taskByCardId;
 	const feedsRef = useRef(feeds);
 	feedsRef.current = feeds;
 
 	const reconcile = useCallback(() => {
+		if (isCrossProject) {
+			onChanged?.();
+			return;
+		}
 		feedsRef.current.refresh();
 		refreshCounts();
-	}, [refreshCounts]);
+	}, [isCrossProject, onChanged, refreshCounts]);
 
 	// Swimlane moves reassign: the board reports them only through onCardsChange.
 	const handleCardsChange = useCallback(
 		(next: KanbanCard[]) => {
-			const byId = new Map(tasksRef.current.map((t) => [t.id, t]));
 			for (const card of next) {
-				const task = byId.get(card.id);
+				const task = taskByCardIdRef.current.get(card.id);
 				if (!task || (task.assignee ?? undefined) === (card.assignee ?? undefined)) continue;
+				if (isCrossProject && "projectId" in task) {
+					const key = crossProjectCardId(task);
+					setOptimisticOverrides((prev) => ({
+						...prev,
+						[key]: { ...prev[key], assignee: card.assignee },
+					}));
+					api
+						.updateTask(task.id, { assignee: card.assignee ?? "" }, task.projectId)
+						.then(() => {
+							onChanged?.();
+						})
+						.catch((err: unknown) => {
+							toast.error("Failed to reassign", {
+								description: err instanceof Error ? err.message : String(err),
+							});
+							reconcile();
+						})
+						.finally(() => {
+							setOptimisticOverrides((prev) => {
+								const nextMap = { ...prev };
+								delete nextMap[key];
+								return nextMap;
+							});
+						});
+					continue;
+				}
 				feedsRef.current.patch({ ...task, assignee: card.assignee });
 				api
 					.updateTask(task.id, { assignee: card.assignee ?? "" })
 					.catch((err: unknown) => {
-						toast.error("Failed to reassign", { description: err instanceof Error ? err.message : String(err) });
+						toast.error("Failed to reassign", {
+							description: err instanceof Error ? err.message : String(err),
+						});
 						reconcile();
 					});
 			}
 		},
-		[reconcile],
+		[isCrossProject, onChanged, reconcile],
 	);
 
 	const handleMove = useCallback(
 		(move: KanbanMove) => {
-			const moved = tasksRef.current.find((t) => t.id === move.card);
+			const moved = taskByCardIdRef.current.get(move.card);
 			if (!moved) return false;
-			const target = feedsRef.current.column(move.to).items.filter((t) => t.id !== moved.id);
+			if (isCrossProject && "projectId" in moved) {
+				if (move.from === move.to) return;
+				const key = crossProjectCardId(moved);
+				setOptimisticOverrides((prev) => ({
+					...prev,
+					[key]: { ...prev[key], status: move.to as TaskStatus },
+				}));
+				void (async () => {
+					try {
+						await api.updateTask(moved.id, { status: move.to as TaskStatus }, moved.projectId);
+						toast.success("Status updated", {
+							description: `${moved.id} (${moved.projectName}) moved to ${columnLabel(move.to)}`,
+						});
+						onChanged?.();
+					} catch (err) {
+						toast.error("Failed to update", {
+							description: err instanceof Error ? err.message : String(err),
+						});
+						reconcile();
+					} finally {
+						setOptimisticOverrides((prev) => {
+							const nextMap = { ...prev };
+							delete nextMap[key];
+							return nextMap;
+						});
+					}
+				})();
+				return;
+			}
+			const target = feedsRef.current.column(move.to).items.filter((task) => task.id !== moved.id);
 			const at = Math.max(0, Math.min(move.index, target.length));
 			const placed = { ...moved, status: move.to as TaskStatus };
 			target.splice(at, 0, placed);
 			// Orders go to the loaded cards only; unloaded ones sort after them by their own order.
-			const orders = target.map((t, order) => ({ id: t.id, order }));
+			const orders = target.map((task, order) => ({ id: task.id, order }));
 			feedsRef.current.place({ ...placed, order: at }, move.to, at);
 			void (async () => {
 				try {
 					if (move.from !== move.to) {
 						await api.updateTask(moved.id, { status: move.to as TaskStatus });
-						toast.success("Status updated", { description: `#${moved.id} moved to ${columnLabel(move.to)}` });
+						toast.success("Status updated", {
+							description: `${moved.id} moved to ${columnLabel(move.to)}`,
+						});
 					}
 					await api.reorderTasks(orders);
 				} catch (err) {
-					toast.error("Failed to update", { description: err instanceof Error ? err.message : String(err) });
+					toast.error("Failed to update", {
+						description: err instanceof Error ? err.message : String(err),
+					});
 					reconcile();
 				}
 			})();
 		},
-		[reconcile],
+		[isCrossProject, onChanged, reconcile],
 	);
 
 	const handleAddCard = useCallback(
@@ -303,37 +570,64 @@ export default function Board({ filters = NO_FILTERS, onTaskClick, onChanged }: 
 					onChanged?.();
 				})
 				.catch((err: unknown) =>
-					toast.error("Failed to create Task", { description: err instanceof Error ? err.message : String(err) }),
+					toast.error("Failed to create Task", {
+						description: err instanceof Error ? err.message : String(err),
+					}),
 				);
 		},
 		[refreshCounts, onChanged],
 	);
 
-	const allFailed = visibleStatuses.length > 0 && visibleStatuses.every((s) => feeds.column(s).status === "error" && feeds.column(s).items.length === 0);
+	if (isCrossProject && crossProjectError && effectiveCrossTasks.length === 0) {
+		return (
+			<PageError
+				description={crossProjectError}
+				onRetry={() => onCrossProjectRetry?.()}
+				className="flex-1"
+			/>
+		);
+	}
+
+	const allFailed =
+		!isCrossProject &&
+		visibleStatuses.length > 0 &&
+		visibleStatuses.every(
+			(status) => feeds.column(status).status === "error" && feeds.column(status).items.length === 0,
+		);
 	if (allFailed) {
-		return <PageError description={feeds.column(visibleStatuses[0] as string).error ?? undefined} onRetry={() => visibleStatuses.forEach((s) => feeds.retry(s))} className="flex-1" />;
+		return (
+			<PageError
+				description={feeds.column(visibleStatuses[0] as string).error ?? undefined}
+				onRetry={() => visibleStatuses.forEach((status) => feeds.retry(status))}
+				className="flex-1"
+			/>
+		);
 	}
 
 	return (
-		<KanbanBoard
-			columns={columns}
-			people={people}
-			cards={cards}
-			columnCounts={columnCounts}
-			renderColumnFooter={renderColumnFooter}
-			onCardsChange={handleCardsChange}
-			onMove={handleMove}
-			onAddCard={handleAddCard}
-			onCardOpen={(card) => {
-				const task = tasksRef.current.find((t) => t.id === card.id);
-				if (task) onTaskClick(task);
-			}}
-			actions={columnToggles}
-			surface="none"
-			// On phones a column takes most of the screen so a card reads whole; swipe for the next one.
-			columnMinWidth={isMobile ? 280 : 216}
-			className="min-h-0 flex-1"
-			aria-label="Task board"
-		/>
+		<div data-board-canvas className={BOARD_CANVAS_CLASS}>
+			<KanbanBoard
+				columns={columns}
+				people={people}
+				cards={cards}
+				columnCounts={columnCounts}
+				renderCard={renderCard}
+				renderColumnFooter={renderColumnFooter}
+				onCardsChange={handleCardsChange}
+				onMove={handleMove}
+				onAddCard={isCrossProject ? undefined : handleAddCard}
+				onCardOpen={(card) => {
+					const task = taskByCardIdRef.current.get(card.id);
+					if (task) onTaskClick(task);
+				}}
+				summary={null}
+				actions={columnControls}
+				surface="none"
+				// On phones a column takes most of the screen so a card reads whole; swipe for the next one.
+				columnMinWidth={isMobile ? 280 : 232}
+				className="h-full min-h-0 flex-1"
+				aria-label="Task board"
+			/>
+		</div>
 	);
 }

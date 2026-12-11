@@ -1,39 +1,76 @@
-import { useState } from "react";
-import { Check, ArrowLeft, Menu } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, ArrowLeft, Folder, Menu } from "lucide-react";
 import { MDEditor } from "../../components/editor";
 import { Button } from "../../components/ui/button";
-import { createDoc } from "../../api/client";
+import { Select as KnSelect } from "@/ui/components/ui/knowns/select";
+import { api } from "../../api/client";
+import { toast } from "../../components/ui/sonner";
 
 interface DocsCreateViewProps {
   currentFolder: string | null;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (created?: { projectId?: string }) => void;
   onOpenMobileSidebar: () => void;
+  /** Shows a compact Target Project selector (used when creating a doc from cross-project Knowledge views). */
+  showProjectSelector?: boolean;
+  projects?: Array<{ id: string; name: string }>;
+  defaultProjectId?: string;
+  defaultTags?: string;
 }
 
-export function DocsCreateView({ currentFolder, onClose, onCreated, onOpenMobileSidebar }: DocsCreateViewProps) {
+export function DocsCreateView({
+  currentFolder,
+  onClose,
+  onCreated,
+  onOpenMobileSidebar,
+  showProjectSelector = false,
+  projects = [],
+  defaultProjectId = "",
+  defaultTags = "",
+}: DocsCreateViewProps) {
   const [newDocTitle, setNewDocTitle] = useState("");
   const [newDocDescription, setNewDocDescription] = useState("");
-  const [newDocTags, setNewDocTags] = useState("");
+  const [newDocTags, setNewDocTags] = useState(defaultTags);
   const [newDocFolder, setNewDocFolder] = useState(currentFolder || "");
   const [newDocContent, setNewDocContent] = useState("");
+  const [targetProjectId, setTargetProjectId] = useState(defaultProjectId || projects[0]?.id || "");
   const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (!targetProjectId && (defaultProjectId || projects[0]?.id)) {
+      setTargetProjectId(defaultProjectId || projects[0]?.id || "");
+    }
+  }, [targetProjectId, defaultProjectId, projects]);
+
+  const effectiveProjectId = showProjectSelector && projects.length > 0
+    ? (targetProjectId || defaultProjectId || projects[0]?.id || undefined)
+    : undefined;
 
   const handleCreateDoc = async () => {
     if (!newDocTitle.trim()) return;
     setCreating(true);
     try {
       const tags = newDocTags.split(",").map((t) => t.trim()).filter((t) => t);
-      await createDoc({
-        title: newDocTitle,
-        description: newDocDescription,
-        tags,
-        folder: newDocFolder,
-        content: newDocContent,
+      await api.createDoc(
+        {
+          title: newDocTitle,
+          description: newDocDescription,
+          tags,
+          folder: newDocFolder,
+          content: newDocContent,
+        },
+        effectiveProjectId,
+      );
+      const chosenProject = projects.find((p) => p.id === effectiveProjectId);
+      toast.success("Document created", {
+        description: chosenProject ? `${newDocTitle.trim()} (${chosenProject.name})` : newDocTitle.trim(),
       });
-      onCreated();
+      onCreated({ projectId: effectiveProjectId });
     } catch (err) {
       console.error("Failed to create doc:", err);
+      toast.error("Failed to create document", {
+        description: err instanceof Error ? err.message : "Unknown error",
+      });
     } finally {
       setCreating(false);
     }
@@ -62,7 +99,7 @@ export function DocsCreateView({ currentFolder, onClose, onCreated, onOpenMobile
           <span className="hidden sm:inline">Back</span>
         </Button>
         <div className="flex-1" />
-        <Button size="sm" onClick={handleCreateDoc} disabled={creating || !newDocTitle.trim()} className="h-8 gap-1.5">
+        <Button size="sm" onClick={handleCreateDoc} disabled={creating || !newDocTitle.trim()} className="h-8 min-w-24 gap-1.5">
           <Check className="size-3.5" />
           <span>{creating ? "Creating..." : "Create"}</span>
         </Button>
@@ -86,7 +123,28 @@ export function DocsCreateView({ currentFolder, onClose, onCreated, onOpenMobile
               className="text-base text-muted-foreground bg-transparent w-full outline-none border-none p-0 mb-4 placeholder:text-muted-foreground/40"
               placeholder="Add a description..."
             />
-            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+              {showProjectSelector && projects.length > 0 && (
+                <>
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor="new-doc-project" className="text-muted-foreground/70 shrink-0">
+                      Project
+                    </label>
+                    <KnSelect
+                      id="new-doc-project"
+                      aria-label="Target project"
+                      size="sm"
+                      icon={<Folder className="size-3.5" />}
+                      value={targetProjectId || defaultProjectId || projects[0]?.id || ""}
+                      onChange={(e) => setTargetProjectId(e.target.value)}
+                      options={projects.map((p) => ({ value: p.id, label: p.name }))}
+                      className="min-w-[148px]"
+                      disabled={creating}
+                    />
+                  </div>
+                  <span className="text-border">|</span>
+                </>
+              )}
               <div className="flex items-center gap-1.5">
                 <span className="text-muted-foreground/60">Folder</span>
                 <input
@@ -98,7 +156,7 @@ export function DocsCreateView({ currentFolder, onClose, onCreated, onOpenMobile
                 />
               </div>
               <span className="text-border">|</span>
-              <div className="flex items-center gap-1.5 flex-1">
+              <div className="flex items-center gap-1.5 flex-1 min-w-[140px]">
                 <span className="text-muted-foreground/60 shrink-0">Tags</span>
                 <input
                   type="text"

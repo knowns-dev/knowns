@@ -3,6 +3,7 @@ import { ClipboardCheck, Check, Loader2 } from "lucide-react";
 import { getHljs, loadHljs } from "../../lib/hljs";
 import { CodeBlock } from "@/ui/components/ui/knowns/code-block/code-block";
 import { resolveLanguage, tokenize, type CodeLines } from "@/ui/components/ui/knowns/code-block/code-block-utils";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 import { extractTextFromChildren, slugifyHeading, type HeadingMeta } from "./headingUtils";
 import { hljsHtmlToLines } from "./hljsTokens";
 
@@ -67,10 +68,12 @@ export function CopyableTable({ children, ...props }: { children?: ReactNode }) 
         markdownRows.push(`| ${cellTexts.map(() => "---").join(" | ")} |`);
       }
     });
-    navigator.clipboard.writeText(markdownRows.join("\n")).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    void writeClipboard(markdownRows.join("\n"))
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (

@@ -1,0 +1,18 @@
+[package]
+name = "knowns-mcp-proxy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77.2"
+description = "Ultra-lightweight Rust stdio thin proxy for the Knowns MCP daemon (proxy_protocol 1)"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

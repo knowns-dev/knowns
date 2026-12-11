@@ -6,7 +6,7 @@ import {
   validateProjectSettings,
 } from "../../models/config.ts";
 import { projectToGo, settingsToGo } from "../../storage/stores/config-store.ts";
-import { type App, requireStore } from "../app.ts";
+import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { GoJsonError, jsonKind } from "../gojson.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { goMap, type Obj, readMap } from "./support.ts";
@@ -156,23 +156,75 @@ function applySettings(settings: ProjectSettings, payload: Obj): void {
   }
 }
 
+async function syncSemanticApiProvider(settings: ProjectSettings): Promise<void> {
+  const ss = settings.semanticSearch;
+  if (!ss) return;
+  const apiBase = typeof ss.apiBase === "string" ? ss.apiBase.trim() : "";
+  const apiKey = typeof ss.apiKey === "string" ? ss.apiKey.trim() : undefined;
+  const model = typeof ss.model === "string" ? ss.model.trim() : "";
+  const dimensions = typeof ss.dimensions === "number" ? ss.dimensions : 0;
+  // Never persist plaintext API keys into git-tracked .knowns/config.json.
+  delete ss.apiKey;
+  if (
+    apiBase === "" &&
+    (apiKey === undefined || apiKey === "") &&
+    (model === "" || dimensions <= 0)
+  ) {
+    return;
+  }
+  const { EmbeddingSettingsStore } = await import(
+    "../../storage/stores/embedding-settings-store.ts"
+  );
+  const store = new EmbeddingSettingsStore();
+  let emb: ReturnType<InstanceType<typeof EmbeddingSettingsStore>["load"]>;
+  try {
+    emb = store.load();
+  } catch {
+    emb = { providers: {}, models: {} };
+  }
+  const existing = emb.providers.api;
+  const isMasked = apiKey !== undefined && (apiKey.includes("••••") || apiKey === "***");
+  const nextKey = apiKey === undefined || isMasked ? (existing?.apiKey ?? "") : apiKey;
+  const nextBase = apiBase !== "" ? apiBase : (existing?.apiBase ?? "");
+  if (nextBase !== "" || nextKey !== "") {
+    emb.providers.api = {
+      ...(existing ?? { name: "API Provider", apiBase: "" }),
+      name: existing?.name || "API Provider",
+      apiBase: nextBase,
+      apiKey: nextKey,
+    };
+  }
+  if (model !== "" && dimensions > 0) {
+    emb.models[model] = {
+      ...(emb.models[model] ?? { provider: "api", model, dimensions }),
+      provider: "api",
+      model,
+      dimensions,
+    };
+  }
+  try {
+    store.save(emb);
+  } catch {
+    // best effort
+  }
+}
+
 export function registerConfig(r: Router, app: App): void {
-  const guard = (h: Parameters<typeof requireStore>[1]) => requireStore(app, h);
+  const guard = (h: ScopedHandler) => requireProjectStore(app, h);
   const hardDelete = () => app.opts.allowTaskHardDelete === true;
 
   r.get(
     "/api/config",
-    guard(() => {
+    guard((_c, s) => {
       try {
-        return jsonResponse(200, configResponse(app.need().config.load(), hardDelete()));
+        return jsonResponse(200, configResponse(s.config.load(), hardDelete()));
       } catch (e) {
         return respondError(500, errMessage(e));
       }
     }),
   );
 
-  const save = guard(async (c) => {
-    const s = app.need();
+  const save = guard(async (c, s) => {
     let project: Project;
     try {
       project = s.config.load();
@@ -209,6 +261,7 @@ export function registerConfig(r: Router, app: App): void {
     } catch (e) {
       return respondError(400, `invalid request body: ${errMessage(e)}`);
     }
+    await syncSemanticApiProvider(project.settings);
     try {
       s.config.save(project);
     } catch (e) {

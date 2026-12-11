@@ -1,7 +1,14 @@
-// Port of internal/storage/manager.go: runtime project switching.
-import { statSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { loadMachineRegistry, type ProjectRegistry } from "./machine-registry.ts";
+// Port of internal/storage/manager.go: runtime project switching and lazy multi-project StorePool.
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import type { RegistryProject } from "../../models/registry.ts";
+import { readUtf8Retrying } from "../../platform/fs-retry.ts";
+import { canonicalPath } from "./canonical-path.ts";
+import {
+  isInitializedKnowledgeRoot,
+  loadMachineRegistry,
+  type ProjectRegistry,
+} from "./machine-registry.ts";
 import { locateProjectAt } from "./project-location.ts";
 import { Store } from "./store.ts";
 
@@ -13,9 +20,39 @@ function isDir(path: string): boolean {
   }
 }
 
-/** Coordinates runtime project switching; route handlers call `getStore()`. */
+function realOrCanonical(p: string): string {
+  const canon = canonicalPath(resolve(p));
+  try {
+    return process.platform === "win32" ? realpathSync.native(canon) : realpathSync(canon);
+  } catch {
+    return canon;
+  }
+}
+
+function samePath(a: string, b: string): boolean {
+  if (a === b) return true;
+  return realOrCanonical(a) === realOrCanonical(b);
+}
+
+function isLiveStore(store: Store): boolean {
+  return isDir(store.projectRoot) && isInitializedKnowledgeRoot(store.root);
+}
+
+interface ReloadableRegistry extends ProjectRegistry {
+  readonly filePath?: string;
+  loadReadOnly?(): void;
+}
+
+export interface ValidProjectEntry {
+  project: RegistryProject;
+  store: Store;
+  isActive: boolean;
+}
+
+/** Coordinates runtime project switching and a lazy StorePool; route handlers call `getStore()`. */
 export class Manager {
   private active: Store | undefined;
+  private readonly pool = new Map<string, Store>();
 
   constructor(
     initialStore: Store | undefined,
@@ -30,6 +67,155 @@ export class Manager {
 
   getRegistry(): ProjectRegistry | undefined {
     return this.registry;
+  }
+
+  /** Refresh an on-disk registry read-only so external project registrations become visible. */
+  private refreshRegistry(): void {
+    const reg = this.registry as ReloadableRegistry | undefined;
+    if (!reg?.loadReadOnly) return;
+    if (reg.filePath && !existsSync(reg.filePath)) return;
+    try {
+      reg.loadReadOnly();
+    } catch {
+      // best effort: keep the last known in-memory registry
+    }
+  }
+
+  private matchesActive(store: Store): boolean {
+    if (!this.active) return false;
+    return (
+      samePath(this.active.root, store.root) || samePath(this.active.projectRoot, store.projectRoot)
+    );
+  }
+
+  private syntheticActiveProject(): RegistryProject | undefined {
+    if (!this.active || !isLiveStore(this.active)) return undefined;
+    let id = "";
+    let name = "";
+    try {
+      const parsed = JSON.parse(readUtf8Retrying(this.active.paths.config)) as {
+        id?: unknown;
+        name?: unknown;
+      };
+      if (typeof parsed.id === "string" && parsed.id.trim() !== "") id = parsed.id.trim();
+      if (typeof parsed.name === "string" && parsed.name.trim() !== "") name = parsed.name.trim();
+    } catch {
+      // fall back to folder name
+    }
+    const projectRoot = canonicalPath(resolve(this.active.projectRoot));
+    const fallbackName = basename(projectRoot) || "active";
+    return {
+      id: id || fallbackName,
+      name: name || fallbackName,
+      path: projectRoot,
+      lastUsed: new Date().toISOString(),
+    };
+  }
+
+  /** Open a lightweight Store for a registry entry without spawning LSP, watchers, or reindexers. */
+  private openStoreForEntry(entry: RegistryProject): Store | undefined {
+    if (!isDir(entry.path)) return undefined;
+
+    if (this.active && samePath(this.active.projectRoot, entry.path) && isLiveStore(this.active)) {
+      return this.active;
+    }
+
+    if (entry.store && this.registry) {
+      const knowledgeRoot = this.registry.knowledgeRoot(entry);
+      if (!isInitializedKnowledgeRoot(knowledgeRoot)) return undefined;
+      return new Store(knowledgeRoot, entry.path);
+    }
+
+    const inRepo = join(entry.path, ".knowns");
+    if (isInitializedKnowledgeRoot(inRepo)) {
+      return Store.open(inRepo);
+    }
+
+    try {
+      const loc = locateProjectAt(entry.path);
+      if (isInitializedKnowledgeRoot(loc.knowledgeRoot)) {
+        return new Store(loc.knowledgeRoot, loc.projectRoot);
+      }
+    } catch {
+      // missing or broken store mapping
+    }
+    return undefined;
+  }
+
+  /**
+   * Lazy StorePool lookup keyed by registry project ID.
+   * Returns undefined (never throws) when the project is unknown or deleted on disk.
+   */
+  getStoreForProject(projectId: string): Store | undefined {
+    const id = projectId.trim();
+    if (id === "") return undefined;
+
+    const cached = this.pool.get(id);
+    if (cached) {
+      if (isLiveStore(cached)) return cached;
+      this.pool.delete(id);
+    }
+
+    let entry = this.registry?.projects.find((p) => p.id === id);
+    if (!entry) {
+      this.refreshRegistry();
+      entry = this.registry?.projects.find((p) => p.id === id);
+    }
+
+    if (entry) {
+      const opened = this.openStoreForEntry(entry);
+      if (!opened) return undefined;
+      this.pool.set(id, opened);
+      return opened;
+    }
+
+    const synthetic = this.syntheticActiveProject();
+    if (synthetic && synthetic.id === id && this.active) {
+      this.pool.set(id, this.active);
+      return this.active;
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Iterates all valid projects in the registry (plus the active store if unregistered),
+   * validating on-disk existence and skipping missing/deleted paths gracefully.
+   */
+  listValidProjects(): ValidProjectEntry[] {
+    this.refreshRegistry();
+    const out: ValidProjectEntry[] = [];
+    const seenIds = new Set<string>();
+    const seenRoots = new Set<string>();
+    let activeIncluded = false;
+
+    for (const project of this.registry?.projects ?? []) {
+      if (seenIds.has(project.id)) continue;
+      const store = this.getStoreForProject(project.id);
+      if (!store) continue;
+      const canonRoot = realOrCanonical(store.root);
+      if (seenRoots.has(canonRoot)) continue;
+      seenIds.add(project.id);
+      seenRoots.add(canonRoot);
+      const isActive = this.matchesActive(store);
+      if (isActive) activeIncluded = true;
+      out.push({ project, store, isActive });
+    }
+
+    if (!activeIncluded && this.active && isLiveStore(this.active)) {
+      const synthetic = this.syntheticActiveProject();
+      if (synthetic && !seenIds.has(synthetic.id)) {
+        this.pool.set(synthetic.id, this.active);
+        out.push({ project: synthetic, store: this.active, isActive: true });
+      }
+    }
+
+    return out;
+  }
+
+  /** Evict a project's cached Store from the lazy StorePool. */
+  invalidateProject(projectId: string): void {
+    this.pool.delete(projectId);
   }
 
   /**
@@ -51,7 +237,8 @@ export class Manager {
       // the machine registry on disk.
       try {
         const loc = locateProjectAt(abs);
-        if (loc.store) next = new Store(loc.knowledgeRoot, loc.projectRoot);
+        // A store link or a git worktree keeps its knowledge outside <abs>/.knowns.
+        if (loc.store || loc.worktree) next = new Store(loc.knowledgeRoot, loc.projectRoot);
       } catch {
         // fall through to the in-repo check
       }
@@ -65,10 +252,12 @@ export class Manager {
     // Update registry: add if new, then set active. Go ignores a registry failure here (Add now
     // returns an error for a project that is not registrable); the switch itself still succeeds.
     const reg = this.registry;
+    let activeEntry: RegistryProject | undefined;
     if (reg?.add && reg.setActive) {
       try {
         const p = reg.add(abs);
         if (p) {
+          activeEntry = p;
           try {
             reg.setActive(p.id);
           } catch {
@@ -81,6 +270,12 @@ export class Manager {
     }
 
     this.active = next;
+    if (activeEntry) {
+      this.pool.set(activeEntry.id, next);
+    } else {
+      const existing = reg?.projects.find((p) => samePath(p.path, abs));
+      if (existing) this.pool.set(existing.id, next);
+    }
     return next;
   }
 

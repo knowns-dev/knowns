@@ -1,11 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Folder } from "lucide-react";
 import type { Task, TaskPriority, TaskStatus } from "@/ui/models/task";
 import { useCurrentUser } from "../../contexts/UserContext";
 import { useConfig } from "../../contexts/ConfigContext";
-import { api, createTask } from "../../api/client";
+import { useHubOptional } from "../../contexts/HubContext";
+import { api } from "../../api/client";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { toast } from "../ui/sonner";
 import AssigneeDropdown from "./AssigneeDropdown";
+import { selectVisibleSidebarProjects } from "./hubHelpers";
+import { resolveDefaultTargetProjectId } from "./specInspectorHelpers";
 import { Dialog } from "@/ui/components/ui/knowns/dialog";
 import { Button } from "@/ui/components/ui/knowns/button";
 import { Combobox } from "@/ui/components/ui/knowns/combobox";
@@ -19,6 +23,10 @@ interface TaskCreateFormProps {
 	isOpen: boolean;
 	onClose: () => void;
 	onCreated: () => void;
+	/** Explicitly show or hide the Target Project selector. Auto-enabled in cross-project views or when >1 project exists. */
+	showProjectSelector?: boolean;
+	/** Default target project ID (defaults to activeProjectId from HubContext). */
+	defaultProjectId?: string;
 }
 
 const PRIORITY_OPTIONS: { value: TaskPriority; label: string }[] = [
@@ -50,12 +58,20 @@ function defaultLabelsOf(value: string[] | undefined): string[] {
 	return [...new Set((value ?? []).map((l) => l.trim()).filter(Boolean))];
 }
 
-export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreateFormProps) {
+export default function TaskCreateForm({
+	isOpen,
+	onClose,
+	onCreated,
+	showProjectSelector,
+	defaultProjectId,
+}: TaskCreateFormProps) {
 	const { currentUser } = useCurrentUser();
 	const { config } = useConfig();
+	const hub = useHubOptional();
 	const uid = useId();
 	const formId = `${uid}-form`;
 	const ids = {
+		project: `${uid}-project`,
 		title: `${uid}-title`,
 		description: `${uid}-description`,
 		status: `${uid}-status`,
@@ -65,11 +81,29 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 		prefix: `${uid}-prefix`,
 	};
 
+	const visibleProjects = useMemo(
+		() => selectVisibleSidebarProjects(hub?.summary?.projects ?? [], true),
+		[hub?.summary?.projects],
+	);
+	const isCrossProjectWork = hub?.workScope.kind === "all" || hub?.workScope.kind === "mine";
+	const shouldShowProjectSelector =
+		(showProjectSelector ?? (isCrossProjectWork || visibleProjects.length > 1)) &&
+		visibleProjects.length > 0;
+	const resolvedDefaultProjectId = useMemo(
+		() => resolveDefaultTargetProjectId(hub?.summary?.projects ?? [], defaultProjectId ?? hub?.activeProjectId),
+		[hub?.summary?.projects, defaultProjectId, hub?.activeProjectId],
+	);
+	const projectOptions = useMemo(
+		() => visibleProjects.map((project) => ({ value: project.id, label: project.name })),
+		[visibleProjects],
+	);
+
 	const statusOptions = useMemo(
 		() => buildStatusOptions(config.statuses || ["todo", "in-progress", "in-review", "done", "blocked"]),
 		[config.statuses],
 	);
 
+	const [targetProjectId, setTargetProjectId] = useState(resolvedDefaultProjectId);
 	const [title, setTitle] = useState("");
 	const [description, setDescription] = useState("");
 	const [status, setStatus] = useState<TaskStatus>("todo");
@@ -105,15 +139,24 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 	const [seeded, setSeeded] = useState(false);
 	if (isOpen && !seeded) {
 		setSeeded(true);
+		setTargetProjectId(resolvedDefaultProjectId);
 		setPriority(defaultPriorityOf(config.defaultPriority));
 		setLabels(defaultLabelsOf(config.defaultLabels));
 	} else if (!isOpen && seeded) {
 		setSeeded(false);
 	}
 
+	// Keep targetProjectId synced if Hub summary finishes loading while form is open without user selection.
+	useEffect(() => {
+		if (isOpen && !targetProjectId && resolvedDefaultProjectId) {
+			setTargetProjectId(resolvedDefaultProjectId);
+		}
+	}, [isOpen, targetProjectId, resolvedDefaultProjectId]);
+
 	// Start clean every time the form closes.
 	useEffect(() => {
 		if (isOpen) return;
+		setTargetProjectId(resolvedDefaultProjectId);
 		setTitle("");
 		setDescription("");
 		setStatus("todo");
@@ -130,7 +173,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 		setErrors({});
 		setSubmitError(null);
 		setSaving(false);
-	}, [isOpen]);
+	}, [isOpen, resolvedDefaultProjectId]);
 
 	// Focus a freshly added acceptance criterion row.
 	useEffect(() => {
@@ -141,6 +184,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 
 	// Parent candidates come from the server, never from a full list: the 100 most recently updated
 	// tasks to start with, and a server search (id, title, labels) as the person types.
+	const effectiveTargetProjectId = shouldShowProjectSelector ? (targetProjectId || resolvedDefaultProjectId || undefined) : undefined;
 	const [parentQuery, setParentQuery] = useState("");
 	const parentTerm = useDebouncedValue(parentQuery.trim(), 250);
 	const [candidates, setCandidates] = useState<Task[]>([]);
@@ -149,11 +193,17 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 		if (!isOpen) return;
 		const ctl = new AbortController();
 		api
-			.getTasksPage({ limit: parentTerm ? 50 : 100, sort: "updated-desc", ...(parentTerm ? { query: parentTerm } : {}), signal: ctl.signal })
+			.getTasksPage({
+				limit: parentTerm ? 50 : 100,
+				sort: "updated-desc",
+				...(parentTerm ? { query: parentTerm } : {}),
+				...(effectiveTargetProjectId ? { projectId: effectiveTargetProjectId } : {}),
+				signal: ctl.signal,
+			})
 			.then((page) => setCandidates(page.tasks))
 			.catch(() => {});
 		return () => ctl.abort();
-	}, [isOpen, parentTerm]);
+	}, [isOpen, parentTerm, effectiveTargetProjectId]);
 
 	const parentOptions = useMemo(() => {
 		const rows = candidates.some((t) => t.id === chosenParent?.id) || !chosenParent ? candidates : [chosenParent, ...candidates];
@@ -264,21 +314,31 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 		setSaving(true);
 		try {
 			const normalizedPrefix = prefix.trim().toUpperCase();
-			await createTask({
-				title: title.trim(),
-				description: description.trim() || undefined,
-				status,
-				priority,
-				labels,
-				assignee: assignee.trim() || undefined,
-				parent: parentId || undefined,
-				prefix: normalizedPrefix || undefined,
-				acceptanceCriteria: criteria
-					.map((row) => row.text.trim())
-					.filter(Boolean)
-					.map((text) => ({ text, completed: false })),
+			await api.createTask(
+				{
+					title: title.trim(),
+					description: description.trim() || undefined,
+					status,
+					priority,
+					labels,
+					assignee: assignee.trim() || undefined,
+					parent: parentId || undefined,
+					prefix: normalizedPrefix || undefined,
+					acceptanceCriteria: criteria
+						.map((row) => row.text.trim())
+						.filter(Boolean)
+						.map((text) => ({ text, completed: false })),
+				},
+				effectiveTargetProjectId,
+			);
+			const chosenProject = visibleProjects.find((p) => p.id === effectiveTargetProjectId);
+			toast.success("Task created", {
+				description:
+					shouldShowProjectSelector && chosenProject
+						? `${title.trim()} (${chosenProject.name})`
+						: title.trim(),
 			});
-			toast.success("Task created", { description: title.trim() });
+			void hub?.refreshSummary();
 			// Success path leaves at once: the new task's detail may open right away, and two sections with
 			// the same labels must never be in the page together. Cancel and Escape keep the exit fade.
 			setMounted(false);
@@ -327,7 +387,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 					<Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
 						Cancel
 					</Button>
-					<Button type="submit" form={formId} loading={saving}>
+					<Button type="submit" form={formId} loading={saving} className="min-w-28">
 						{saving ? "Creating..." : "Create Task"}
 					</Button>
 				</>
@@ -338,6 +398,25 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 					<p role="alert" className="rounded-[9px] bg-red-500/[0.06] px-3 py-2 text-sm text-red-700 shadow-[0_0_0_1px_rgb(239_68_68/0.22)] dark:text-red-300">
 						{submitError}
 					</p>
+				)}
+
+				{shouldShowProjectSelector && (
+					<Field label="Project" id={ids.project}>
+						<Select
+							id={ids.project}
+							aria-label="Target project"
+							size="sm"
+							icon={<Folder className="size-3.5" />}
+							options={projectOptions}
+							value={targetProjectId || resolvedDefaultProjectId}
+							onChange={(e) => {
+								setTargetProjectId(e.target.value);
+								setParentId("");
+								setChosenParent(null);
+							}}
+							disabled={saving}
+						/>
+					</Field>
 				)}
 
 				<Field label="Title" id={ids.title} required error={errors.title}>
@@ -375,12 +454,12 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 					<Field label="Priority" id={ids.priority}>
 						<Select id={ids.priority} options={PRIORITY_OPTIONS} value={priority} onChange={(e) => setPriority(e.target.value as TaskPriority)} disabled={saving} />
 					</Field>
-					<div className="flex flex-col gap-1.5">
+					<div className="flex flex-col gap-2">
 						<span className="text-[13px] font-medium">Assignee</span>
 						<AssigneeDropdown value={assignee} onChange={setAssignee} showGrabButton={false} currentUser={currentUser} />
 					</div>
 					<Field label="Parent task" id={ids.parent} optional>
-						<div className="flex flex-col gap-1.5">
+						<div className="flex flex-col gap-2">
 							<Input
 								size="sm"
 								type="search"
@@ -441,7 +520,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 				</Field>
 
 				<fieldset className="flex flex-col gap-2" disabled={saving}>
-					<legend className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium">
+					<legend className="mb-2 flex items-center gap-1.5 text-[13px] font-medium">
 						Acceptance criteria
 						<span className="text-[12px] font-normal text-muted-foreground">Optional</span>
 					</legend>
@@ -481,7 +560,7 @@ export default function TaskCreateForm({ isOpen, onClose, onCreated }: TaskCreat
 
 				<div className="flex flex-col gap-3">
 					<div>
-						<Button type="button" variant="quiet" size="sm" aria-expanded={showAdvanced} aria-controls={`${uid}-advanced`} onClick={() => setShowAdvanced((v) => !v)}>
+						<Button type="button" variant="quiet" size="sm" className="min-w-28" aria-expanded={showAdvanced} aria-controls={`${uid}-advanced`} onClick={() => setShowAdvanced((v) => !v)}>
 							{showAdvanced ? "Hide advanced" : "Advanced"}
 						</Button>
 					</div>

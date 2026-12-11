@@ -13,6 +13,9 @@ import { useOperations } from "../../../contexts/OperationsContext";
 import { inProject } from "../../../lib/operationsStore";
 import { isTerminalOperation } from "../../../models/operation";
 import { useSSEEvent } from "../../../contexts/SSEContext";
+import { useUiMode } from "../../../contexts/UiModeContext";
+import { isOptionalRuntimeService } from "../../../lib/onboardingFlow";
+import type { Operation } from "../../../models/operation";
 import { ActivityStack } from "../../ui/knowns/blocks/agents/activity-stack";
 import { Spinner } from "../../ui/knowns/spinner";
 import { toast } from "../../ui/sonner";
@@ -31,8 +34,19 @@ function readScope(): boolean {
 	}
 }
 
+function isOptionalBackgroundOp(op: Operation): boolean {
+	const haystack = `${op.kind ?? ""} ${op.title ?? ""} ${op.message ?? ""}`;
+	if (isOptionalRuntimeService(haystack)) return true;
+	return /search\s*index|reindex|semantic|embed|qdrant|ollama|lsp|runtime/i.test(haystack);
+}
+
 export function ActivityTray() {
+	const { isSimpleMode } = useUiMode();
 	const { operations: everything, cancel, retry, dismiss, dismissFinished, hideHere, currentProjectRoot } = useOperations();
+	const visibleEverything = useMemo(
+		() => (isSimpleMode ? everything.filter((op) => !isOptionalBackgroundOp(op)) : everything),
+		[everything, isSimpleMode],
+	);
 	// The project being viewed by default; "All projects" lists the rest and names each row's project.
 	const [allProjects, setAllProjects] = useState(readScope);
 	const toggleScope = useCallback(() => {
@@ -46,10 +60,10 @@ export function ActivityTray() {
 		});
 	}, []);
 	const operations = useMemo(
-		() => (allProjects ? everything : everything.filter((op) => inProject(op, currentProjectRoot))),
-		[everything, allProjects, currentProjectRoot],
+		() => (allProjects ? visibleEverything : visibleEverything.filter((op) => inProject(op, currentProjectRoot))),
+		[visibleEverything, allProjects, currentProjectRoot],
 	);
-	const others = everything.length - everything.filter((op) => inProject(op, currentProjectRoot)).length;
+	const others = visibleEverything.length - visibleEverything.filter((op) => inProject(op, currentProjectRoot)).length;
 	const finishedCount = operations.filter(isTerminalOperation).length;
 	const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(() => new Map());
 	const [open, setOpenState] = useState(false);
@@ -170,15 +184,23 @@ export function ActivityTray() {
 		else armAutoClose();
 	}, [armAutoClose, clearAuto, setOpen]);
 
-	useSSEEvent("operation:started", () => peek(), [peek]);
+	useSSEEvent(
+		"operation:started",
+		(e: { operation?: Operation }) => {
+			if (isSimpleMode && e?.operation && isOptionalBackgroundOp(e.operation)) return;
+			peek();
+		},
+		[isSimpleMode, peek],
+	);
 	const onChanged = useCallback(
-		(e: { operation: { id: string; state: string } }) => {
+		(e: { operation: Operation }) => {
+			if (isSimpleMode && isOptionalBackgroundOp(e.operation)) return;
 			if (e.operation.state !== "failed") return;
 			if (failedSeen.current.has(e.operation.id)) return;
 			failedSeen.current.add(e.operation.id);
 			peek();
 		},
-		[peek],
+		[isSimpleMode, peek],
 	);
 	useSSEEvent("operation:updated", onChanged, [onChanged]);
 	useSSEEvent("operation:finished", onChanged, [onChanged]);

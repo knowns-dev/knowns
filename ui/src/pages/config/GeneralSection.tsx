@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
+import { Badge } from "@/ui/components/ui/knowns/badge";
 import { Input } from "@/ui/components/ui/knowns/input";
 import { Select } from "@/ui/components/ui/knowns/select";
+import { Switch } from "@/ui/components/ui/knowns/switch";
 import { SettingsRow, SettingsSection } from "@/ui/components/ui/knowns/blocks/settings/settings-layout";
 import { toast } from "@/ui/components/ui/sonner";
+import { useUiMode } from "@/ui/contexts/UiModeContext";
 import type { ConfigDraft } from "./useConfigDraft";
 
 const PRIORITY_OPTIONS = [
@@ -13,6 +16,7 @@ const PRIORITY_OPTIONS = [
 
 export function GeneralSection({ draft }: { draft: ConfigDraft }) {
 	const { config, update } = draft;
+	const { isProMode, toggleProMode } = useUiMode();
 	const [prefixDraft, setPrefixDraft] = useState(config.defaultTaskIdPrefix || "");
 
 	// Follow the saved value (a failed save rolls the config back).
@@ -22,6 +26,36 @@ export function GeneralSection({ draft }: { draft: ConfigDraft }) {
 
 	return (
 		<>
+			<SettingsSection
+				id="settings-interface-mode"
+				title="Interface Mode"
+				description="Switch between the streamlined Simple Mode workspace and full Pro Mode developer tools."
+				actions={
+					<Badge tone={isProMode ? "accent" : "neutral"} size="sm">
+						{isProMode ? "Pro Mode" : "Simple Mode"}
+					</Badge>
+				}
+			>
+				<SettingsRow
+					label="Pro Mode"
+					description="Show Audit Trail, Imports, Graph, Context pack, Runtime, and optional RAG semantic search and LSP controls."
+					htmlFor="settings-pro-mode"
+				>
+					<Switch
+						id="settings-pro-mode"
+						aria-label="Enable Pro Mode"
+						checked={isProMode}
+						onCheckedChange={(checked) => {
+							toggleProMode(checked);
+							toast.success(checked ? "Pro Mode enabled" : "Simple Mode enabled", {
+								duration: 1500,
+								position: "bottom-right",
+							});
+						}}
+					/>
+				</SettingsRow>
+			</SettingsSection>
+
 			<SettingsSection id="settings-project" title="Project" description="Basic project information">
 				<SettingsRow label="Project name" description="Display name for your project" htmlFor="settings-name">
 					<Input

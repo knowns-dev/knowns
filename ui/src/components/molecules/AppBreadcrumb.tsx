@@ -8,6 +8,8 @@ interface AppBreadcrumbProps {
 }
 
 const pageLabels: Record<string, string> = {
+	agents: "Agents' work",
+	inbox: "Inbox",
 	dashboard: "Dashboard",
 	kanban: "Tasks",
 	tasks: "Tasks",
@@ -21,6 +23,7 @@ const pageLabels: Record<string, string> = {
 	workspaces: "AI Workspaces",
 	audit: "Audit",
 	runtime: "Runtime",
+	integrations: "AI Connect",
 	config: "Settings",
 };
 

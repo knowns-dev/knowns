@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "../../App";
 import { prefersReducedMotion } from "@/ui/lib/knowns/motion";
+import { writeClipboard } from "@/ui/lib/knowns/utils";
 
 interface MermaidBlockProps {
   code: string;
@@ -165,9 +166,13 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
   const handleReset = fitToView;
 
   const handleCopy = useCallback(async () => {
-    await navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await writeClipboard(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* clipboard blocked */
+    }
   }, [code]);
 
   // Mouse drag to pan

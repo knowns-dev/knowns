@@ -224,9 +224,9 @@ cases("config reset matches Go", () => {
 });
 
 describe("config helpers", () => {
-  test("provider normalisation (ollama-only D1)", () => {
-    expect(normalizedSemanticProvider("")).toBe("ollama");
-    expect(normalizedSemanticProvider("local")).toBe("ollama");
+  test("provider normalisation defaults to api", () => {
+    expect(normalizedSemanticProvider("")).toBe("api");
+    expect(normalizedSemanticProvider("local")).toBe("api");
     expect(normalizedSemanticProvider("api")).toBe("api");
   });
 
