@@ -236,7 +236,8 @@ export class Manager {
       // the machine registry on disk.
       try {
         const loc = locateProjectAt(abs);
-        if (loc.store) next = new Store(loc.knowledgeRoot, loc.projectRoot);
+        // A store link or a git worktree keeps its knowledge outside <abs>/.knowns.
+        if (loc.store || loc.worktree) next = new Store(loc.knowledgeRoot, loc.projectRoot);
       } catch {
         // fall through to the in-repo check
       }

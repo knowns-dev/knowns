@@ -321,6 +321,11 @@ export const projectSettingsSchema = z.looseObject({
   permissions: permissionConfigSchema.optional(),
   skillsScope: z.string().optional(),
   lsp: lspSettingsSchema.optional(),
+  /**
+   * Git worktrees of this project. `shareKnowledge: false` makes every worktree keep its own
+   * .knowns/ instead of using this (the main checkout's) knowledge root.
+   */
+  worktree: z.looseObject({ shareKnowledge: z.boolean().optional() }).optional(),
 });
 export type ProjectSettings = z.infer<typeof projectSettingsSchema>;
 

@@ -77,6 +77,16 @@ describe("tree", () => {
     const names = createRoot()
       .commands()
       .map((c) => c.name());
-    expect(names.sort()).toEqual([...ROOT_MANIFEST.map((e) => e.name), "completion"].sort());
+    // TS-only root commands (not in 0.34.1) are registered loaders; they must be hidden so root
+    // help stays byte-identical to Go's.
+    const tsOnly = Object.entries(commandLoaders)
+      .filter(([name]) => !ROOT_MANIFEST.some((e) => e.name === name))
+      .map(([name, loader]) => {
+        expect({ name, hidden: loader.hidden ?? false }).toEqual({ name, hidden: true });
+        return name;
+      });
+    expect(names.sort()).toEqual(
+      [...ROOT_MANIFEST.map((e) => e.name), "completion", ...tsOnly].sort(),
+    );
   });
 });

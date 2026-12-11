@@ -221,8 +221,8 @@ function styledList(project: Project): string {
  */
 export async function openConfig(store: { root: string; projectRoot: string }) {
   const { ConfigStore } = await import("../../storage/stores/config-store.ts");
-  const { inStoresDir } = await import("../../storage/core/index.ts");
-  return new ConfigStore(store.root, inStoresDir(store.root) ? store.projectRoot : undefined);
+  const { configCodeRoot, inStoresDir } = await import("../../storage/core/index.ts");
+  return new ConfigStore(store.root, inStoresDir(store.root) ? configCodeRoot(store) : undefined);
 }
 
 const errMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));

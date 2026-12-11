@@ -326,13 +326,13 @@ show passing and skipped checks.`,
       throw exitError(2, e as Error);
     }
 
-    const { findProjectRoot } = await import("../../storage/core/project-location.ts");
+    const { locateProject } = await import("../../storage/core/project-location.ts");
     const { Store } = await import("../../storage/core/index.ts");
     const { createStorage } = await import("../../storage/adapters.ts");
     let project: import("../../domain/doctor/foundation.ts").DoctorProject | undefined;
     try {
-      const root = findProjectRoot(ctx.cwd);
-      const store = Store.open(root);
+      const loc = locateProject(ctx.cwd);
+      const store = new Store(loc.knowledgeRoot, loc.projectRoot);
       project = { store, storage: createStorage(store) };
     } catch {
       project = undefined;

@@ -8,7 +8,7 @@ import { rewriteDocPath as rewriteDocPathDefault } from "../domain/references/re
 import type { MemoryEntry } from "../models/memory.ts";
 import type { TimeEntry } from "../models/time.ts";
 import { withTaskLifecycleLock } from "./core/locks.ts";
-import { inStoresDir } from "./core/project-location.ts";
+import { configCodeRoot, inStoresDir } from "./core/project-location.ts";
 import type { Store } from "./core/store.ts";
 import {
   canonicalMemoryHash,
@@ -109,7 +109,7 @@ export function createStorage(store: Store, opts: CreateStorageOptions = {}): St
   // Go (store.go): only a store folder under the global root splits personal/machine settings out.
   const config = new ConfigStore(
     store.root,
-    inStoresDir(store.root) ? store.projectRoot : undefined,
+    inStoresDir(store.root) ? configCodeRoot(store) : undefined,
   );
   const tasks = new TaskStore(store);
   const docs = new DocStore(store);

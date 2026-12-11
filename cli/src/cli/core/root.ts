@@ -227,7 +227,10 @@ async function maybeWarnUnmigratedConfig(io: IO, cwd: string): Promise<void> {
     const { ConfigStore } = await import("../../storage/stores/config-store.ts");
     const { needsMigration } = await import("../../storage/stores/migrations.ts");
     const loc = locateProjectAt(cwd);
-    const project = new ConfigStore(loc.knowledgeRoot, loc.projectRoot).load();
+    const project = new ConfigStore(
+      loc.knowledgeRoot,
+      loc.worktree?.mainCheckout ?? loc.projectRoot,
+    ).load();
     if (!needsMigration(project)) return;
     io.err.write(
       `${StyleWarning.render(`⚠ This project's config needs migrating. Run ${renderCmd("knowns migrate")}.`)}\n`,
