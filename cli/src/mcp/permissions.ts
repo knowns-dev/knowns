@@ -115,6 +115,18 @@ export const ACTION_REGISTRY: Record<string, ActionMeta> = {
 
   "validate.default": m(CapRead, "runtime", "low"),
   "validate.fix": m(CapWrite, "runtime", "medium"),
+
+  "worker.status": m(CapRead, "worker", "low"),
+  "worker.agents": m(CapRead, "worker", "low"),
+  "worker.list": m(CapRead, "worker", "low"),
+  "worker.get": m(CapRead, "worker", "low"),
+  "worker.read": m(CapRead, "worker", "low"),
+  "worker.start": m(CapWrite, "worker", "high"),
+  "worker.send": m(CapWrite, "worker", "medium"),
+  "worker.keys": m(CapWrite, "worker", "medium"),
+  "worker.interrupt": m(CapWrite, "worker", "medium"),
+  "worker.stop": m(CapWrite, "worker", "medium"),
+  "worker.remove": m(CapDelete, "worker", "high"),
 };
 
 // Go falls back to read for an unlisted action of these tools, which is how the actions above
@@ -131,6 +143,7 @@ const TOOL_FALLBACK: Record<string, ActionMeta> = {
   memory: m(CapWrite, "memory", "medium"),
   decision: m(CapWrite, "decision", "medium"),
   project: m(CapAdmin, "runtime", "medium"),
+  worker: m(CapWrite, "worker", "medium"),
 };
 
 const DEFAULT_META = m(CapRead, "runtime", "low");

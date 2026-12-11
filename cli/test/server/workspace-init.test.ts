@@ -299,4 +299,116 @@ describe("POST /api/workspaces/init", () => {
       expect(body.message).toBeTruthy();
     }
   });
+
+  test("supports gitTrackingMode, taskPrefix, syncAgentFiles, createIfMissing, and initGit", async () => {
+    const newProjDir = join(fakeHome, "Projects", "brand-new-app");
+    expect(existsSync(newProjDir)).toBe(false);
+
+    const server = new Server(undefined, "", 41234, {});
+    const res = await postInit(server, {
+      path: newProjDir,
+      name: "Brand New App",
+      gitTrackingMode: "git-ignored",
+      taskPrefix: "bna",
+      syncAgentFiles: true,
+      createIfMissing: true,
+      initGit: true,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      alreadyInitialized: boolean;
+      project: { id: string; name: string; path: string };
+      syncedAgentFiles: string[];
+      gitInitialized: boolean;
+    };
+
+    expect(body.ok).toBe(true);
+    expect(body.alreadyInitialized).toBe(false);
+    expect(body.project.id).toBeTruthy();
+    expect(existsSync(newProjDir)).toBe(true);
+
+    // Config honors gitTrackingMode and normalized taskPrefix
+    const cfg = JSON.parse(readFileSync(join(newProjDir, ".knowns", "config.json"), "utf8")) as {
+      name: string;
+      settings: { gitTrackingMode?: string; defaultTaskIdPrefix?: string };
+    };
+    expect(cfg.name).toBe("Brand New App");
+    expect(cfg.settings.gitTrackingMode).toBe("git-ignored");
+    expect(cfg.settings.defaultTaskIdPrefix).toBe("BNA");
+
+    // .knowns/.gitignore written in git-ignored mode
+    const gitignore = readFileSync(join(newProjDir, ".knowns", ".gitignore"), "utf8");
+    expect(gitignore).toContain("# Ignore everything by default");
+
+    // Agent instruction files created & reported
+    expect(body.syncedAgentFiles).toContain("AGENTS.md");
+    expect(body.syncedAgentFiles).toContain("CLAUDE.md");
+    expect(existsSync(join(newProjDir, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(newProjDir, "CLAUDE.md"))).toBe(true);
+
+    // Git initialized cleanly (when git is available on machine)
+    if (body.gitInitialized) {
+      expect(existsSync(join(newProjDir, ".git"))).toBe(true);
+    }
+  });
+
+  test("honors syncAgentFiles=false and still rejects blocked system dirs even when createIfMissing=true", async () => {
+    const noAgentsDir = join(fakeHome, "Projects", "quiet-app");
+    const server = new Server(undefined, "", 41234, {});
+
+    const res = await postInit(server, {
+      path: noAgentsDir,
+      gitTrackingMode: "none",
+      syncAgentFiles: false,
+      createIfMissing: true,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      syncedAgentFiles: string[];
+      gitInitialized: boolean;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.syncedAgentFiles).toEqual([]);
+    expect(body.gitInitialized).toBe(false);
+    expect(existsSync(join(noAgentsDir, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(noAgentsDir, "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(noAgentsDir, ".knowns", ".gitignore"))).toBe(false);
+
+    // Blocked directories MUST STILL be rejected even with createIfMissing=true!
+    for (const blocked of [join(fakeHome, "Desktop"), fakeHome, "/etc/knowns-blocked-test"]) {
+      const badRes = await postInit(server, {
+        path: blocked,
+        createIfMissing: true,
+      });
+      expect(badRes.status, `expected 400 for blocked ${blocked}`).toBe(400);
+      const badBody = (await badRes.json()) as { code: string };
+      expect(badBody.code).toBe("BLOCKED_SYSTEM_DIRECTORY");
+    }
+  });
+
+  test("POST /api/workspaces/auto-scan discovers projects inside ~/Workspaces and ~/workspaces", async () => {
+    const wsProj = join(fakeHome, "Workspaces", "alpha-repo");
+    mkdirSync(wsProj, { recursive: true });
+    const server = new Server(undefined, "", 41234, {});
+
+    // Initialize workspace first, then create a fresh server with empty registry to test auto-scan
+    const initRes = await postInit(server, { path: wsProj, name: "Alpha Repo" });
+    expect(initRes.status).toBe(200);
+    // Clear registry file and re-scan
+    const regFile = join(fakeHome, ".knowns", "registry.json");
+    if (existsSync(regFile)) rmSync(regFile);
+
+    const server2 = new Server(undefined, "", 41234, {});
+    const scanRes = await server2.handle(
+      new Request("http://127.0.0.1:41234/api/workspaces/auto-scan", {
+        method: "POST",
+        headers: { host: "127.0.0.1:41234" },
+      }),
+    );
+    expect(scanRes.status).toBe(200);
+    const scanned = (await scanRes.json()) as Array<{ name: string; path: string }>;
+    expect(scanned.some((p) => p.name === "alpha-repo")).toBe(true);
+  });
 });

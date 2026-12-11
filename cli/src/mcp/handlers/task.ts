@@ -22,6 +22,11 @@ import {
 import { DEFAULT_STATUSES, type Task } from "../../models/task.ts";
 import { goTrimSpace } from "../../storage/core/util.ts";
 import { attachWorkedBy } from "../../storage/stores/agent-work-store.ts";
+import {
+  HerdrCoreRunner,
+  maybeAutoStopWorkersForTask,
+  resolveWorkerProjectIdentity,
+} from "../../workers/index.ts";
 import { agentSlug, mcpActor } from "../agent-client.ts";
 import {
   boolArg,
@@ -290,12 +295,14 @@ async function update(state: McpState, req: CallToolRequest): Promise<CallToolRe
   const { storage } = project;
   const service = newCLITaskLifecycleService(storage);
   const [expectedHash] = stringArg(args, "expectedHash");
+  let previousStatus: string | undefined;
   let task: Task;
   try {
     task = await service.updateTask(id.value, {
       actor: mcpActor(state.clientInfo),
       expectedHash,
       mutate: (t) => {
+        previousStatus = t.status;
         const [title, tok] = stringArg(args, "title");
         if (clear.has("title")) t.title = "";
         else if (tok && title !== "") t.title = title;
@@ -367,6 +374,38 @@ async function update(state: McpState, req: CallToolRequest): Promise<CallToolRe
   const [newStatus, nsok] = stringArg(args, "status");
   if (nsok) await syncAgentClaim(state, project, task.id, newStatus);
   notifyTaskUpdated(project.store, task.id);
+  if (
+    previousStatus !== "done" &&
+    task.status === "done" &&
+    process.env.KNOWNS_NO_AUTOSTOP !== "1"
+  ) {
+    try {
+      const identity = resolveWorkerProjectIdentity(storage);
+      const projectRoot = project.store.projectRoot;
+      const taskId = task.id;
+      const taskStatus = task.status;
+      const timer = setTimeout(() => {
+        const injected = state.workerRunner;
+        const runner = injected ?? new HerdrCoreRunner();
+        void maybeAutoStopWorkersForTask({
+          runner,
+          taskId,
+          taskStatus,
+          projectId: identity.projectId,
+          projectRoot,
+        })
+          .catch(() => {
+            // best-effort: auto-stop must never fail MCP tasks.update
+          })
+          .finally(() => {
+            if (!injected) runner.close();
+          });
+      }, 3000);
+      timer.unref();
+    } catch {
+      // best-effort: ignore auto-stop scheduling errors
+    }
+  }
   if (rm.mode === MUTATION_FULL) {
     const timer = storage.time.getActiveTimer(task.id);
     if (timer) task.activeTimer = timer;

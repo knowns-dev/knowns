@@ -1,27 +1,22 @@
 // Local Worker Runner HTTP routes (/api/workers/*).
 import { dirname, join } from "node:path";
-import type { Storage } from "../../storage/adapters.ts";
 import {
   getWorkerPrefs,
   mergeUserPrefs,
   type NormalizedWorkerPrefs,
+  normalizeWorkerAssignee,
   UserPrefsStore,
-  type WorkerExecutionMode,
 } from "../../storage/stores/user-prefs-store.ts";
 import {
-  buildAgentCommand,
   computeWorkerCounts,
-  createWorkerWorktree,
   detectWorkerAgents,
-  getGitDiffSummary,
-  getGitRepoRoot,
-  isGitRepo,
-  isWorktreeDirty,
-  removeWorkerWorktree,
+  filterAndSortWorkers,
+  getWorkerDetail,
+  loadWorkerPreferences,
+  removeProjectWorker,
+  startProjectWorker,
   VALID_WORKER_AGENT_IDS,
-  type WorkerAgentId,
   WorkerError,
-  type WorkerRecord,
 } from "../../workers/index.ts";
 import { type App, storageFor } from "../app.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
@@ -46,70 +41,6 @@ function handleWorkerError(e: unknown): Response {
     return respondError(e.statusCode, e.message);
   }
   return respondError(500, errMessage(e));
-}
-
-function buildInitialPrompt(
-  storage: Storage,
-  opts: { taskId?: string; specPath?: string; prompt?: string },
-): string {
-  const sections: string[] = [];
-
-  if (opts.taskId) {
-    try {
-      const task = storage.tasks.get(opts.taskId);
-      const lines = [`Task: ${task.id} — ${task.title}`];
-      if (task.description?.trim()) {
-        lines.push(`Description: ${task.description.trim()}`);
-      }
-      if (task.acceptanceCriteria && task.acceptanceCriteria.length > 0) {
-        lines.push("Acceptance Criteria:");
-        for (const ac of task.acceptanceCriteria) {
-          lines.push(`- [${ac.completed ? "x" : " "}] ${ac.text}`);
-        }
-      }
-      if (task.spec) {
-        lines.push(`Linked Spec: @doc/${task.spec}`);
-      }
-      sections.push(lines.join("\n"));
-    } catch {
-      sections.push(`Task: ${opts.taskId}`);
-    }
-  }
-
-  if (opts.specPath) {
-    const cleanPath = opts.specPath.replace(/^@doc\//, "").replace(/^\/+/, "");
-    try {
-      const doc = storage.docs.get(cleanPath);
-      const lines = [`Spec: @doc/${doc.path} (${doc.title})`];
-      if (doc.description?.trim()) {
-        lines.push(`Summary: ${doc.description.trim()}`);
-      }
-      sections.push(lines.join("\n"));
-    } catch {
-      sections.push(`Spec: @doc/${cleanPath}`);
-    }
-  }
-
-  if (opts.prompt?.trim()) {
-    sections.push(opts.prompt.trim());
-  }
-
-  return sections.join("\n\n").trim();
-}
-
-function stateSortOrder(state: WorkerRecord["state"]): number {
-  switch (state) {
-    case "waiting_approval":
-      return 0;
-    case "running":
-      return 1;
-    case "idle":
-      return 2;
-    case "error":
-      return 3;
-    case "done":
-      return 4;
-  }
 }
 
 export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
@@ -144,13 +75,7 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
     });
   };
 
-  const loadWorkerPrefs = (): NormalizedWorkerPrefs => {
-    try {
-      return getWorkerPrefs(prefsStore.load());
-    } catch {
-      return { onboardingCompleted: false, defaultExecutionMode: "worktree" };
-    }
-  };
+  const loadWorkerPrefs = (): NormalizedWorkerPrefs => loadWorkerPreferences(prefsStore);
 
   // GET /api/workers/status — NEVER spawns herdr-core!
   r.get("/api/workers/status", async () => {
@@ -196,11 +121,105 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
       return respondError(400, "defaultAgent must be a string or null");
     }
     if (
+      "defaultModels" in body &&
+      body.defaultModels !== null &&
+      (typeof body.defaultModels !== "object" || Array.isArray(body.defaultModels))
+    ) {
+      return respondError(400, "defaultModels must be an object or null");
+    }
+    if ("autoApprove" in body && typeof body.autoApprove !== "boolean") {
+      return respondError(400, "autoApprove must be a boolean");
+    }
+    if (
       "worktreeBaseDir" in body &&
       body.worktreeBaseDir !== null &&
       typeof body.worktreeBaseDir !== "string"
     ) {
       return respondError(400, "worktreeBaseDir must be a string or null");
+    }
+    if ("autoStartOnInProgress" in body && typeof body.autoStartOnInProgress !== "boolean") {
+      return respondError(400, "autoStartOnInProgress must be a boolean");
+    }
+    if ("autoStopOnDone" in body && typeof body.autoStopOnDone !== "boolean") {
+      return respondError(400, "autoStopOnDone must be a boolean");
+    }
+    if ("profiles" in body && body.profiles !== null) {
+      if (!Array.isArray(body.profiles)) {
+        return respondError(400, "profiles must be an array or null");
+      }
+      const seenIds = new Set<string>();
+      for (let i = 0; i < body.profiles.length; i++) {
+        const raw = body.profiles[i];
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+          return respondError(400, `profiles[${i}] must be an object`);
+        }
+        const p = raw as Record<string, unknown>;
+        const id = typeof p.id === "string" ? p.id.trim() : "";
+        if (id === "") return respondError(400, `profiles[${i}].id is required`);
+        if (seenIds.has(id)) return respondError(400, `profiles[${i}].id "${id}" is duplicated`);
+        seenIds.add(id);
+
+        if (typeof p.name !== "string" || p.name.trim() === "") {
+          return respondError(400, `profiles[${i}].name is required`);
+        }
+        if (normalizeWorkerAssignee(p.assignee) === undefined) {
+          return respondError(400, `profiles[${i}].assignee is required`);
+        }
+        const agent = typeof p.agent === "string" ? p.agent.trim().toLowerCase() : "";
+        if (!VALID_WORKER_AGENT_IDS.has(agent)) {
+          return respondError(
+            400,
+            `profiles[${i}].agent must be one of claude, codex, agy, or custom`,
+          );
+        }
+        if (
+          "model" in p &&
+          p.model !== undefined &&
+          p.model !== null &&
+          typeof p.model !== "string"
+        ) {
+          return respondError(400, `profiles[${i}].model must be a string`);
+        }
+        if (
+          "mode" in p &&
+          p.mode !== undefined &&
+          p.mode !== null &&
+          p.mode !== "worktree" &&
+          p.mode !== "direct"
+        ) {
+          return respondError(400, `profiles[${i}].mode must be "worktree" or "direct"`);
+        }
+        if (
+          "autoApprove" in p &&
+          p.autoApprove !== undefined &&
+          typeof p.autoApprove !== "boolean"
+        ) {
+          return respondError(400, `profiles[${i}].autoApprove must be a boolean`);
+        }
+        if (
+          "autoStartOnInProgress" in p &&
+          p.autoStartOnInProgress !== undefined &&
+          typeof p.autoStartOnInProgress !== "boolean"
+        ) {
+          return respondError(400, `profiles[${i}].autoStartOnInProgress must be a boolean`);
+        }
+        if (
+          "instructions" in p &&
+          p.instructions !== undefined &&
+          p.instructions !== null &&
+          typeof p.instructions !== "string"
+        ) {
+          return respondError(400, `profiles[${i}].instructions must be a string`);
+        }
+        if (
+          "customCommand" in p &&
+          p.customCommand !== undefined &&
+          p.customCommand !== null &&
+          typeof p.customCommand !== "string"
+        ) {
+          return respondError(400, `profiles[${i}].customCommand must be a string`);
+        }
+      }
     }
 
     let loaded: ReturnType<UserPrefsStore["load"]>;
@@ -231,19 +250,14 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
       const includeFinished = parseBoolFlag(c.query("includeFinished"), true);
 
       const all = await runner.list({ includeFinished });
-      const filtered = all.filter((w) => {
-        if (!includeFinished && w.rawState === "finished") return false;
-        if (projectFilter !== "" && w.projectId !== projectFilter) return false;
-        if (taskFilter !== "" && w.taskId !== taskFilter) return false;
-        if (stateFilter && !stateFilter.has(w.state.toLowerCase())) return false;
-        return true;
-      });
-
-      filtered.sort((a, b) => {
-        const sd = stateSortOrder(a.state) - stateSortOrder(b.state);
-        if (sd !== 0) return sd;
-        const td = Date.parse(b.createdAt) - Date.parse(a.createdAt);
-        return td !== 0 ? td : a.id.localeCompare(b.id);
+      if (all.some((w) => w.rawState === "live")) {
+        ensureEventSubscription();
+      }
+      const filtered = filterAndSortWorkers(all, {
+        includeFinished,
+        projectId: projectFilter,
+        taskId: taskFilter,
+        states: stateFilter,
       });
 
       return jsonResponse(200, {
@@ -271,12 +285,7 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
       return respondError(404, "project not found");
     }
 
-    const rawAgent = typeof body.agent === "string" ? body.agent.trim().toLowerCase() : "";
-    if (!VALID_WORKER_AGENT_IDS.has(rawAgent)) {
-      return respondError(400, "agent must be one of claude, codex, agy, or custom");
-    }
-    const agent = rawAgent as WorkerAgentId;
-
+    const rawAgent = typeof body.agent === "string" ? body.agent : "";
     const taskId =
       typeof body.taskId === "string" && body.taskId.trim() !== "" ? body.taskId.trim() : undefined;
     const specPath =
@@ -284,106 +293,53 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
         ? body.specPath.trim()
         : undefined;
     const rawPrompt = typeof body.prompt === "string" ? body.prompt : undefined;
+    const requestedModel =
+      typeof body.model === "string" && body.model.trim() !== "" ? body.model.trim() : undefined;
+    const requestedAutoApprove =
+      typeof body.autoApprove === "boolean" ? body.autoApprove : undefined;
+    const assignTask = typeof body.assignTask === "boolean" ? body.assignTask : undefined;
 
-    let requestedMode: WorkerExecutionMode;
-    if (body.mode !== undefined) {
-      if (body.mode !== "worktree" && body.mode !== "direct") {
-        return respondError(400, 'mode must be "worktree" or "direct"');
-      }
-      requestedMode = body.mode;
-    } else {
-      requestedMode = loadWorkerPrefs().defaultExecutionMode;
+    if (body.mode !== undefined && body.mode !== "worktree" && body.mode !== "direct") {
+      return respondError(400, 'mode must be "worktree" or "direct"');
     }
 
-    let customCommand: string | string[] | undefined;
-    if (agent === "custom") {
-      if (typeof body.customCommand === "string" && body.customCommand.trim() !== "") {
-        customCommand = body.customCommand;
-      } else if (
-        Array.isArray(body.customCommand) &&
-        body.customCommand.every((v) => typeof v === "string") &&
-        body.customCommand.length > 0
-      ) {
-        customCommand = body.customCommand as string[];
-      } else {
-        return respondError(400, "customCommand is required when agent is custom");
-      }
-    }
-
-    const storage = storageFor(store);
-    let projectName: string | undefined;
-    try {
-      projectName = storage.config.load().name?.trim() || undefined;
-    } catch {
-      projectName = undefined;
-    }
-
-    const combinedPrompt = buildInitialPrompt(storage, {
-      taskId,
-      specPath,
-      prompt: rawPrompt,
-    });
-
-    let command: string[];
-    try {
-      command = buildAgentCommand(agent, {
-        prompt: combinedPrompt || undefined,
-        customCommand,
-      });
-    } catch (e) {
-      return respondError(400, errMessage(e));
-    }
-
-    const projectRoot = store.projectRoot;
-    let cwd = projectRoot;
-    let effectiveMode: WorkerExecutionMode = "direct";
-    let branch: string | undefined;
-    let repoRoot: string | undefined;
-
-    if (requestedMode === "worktree" && isGitRepo(projectRoot)) {
-      const prefs = loadWorkerPrefs();
-      const gitRoot = getGitRepoRoot(projectRoot) ?? projectRoot;
-      try {
-        const wt = createWorkerWorktree({
-          repoRoot: gitRoot,
-          projectId,
-          taskId,
-          worktreeBaseDir: prefs.worktreeBaseDir,
-        });
-        cwd = wt.cwd;
-        branch = wt.branch;
-        repoRoot = wt.repoRoot;
-        effectiveMode = "worktree";
-      } catch (e) {
-        return handleWorkerError(e);
-      }
-    }
+    const customCommand =
+      typeof body.customCommand === "string" ||
+      (Array.isArray(body.customCommand) && body.customCommand.every((v) => typeof v === "string"))
+        ? (body.customCommand as string | string[])
+        : undefined;
 
     try {
-      const worker = await runner.start({
+      const result = await startProjectWorker({
+        runner,
+        storage: storageFor(store),
         projectId,
-        projectName,
+        projectRoot: store.projectRoot,
+        agent: rawAgent,
+        requireExplicitAgent: true,
         taskId,
         specPath,
-        agent,
-        mode: effectiveMode,
-        cwd,
-        repoRoot,
-        branch,
-        command,
+        prompt: rawPrompt,
+        model: requestedModel,
+        mode: typeof body.mode === "string" ? body.mode : undefined,
+        autoApprove: requestedAutoApprove,
+        assignTask,
+        customCommand,
+        prefsStore,
       });
       ensureEventSubscription();
-      broadcastUpdated({ reason: "started", workerId: worker.id, projectId });
-      return jsonResponse(201, { worker });
-    } catch (e) {
-      // Best-effort cleanup of newly created worktree if spawning the worker failed.
-      if (effectiveMode === "worktree" && repoRoot) {
-        try {
-          removeWorkerWorktree({ repoRoot, worktreePath: cwd, branch, force: true });
-        } catch {
-          // ignore cleanup failure
-        }
+      broadcastUpdated({ reason: "started", workerId: result.worker.id, projectId });
+      if (result.taskAssignment?.assigned) {
+        app.sse.broadcast({
+          type: "refresh",
+          data: { reason: "worker-task-assigned", taskId, projectId },
+        });
       }
+      return jsonResponse(201, {
+        worker: result.worker,
+        ...(result.taskAssignment ? { taskAssignment: result.taskAssignment } : {}),
+      });
+    } catch (e) {
       return handleWorkerError(e);
     }
   });
@@ -394,26 +350,10 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
     if (id === "") return respondError(400, "worker id is required");
 
     try {
-      const worker = await runner.get(id);
-      if (!worker) return respondError(404, "worker not found");
-
       const linesParam = Number.parseInt(c.query("lines"), 10);
       const lines = Number.isFinite(linesParam) && linesParam >= 0 ? linesParam : 200;
-      let output = "";
-      try {
-        const readRes = await runner.read(id, lines);
-        output = readRes.text;
-      } catch {
-        output = "";
-      }
-
-      const diffSummary = getGitDiffSummary(worker.cwd);
-      const enrichedWorker: WorkerRecord = diffSummary ? { ...worker, diffSummary } : worker;
-      return jsonResponse(200, {
-        worker: enrichedWorker,
-        output,
-        ...(diffSummary ? { diffSummary } : {}),
-      });
+      const detail = await getWorkerDetail(runner, id, lines);
+      return jsonResponse(200, detail);
     } catch (e) {
       return handleWorkerError(e);
     }
@@ -496,41 +436,9 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
     const force = parseBoolFlag(c.query("force"), false);
 
     try {
-      const worker = await runner.get(id);
-      if (!worker) return respondError(404, "worker not found");
-
-      if (worker.rawState === "live" && !force) {
-        return respondError(409, "worker is still running; stop it first or pass force=true");
-      }
-
-      if (removeWorktree && worker.mode === "worktree" && worker.repoRoot && !force) {
-        if (isWorktreeDirty(worker.cwd)) {
-          return respondError(
-            409,
-            "worktree has uncommitted changes; pass force=true to remove it",
-          );
-        }
-      }
-
-      if (worker.rawState === "live" && force) {
-        await runner.stop(id);
-      }
-
-      await runner.remove(id);
-
-      let worktreeRemoved = false;
-      if (removeWorktree && worker.mode === "worktree" && worker.repoRoot) {
-        const res = removeWorkerWorktree({
-          repoRoot: worker.repoRoot,
-          worktreePath: worker.cwd,
-          branch: worker.branch,
-          force,
-        });
-        worktreeRemoved = res.removed;
-      }
-
+      const result = await removeProjectWorker(runner, id, { removeWorktree, force });
       broadcastUpdated({ reason: "removed", workerId: id });
-      return jsonResponse(200, { removed: true, worktreeRemoved });
+      return jsonResponse(200, result);
     } catch (e) {
       return handleWorkerError(e);
     }

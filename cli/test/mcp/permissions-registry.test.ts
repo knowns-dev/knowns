@@ -20,6 +20,7 @@ const TOOL_OF: Record<string, string> = {
   task: "tasks",
   template: "templates",
   time: "time",
+  worker: "worker",
 };
 
 test("every action a handler implements is classified explicitly", () => {

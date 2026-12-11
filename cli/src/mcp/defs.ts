@@ -580,6 +580,72 @@ export const codeTool = (): Tool =>
     ],
   );
 
+export const workerTool = (): Tool =>
+  newTool(
+    "worker",
+    `Local CLI agent worker operations sharing the same herdr-core session as Knowns Desktop App. Use 'action' to specify: status, agents, list, get, read, start, send, keys, interrupt, stop, remove.
+
+- status: Check worker runner availability, active count, session name, and saved preferences without starting the daemon. Required: none.
+- agents: List detected CLI agents (claude, codex, agy, custom), installed paths, available models, and auto-approve support. Required: none.
+- list: List Knowns-managed workers across projects without starting the daemon. Optional: includeFinished (default true), taskId.
+- get: Inspect a worker's metadata, git diff summary, and recent output. Required: workerId. Optional: lines (default 200).
+- read: Read recent output text from a worker. Required: workerId. Optional: lines (default 200).
+- start: Launch a worker for the active project (auto-assigns linked task unless assignTask=false). Optional: taskId, specPath, agent, model, mode, autoApprove, assignTask, prompt, customCommand.
+- send: Send a steering message or reply to a live worker. Required: workerId, text.
+- keys: Send raw key inputs (e.g. enter, esc, ctrl+c) to a live worker. Required: workerId, keys.
+- interrupt: Interrupt a live worker (Esc / Ctrl+C). Required: workerId.
+- stop: Stop a live worker cleanly. Required: workerId.
+- remove: Remove a finished worker and optionally its git worktree. Required: workerId. Optional: removeWorktree, force, dryRun, confirmed, reason.
+`,
+    [
+      str("action", "Action to perform", {
+        required: true,
+        enum: [
+          "status",
+          "agents",
+          "list",
+          "get",
+          "read",
+          "start",
+          "send",
+          "keys",
+          "interrupt",
+          "stop",
+          "remove",
+        ],
+      }),
+      str("workerId", "Worker ID (required for get, read, send, keys, interrupt, stop, remove)"),
+      str("taskId", "Task ID to work on (start) or filter by (list)"),
+      str("specPath", "Spec document path to attach to the worker prompt (start)"),
+      str("agent", "CLI coding agent to launch (start)", {
+        enum: ["claude", "codex", "agy", "custom"],
+      }),
+      str("model", "Model ID override for the launched agent (start)"),
+      str("mode", "Execution mode: isolated git worktree or direct project directory (start)", {
+        enum: ["worktree", "direct"],
+      }),
+      bool(
+        "autoApprove",
+        "Enable unattended permission auto-approval for supported agents (start)",
+      ),
+      bool(
+        "assignTask",
+        "Auto-assign the linked task to the launched worker agent (default: true) (start)",
+      ),
+      str("prompt", "Additional initial prompt text for the worker (start)"),
+      str("customCommand", "Custom CLI command string when agent is custom (start)"),
+      str("text", "Steering message or reply text to send to a live worker (send)"),
+      strArr("keys", "Raw key names to send to a live worker, e.g. ['enter', 'esc'] (keys)"),
+      num("lines", "Number of recent terminal output lines to read (default: 200) (get, read)"),
+      bool("includeFinished", "Include finished workers in list results (default: true) (list)"),
+      bool("removeWorktree", "Also remove the worker's git worktree and branch (remove)"),
+      bool("force", "Stop a running worker and/or force-remove a dirty worktree (remove)"),
+      bool("dryRun", "Preview worker removal without mutating (remove)"),
+      bool("confirmed", "Explicit confirmation for remove under read-write permission policy"),
+      str("reason", "Reason paired with confirmed=true for remove under read-write policy"),
+    ],
+  );
+
 /** Registration order is irrelevant on the wire (tools/list sorts), but tools differ in whether
  * RejectUnknownArguments wraps them: initial, help, memory and code register on the raw server. */
 export const WRAPPED_TOOLS = new Set([
@@ -591,4 +657,5 @@ export const WRAPPED_TOOLS = new Set([
   "templates",
   "validate",
   "decision",
+  "worker",
 ]);

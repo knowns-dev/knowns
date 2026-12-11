@@ -1,5 +1,6 @@
 // internal/server/routes/tasks.go
 
+import { dirname, join } from "node:path";
 import { taskLifecycleSeams } from "../../cli/commands/task-lifecycle.ts";
 import { findError, isNotFound as lifecycleNotFound } from "../../domain/tasklifecycle/errors.ts";
 import {
@@ -34,7 +35,15 @@ import {
   MutationConflictError,
 } from "../../storage/history/index.ts";
 import { attachWorkedBy } from "../../storage/stores/agent-work-store.ts";
-import { type App, requireProjectStore, type ScopedHandler } from "../app.ts";
+import { normalizeWorkerAssignee, UserPrefsStore } from "../../storage/stores/user-prefs-store.ts";
+import {
+  findMatchingWorkerProfile,
+  loadWorkerPreferences,
+  maybeAutoStartWorkerForTask,
+  maybeAutoStopWorkersForTask,
+  resolveWorkerProjectIdentity,
+} from "../../workers/index.ts";
+import { type App, requestProjectId, requireProjectStore, type ScopedHandler } from "../app.ts";
 import { decodeStruct, type FieldType, jsonKind, timeField } from "../gojson.ts";
 import { type Ctx, errMessage, jsonResponse, type Router, respondError } from "../http.ts";
 import { parseLifecycle, parseTaskSort, taskIndexFor } from "../list-index.ts";
@@ -458,6 +467,10 @@ function unchangedReasons(
 
 const firstLine = (s: string): string => s.split("\n", 1)[0]?.slice(0, 300) ?? "";
 
+function normalizeAssigneeHandle(assignee: string | undefined): string {
+  return normalizeWorkerAssignee(assignee)?.toLowerCase() ?? "";
+}
+
 const LIFECYCLE_FIELDS: Record<string, FieldType> = {
   operation: "string",
   taskId: "string",
@@ -661,12 +674,16 @@ export function registerTasks(r: Router, app: App): void {
         delete patch.expectedHash;
       }
       const keys = canonicalKeys(patch);
+      let previousStatus: string | undefined;
+      let previousAssignee: string | undefined;
       let updated: Task;
       try {
         updated = await lifecycleService(app, s).updateTask(id, {
           actor: "api",
           expectedHash,
           mutate: (task) => {
+            previousStatus = task.status;
+            previousAssignee = task.assignee;
             // Marshal, overlay the patch keys, unmarshal back: typed decoding errors surface here.
             applyTaskJson(task, checkTaskPatch(keys), keys);
           },
@@ -680,6 +697,83 @@ export function registerTasks(r: Router, app: App): void {
       attachAgent(s, [updated]);
       const response = taskResponse(updated);
       app.sse.broadcast({ type: "tasks:updated", data: { task: response } });
+
+      const noAutoStart = (c.req.headers.get("x-knowns-no-autostart") ?? "").trim() === "1";
+      const enteredInProgress =
+        previousStatus !== "in-progress" && updated.status === "in-progress";
+      const assigneeChangedWhileInProgress =
+        updated.status === "in-progress" &&
+        normalizeAssigneeHandle(previousAssignee) !== normalizeAssigneeHandle(updated.assignee);
+      if (
+        !noAutoStart &&
+        app.workerRunner &&
+        (enteredInProgress || assigneeChangedWhileInProgress)
+      ) {
+        try {
+          const prefsStore = new UserPrefsStore(
+            app.registry ? join(dirname(app.registry.filePath), "preferences.json") : undefined,
+          );
+          const prefs = loadWorkerPreferences(prefsStore);
+          if (findMatchingWorkerProfile(prefs, updated.assignee)) {
+            const requestedProjectId = requestProjectId(c);
+            const regEntry =
+              app.registry?.findByPath(s.store.projectRoot) ??
+              app.registry?.findByKnowledgeRoot(s.store.root);
+            const identity = resolveWorkerProjectIdentity(s);
+            const projectId = requestedProjectId || regEntry?.id || identity.projectId;
+            const projectName = regEntry?.name || identity.projectName;
+            void maybeAutoStartWorkerForTask({
+              runner: app.workerRunner,
+              storage: s,
+              projectId,
+              projectName,
+              projectRoot: s.store.projectRoot,
+              task: updated,
+              prefs,
+              prefsStore,
+              sse: app.sse,
+            }).catch(() => {
+              // best-effort: auto-start must never fail PUT /api/tasks/{id}
+            });
+          }
+        } catch {
+          // best-effort: ignore preference loading or dispatch errors
+        }
+      }
+
+      const noAutoStop = (c.req.headers.get("x-knowns-no-autostop") ?? "").trim() === "1";
+      if (
+        !noAutoStop &&
+        app.workerRunner &&
+        previousStatus !== "done" &&
+        updated.status === "done"
+      ) {
+        try {
+          const prefsStore = new UserPrefsStore(
+            app.registry ? join(dirname(app.registry.filePath), "preferences.json") : undefined,
+          );
+          const requestedProjectId = requestProjectId(c);
+          const regEntry =
+            app.registry?.findByPath(s.store.projectRoot) ??
+            app.registry?.findByKnowledgeRoot(s.store.root);
+          const identity = resolveWorkerProjectIdentity(s);
+          const projectId = requestedProjectId || regEntry?.id || identity.projectId;
+          void maybeAutoStopWorkersForTask({
+            runner: app.workerRunner,
+            taskId: updated.id,
+            taskStatus: updated.status,
+            projectId,
+            projectRoot: s.store.projectRoot,
+            prefsStore,
+            sse: app.sse,
+          }).catch(() => {
+            // best-effort: auto-stop must never fail PUT /api/tasks/{id}
+          });
+        } catch {
+          // best-effort: ignore preference loading or dispatch errors
+        }
+      }
+
       return jsonResponse(200, response);
     }),
   );

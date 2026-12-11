@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_WORKER_PROFILES,
   getHubPrefs,
   getWorkerPrefs,
   mergeUserPrefs,
@@ -28,6 +29,7 @@ import {
   isKnownsManagedTerminal,
   mapTerminalState,
   mapTerminalToWorkerRecord,
+  parseAgyModelsOutput,
   parseCommandArgv,
   removeWorkerWorktree,
   resolveExecutableOnPath,
@@ -129,6 +131,74 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
         pathLookup: { pathEnv: "", platform: "darwin" },
       }),
     ).toEqual(["codex", "--no-daemon", "fix bug"]);
+
+    expect(
+      buildAgentCommand("agy", {
+        prompt: "implement task",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["agy", "--prompt-interactive", "implement task"]);
+
+    expect(
+      buildAgentCommand("agy", {
+        prompt: "",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["agy"]);
+
+    expect(
+      buildAgentCommand("agy", {
+        prompt: "fix bug",
+        model: "gemini-4-neon-high",
+        autoApprove: true,
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual([
+      "agy",
+      "--dangerously-skip-permissions",
+      "--model",
+      "gemini-4-neon-high",
+      "--prompt-interactive",
+      "fix bug",
+    ]);
+
+    expect(
+      buildAgentCommand("claude", {
+        prompt: "ship it",
+        model: "claude-sonnet-4-6",
+        autoApprove: true,
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual([
+      "claude",
+      "--dangerously-skip-permissions",
+      "--model",
+      "claude-sonnet-4-6",
+      "ship it",
+    ]);
+
+    expect(
+      buildAgentCommand("codex", {
+        prompt: "refactor",
+        model: "gpt-5.4",
+        autoApprove: true,
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["codex", "--no-daemon", "--full-auto", "--model", "gpt-5.4", "refactor"]);
+
+    expect(
+      parseAgyModelsOutput(
+        [
+          "Fetching available models...",
+          "gemini-4-neon-high\tGemini 4 Neon (High)",
+          "claude-sonnet-4-6\tClaude Sonnet 4.6",
+          "invalid line without tab",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+    ]);
   });
 
   test("isGitRepo, createWorkerWorktree, getGitDiffSummary, and removeWorkerWorktree lifecycle", () => {
@@ -218,10 +288,13 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
     const prefsPath = join(root, "preferences.json");
     const store = new UserPrefsStore(prefsPath);
 
-    // Defaults
+    // Defaults include starter worker profiles, autoStartOnInProgress = true, and autoStopOnDone = true
     expect(getWorkerPrefs(store.load())).toEqual({
       onboardingCompleted: false,
       defaultExecutionMode: "worktree",
+      autoStartOnInProgress: true,
+      autoStopOnDone: true,
+      profiles: [...DEFAULT_WORKER_PROFILES],
     });
 
     // Save hub prefs first, then merge workers prefs
@@ -231,6 +304,8 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
         onboardingCompleted: true,
         defaultExecutionMode: "direct",
         defaultAgent: "claude",
+        defaultModels: { agy: "gemini-4-neon-high", claude: "claude-sonnet-4-6" },
+        autoApprove: true,
         worktreeBaseDir: "/tmp/wt",
       },
     });
@@ -245,8 +320,56 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
       onboardingCompleted: true,
       defaultExecutionMode: "direct",
       defaultAgent: "claude",
+      defaultModels: { agy: "gemini-4-neon-high", claude: "claude-sonnet-4-6" },
+      autoApprove: true,
       worktreeBaseDir: "/tmp/wt",
+      autoStartOnInProgress: true,
+      autoStopOnDone: true,
+      profiles: [...DEFAULT_WORKER_PROFILES],
     });
+
+    // Saving custom profiles normalizes leading "@" and preserves autoStartOnInProgress=false
+    const withCustomProfiles = mergeUserPrefs(store.load(), {
+      workers: {
+        autoStartOnInProgress: false,
+        profiles: [
+          {
+            id: "qa-bot",
+            name: "QA Bot",
+            assignee: "qa-bot",
+            agent: "custom",
+            mode: "direct",
+            autoApprove: true,
+            autoStartOnInProgress: true,
+            instructions: "Run full test suite",
+            customCommand: "echo qa",
+          },
+        ],
+      },
+    });
+    store.save(withCustomProfiles);
+    const customReloaded = getWorkerPrefs(store.load());
+    expect(customReloaded.autoStartOnInProgress).toBe(false);
+    expect(customReloaded.profiles).toEqual([
+      {
+        id: "qa-bot",
+        name: "QA Bot",
+        assignee: "@qa-bot",
+        agent: "custom",
+        mode: "direct",
+        autoApprove: true,
+        autoStartOnInProgress: true,
+        instructions: "Run full test suite",
+        customCommand: "echo qa",
+      },
+    ]);
+
+    // Explicitly saving profiles: [] honors empty array (does NOT revert to starter defaults)
+    const withEmptyProfiles = mergeUserPrefs(store.load(), {
+      workers: { profiles: [] },
+    });
+    store.save(withEmptyProfiles);
+    expect(getWorkerPrefs(store.load()).profiles).toEqual([]);
   });
 
   test("HerdrCoreRunner lazy startup never spawns daemon on status/list/get and maps states strictly", async () => {
@@ -326,6 +449,40 @@ exit 99
         exit_code: 1,
       }),
     ).toBe("error");
+
+    // Intentionally stopped/killed workers (e.g. manual stop or auto-stop on task done) map to "done"
+    expect(
+      mapTerminalState({
+        address: "t4",
+        argv: ["claude"],
+        cwd: "/tmp",
+        state: "finished",
+        exit_code: null,
+        reason: "killed",
+      }),
+    ).toBe("done");
+
+    expect(
+      mapTerminalState({
+        address: "t5",
+        argv: ["claude"],
+        cwd: "/tmp",
+        state: "finished",
+        exit_code: null,
+        reason: "stopped",
+      }),
+    ).toBe("done");
+
+    // A live terminal whose agent finished a turn is still interactive ("idle"), not exited ("done")
+    expect(
+      mapTerminalState({
+        address: "t6",
+        argv: ["agy"],
+        cwd: "/tmp",
+        state: "live",
+        status: { state: "done" },
+      }),
+    ).toBe("idle");
 
     const rec = mapTerminalToWorkerRecord(
       {

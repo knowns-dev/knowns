@@ -1,9 +1,10 @@
 // Safe workspace initialization helper for POST /api/workspaces/init (Desktop App D3 / FR-4).
 // Guards against initializing Knowns in sensitive OS or top-level user directories and performs
 // zero-dependency, non-interactive .knowns/ setup offline without Ollama, Qdrant, Docker, or LSP.
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, posix, resolve, win32 } from "node:path";
+import { dirname, join, posix, relative, resolve, win32 } from "node:path";
 import { writeKnownsGitignore } from "../domain/setup/gitignore.ts";
 import {
   buildSemanticSettings,
@@ -11,9 +12,29 @@ import {
   lifecycleSeedForInit,
   resolveNonInteractiveInit,
 } from "../domain/setup/init-config.ts";
+import { createInstructionFilesForPlatforms } from "../domain/setup/instruction-files.ts";
+import { defaultInstructionFiles, shouldCreateInstructionFile } from "../domain/setup/platforms.ts";
+import { normalizeTaskIdPrefix } from "../models/id.ts";
 import { createStorage } from "../storage/adapters.ts";
 import { Store } from "../storage/core/index.ts";
 import { EmbeddingSettingsStore } from "../storage/stores/embedding-settings-store.ts";
+
+export type WorkspaceGitTrackingMode = "git-tracked" | "git-ignored" | "none";
+
+export interface InitializeWorkspaceOptions {
+  name?: string;
+  gitTrackingMode?: WorkspaceGitTrackingMode;
+  taskPrefix?: string;
+  syncAgentFiles?: boolean;
+  createIfMissing?: boolean;
+  initGit?: boolean;
+}
+
+export interface InitializeWorkspaceResult {
+  alreadyInitialized: boolean;
+  syncedAgentFiles: string[];
+  gitInitialized: boolean;
+}
 
 export interface ValidatePathOptions {
   homeDir?: string;
@@ -224,17 +245,91 @@ export function resolveInitPath(rawPath: string, homeDir = defaultHomeDir()): st
 }
 
 /**
- * Non-interactive, zero-dependency .knowns/ initialization for an existing directory.
- * Never prompts, never runs git init, and never invokes Ollama, Qdrant, Docker, or LSP.
+ * Validates `absPath` plus its realpath (or nearest existing ancestor's realpath when creating
+ * a missing directory) so symlinks cannot bypass `validateProjectInitPath`.
+ */
+export function validateResolvedInitTarget(
+  absPath: string,
+  createIfMissing = false,
+  opts?: ValidatePathOptions,
+): PathValidationResult {
+  const checkRaw = validateProjectInitPath(absPath, opts);
+  if (!checkRaw.ok) return checkRaw;
+
+  if (existsSync(absPath)) {
+    let resolvedPath = absPath;
+    try {
+      resolvedPath = realpathSync(absPath);
+    } catch {
+      // keep absPath
+    }
+    return validateProjectInitPath(resolvedPath, opts);
+  }
+
+  if (createIfMissing) {
+    let cur = dirname(absPath);
+    while (!existsSync(cur)) {
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+    if (existsSync(cur)) {
+      let realAncestor = cur;
+      try {
+        realAncestor = realpathSync(cur);
+      } catch {
+        // keep cur
+      }
+      const tail = relative(cur, absPath);
+      const resolvedCandidate = tail !== "" ? join(realAncestor, tail) : realAncestor;
+      return validateProjectInitPath(resolvedCandidate, opts);
+    }
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Non-interactive, zero-dependency .knowns/ initialization for a workspace directory.
+ * Never prompts and never invokes Ollama, Qdrant, Docker, or LSP.
+ * Accepts either a project name string (backwards compatible) or `InitializeWorkspaceOptions`.
  */
 export function initializeWorkspaceDir(
   absPath: string,
-  name?: string,
-): { alreadyInitialized: boolean } {
+  opts?: string | InitializeWorkspaceOptions,
+): InitializeWorkspaceResult {
+  const options: InitializeWorkspaceOptions =
+    typeof opts === "string" ? { name: opts } : (opts ?? {});
+
+  const createIfMissing = options.createIfMissing === true;
+  if (createIfMissing && !existsSync(absPath)) {
+    const check = validateResolvedInitTarget(absPath, true);
+    if (!check.ok) {
+      throw new Error(check.message);
+    }
+    mkdirSync(absPath, { recursive: true });
+  }
+
   const knownsDir = join(absPath, ".knowns");
   const configPath = join(knownsDir, "config.json");
   if (existsSync(configPath)) {
-    return { alreadyInitialized: true };
+    return { alreadyInitialized: true, syncedAgentFiles: [], gitInitialized: false };
+  }
+
+  let gitInitialized = false;
+  if (options.initGit === true && !existsSync(join(absPath, ".git"))) {
+    try {
+      const res = spawnSync("git", ["init"], {
+        cwd: absPath,
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      if (!res.error && res.status === 0) {
+        gitInitialized = true;
+      }
+    } catch {
+      gitInitialized = false;
+    }
   }
 
   let globalDefaults: GlobalProjectDefaults | undefined;
@@ -245,19 +340,24 @@ export function initializeWorkspaceDir(
     globalDefaults = undefined;
   }
 
-  const trimmedName = typeof name === "string" ? name.trim() : "";
+  const trimmedName = typeof options.name === "string" ? options.name.trim() : "";
+  const normalizedPrefix = normalizeTaskIdPrefix(options.taskPrefix ?? "");
+  const requestedGitMode = options.gitTrackingMode;
   const taskLifecycleSeed = lifecycleSeedForInit(undefined, false, globalDefaults);
   const cfg = resolveNonInteractiveInit({
     cwd: absPath,
     nameArg: trimmedName !== "" ? trimmedName : undefined,
-    gitTracked: false,
-    gitIgnored: false,
+    gitTracked: requestedGitMode === "git-tracked",
+    gitIgnored: requestedGitMode === "git-ignored",
     force: false,
-    taskPrefixFlag: "",
+    taskPrefixFlag: normalizedPrefix,
     globalDefaults,
     existing: undefined,
     taskLifecycleSeed,
   });
+  if (requestedGitMode === "none") {
+    cfg.gitTrackingMode = "none";
+  }
 
   const store = Store.open(knownsDir);
   store.init(cfg.name);
@@ -276,5 +376,17 @@ export function initializeWorkspaceDir(
   config.save(project);
 
   writeKnownsGitignore(absPath, cfg.gitTrackingMode, cfg.gitTracking);
-  return { alreadyInitialized: false };
+
+  const syncedAgentFiles: string[] = [];
+  if (options.syncAgentFiles !== false) {
+    createInstructionFilesForPlatforms(absPath, false, cfg.platforms);
+    for (const f of defaultInstructionFiles) {
+      if (!shouldCreateInstructionFile(cfg.platforms, f)) continue;
+      if (existsSync(join(absPath, f.path))) {
+        syncedAgentFiles.push(f.path);
+      }
+    }
+  }
+
+  return { alreadyInitialized: false, syncedAgentFiles, gitInitialized };
 }
