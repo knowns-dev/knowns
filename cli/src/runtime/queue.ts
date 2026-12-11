@@ -28,7 +28,11 @@ import {
   renameRetrying,
   retryWhileBusy,
 } from "../storage/core/fs-retry.ts";
-import { sweepGlobalMemoryLocks, sweepHistoryJunk } from "../storage/core/locks.ts";
+import {
+  HISTORY_JUNK_MIN_AGE_MS,
+  sweepGlobalMemoryLocks,
+  sweepHistoryJunk,
+} from "../storage/core/locks.ts";
 import { statSignature, statSignatureStrict } from "../storage/core/stat-signature.ts";
 import { VERSION } from "../version.ts";
 import {
@@ -97,6 +101,15 @@ const KNOWN_JOB_KINDS: ReadonlySet<string> = new Set<JobKind>([
 ]);
 
 export const JOB_REINDEX: JobKind = "reindex-search";
+
+/** Job kinds permanently retired in v0.37.0 (managed Qdrant/Ollama removal).
+ * Unlike unknown future job kinds (which stay queued untouched for newer versions),
+ * retired kinds can never execute again and are pruned during housekeeping and cleanup. */
+export const RETIRED_JOB_KINDS: ReadonlySet<string> = new Set(["reconcile-qdrant"]);
+
+export function isRetiredJobKind(kind: unknown): boolean {
+  return typeof kind === "string" && RETIRED_JOB_KINDS.has(kind);
+}
 
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const DEFAULT_IDLE_TIMEOUT_MS = 15_000;
@@ -759,6 +772,7 @@ function stateJson(state: QueueState): unknown {
 function applyUpdate(storeRoot: string, fn: (state: QueueState) => void): void {
   const state = loadForUpdate(storeRoot);
   fn(state);
+  pruneRetiredJobs(storeRoot, state);
   pruneDeadLetters(storeRoot, state, Date.now());
   state.updatedAt = nowString();
   const body = writeJSON(queuePath(storeRoot), stateJson(state));
@@ -782,6 +796,114 @@ export async function updateQueueAsync(
   const unlock = await acquireLockAsync(`${queuePath(storeRoot)}.lock`, DEFAULT_LOCK_TIMEOUT_MS);
   try {
     applyUpdate(storeRoot, fn);
+  } finally {
+    unlock();
+  }
+}
+
+function pruneRetiredJobs(storeRoot: string, state: QueueState): void {
+  const beforeJobs = state.jobs.length;
+  const beforeRecent = state.recent?.length ?? 0;
+  state.jobs = state.jobs.filter((j) => !isRetiredJobKind(j.kind));
+  if (state.recent) {
+    state.recent = state.recent.filter((r) => !isRetiredJobKind(r.kind));
+  }
+  const droppedJobs = beforeJobs - state.jobs.length;
+  const droppedRecent = beforeRecent - (state.recent?.length ?? 0);
+  if (droppedJobs > 0 || droppedRecent > 0) {
+    goLogf(
+      `[runtime] pruned ${droppedJobs} retired job(s) and ${droppedRecent} retired recent result(s) for ${storeRoot}`,
+    );
+  }
+}
+
+export interface RetiredQueueScan {
+  retiredJobs: number;
+  retiredRecent: number;
+  bytesReclaimed: number;
+}
+
+export interface RetiredQueuePruneResult extends RetiredQueueScan {
+  updated: boolean;
+}
+
+function buildPrunedQueuePayload(
+  parsed: Record<string, unknown>,
+  now: number,
+): {
+  retiredJobs: number;
+  retiredRecent: number;
+  payload: Record<string, unknown>;
+} {
+  const rawJobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+  const rawRecent = Array.isArray(parsed.recent) ? parsed.recent : [];
+  const keptJobs = rawJobs.filter(
+    (entry) => !isRetiredJobKind((entry as { kind?: unknown } | null)?.kind),
+  );
+  const keptRecent = rawRecent.filter(
+    (entry) => !isRetiredJobKind((entry as { kind?: unknown } | null)?.kind),
+  );
+  const retiredJobs = rawJobs.length - keptJobs.length;
+  const retiredRecent = rawRecent.length - keptRecent.length;
+  const { jobs: _j, recent: _r, updatedAt: _u, ...rest } = parsed;
+  const payload: Record<string, unknown> = {
+    ...rest,
+    jobs: keptJobs,
+    ...(keptRecent.length > 0 ? { recent: keptRecent } : {}),
+    updatedAt: nowString(now),
+  };
+  return { retiredJobs, retiredRecent, payload };
+}
+
+/** Lock-free inspection of a queue JSON file for retired job kinds (e.g. reconcile-qdrant). */
+export function inspectRetiredQueueFile(path: string, now: number = Date.now()): RetiredQueueScan {
+  const raw = readFileRetrying(path);
+  const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { retiredJobs: 0, retiredRecent: 0, bytesReclaimed: 0 };
+  }
+  const { retiredJobs, retiredRecent, payload } = buildPrunedQueuePayload(parsed, now);
+  if (retiredJobs === 0 && retiredRecent === 0) {
+    return { retiredJobs: 0, retiredRecent: 0, bytesReclaimed: 0 };
+  }
+  const origBytes = Buffer.byteLength(raw, "utf8");
+  const nextBytes = Buffer.byteLength(`${goJson(payload, { indent: 2 })}\n`, "utf8");
+  return {
+    retiredJobs,
+    retiredRecent,
+    bytesReclaimed: Math.max(0, origBytes - nextBytes),
+  };
+}
+
+/** Safely prunes retired job kinds from a queue JSON file under its file lock, preserving all other jobs. */
+export function pruneRetiredQueueFile(
+  path: string,
+  now: number = Date.now(),
+): RetiredQueuePruneResult {
+  const preview = inspectRetiredQueueFile(path, now);
+  if (preview.retiredJobs === 0 && preview.retiredRecent === 0) {
+    return { ...preview, updated: false };
+  }
+  const unlock = acquireLock(`${path}.lock`, DEFAULT_LOCK_TIMEOUT_MS);
+  try {
+    const raw = readFileRetrying(path);
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { retiredJobs: 0, retiredRecent: 0, bytesReclaimed: 0, updated: false };
+    }
+    const { retiredJobs, retiredRecent, payload } = buildPrunedQueuePayload(parsed, now);
+    if (retiredJobs === 0 && retiredRecent === 0) {
+      return { retiredJobs: 0, retiredRecent: 0, bytesReclaimed: 0, updated: false };
+    }
+    const origBytes = Buffer.byteLength(raw, "utf8");
+    const body = writeJSON(path, payload);
+    queueScanCache.delete(path);
+    return {
+      retiredJobs,
+      retiredRecent,
+      bytesReclaimed: Math.max(0, origBytes - Buffer.byteLength(body, "utf8")),
+      updated: true,
+    };
   } finally {
     unlock();
   }
@@ -855,7 +977,7 @@ function projectRootExists(storeRoot: string): boolean {
 
 function projectHasQueuedJobs(storeRoot: string): boolean {
   try {
-    return loadQueue(storeRoot).jobs.length > 0;
+    return loadQueue(storeRoot).jobs.some((j) => !isRetiredJobKind(j.kind));
   } catch {
     return true;
   }
@@ -979,6 +1101,9 @@ export function pruneRuntimeFiles(now: number = Date.now()): void {
   const owned = new Set(registered.map((p) => basename(queuePath(p))));
   const dir = dirname(queuePath("x"));
   let removed = 0;
+  let removedTmp = 0;
+  let prunedRetiredJobs = 0;
+  let prunedRetiredRecent = 0;
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -986,26 +1111,64 @@ export function pruneRuntimeFiles(now: number = Date.now()): void {
     return;
   }
   for (const name of names) {
-    if (!name.endsWith(".json") || owned.has(name)) continue;
     const path = join(dir, name);
-    try {
-      if (now - statSync(path).mtimeMs < ORPHAN_QUEUE_MIN_AGE_MS) continue;
-      // Take the queue's lock, then look again: a job enqueued after the first look must survive.
-      const unlock = acquireLock(`${path}.lock`, DEFAULT_LOCK_TIMEOUT_MS);
+    if (name.endsWith(".json.tmp")) {
       try {
-        const parsed = JSON.parse(readUtf8Retrying(path)) as { jobs?: unknown[] } | null;
-        if (Array.isArray(parsed?.jobs) && parsed.jobs.length > 0) continue;
-        rmSync(path, { force: true });
-        queueScanCache.delete(path);
-        removed++;
-      } finally {
-        unlock();
+        const st = statSync(path);
+        if (st.isFile() && now - st.mtimeMs >= HISTORY_JUNK_MIN_AGE_MS) {
+          rmSync(path, { force: true });
+          removedTmp++;
+        }
+      } catch {
+        // vanished or racing: leave it
+      }
+      continue;
+    }
+    if (!name.endsWith(".json")) continue;
+    if (!owned.has(name)) {
+      try {
+        if (now - statSync(path).mtimeMs >= ORPHAN_QUEUE_MIN_AGE_MS) {
+          // Take the queue's lock, then look again: a job enqueued after the first look must survive.
+          const unlock = acquireLock(`${path}.lock`, DEFAULT_LOCK_TIMEOUT_MS);
+          let deleted = false;
+          try {
+            const parsed = JSON.parse(readUtf8Retrying(path)) as { jobs?: unknown[] } | null;
+            const liveJobs = Array.isArray(parsed?.jobs)
+              ? parsed.jobs.filter((j) => !isRetiredJobKind((j as { kind?: unknown } | null)?.kind))
+              : [];
+            if (liveJobs.length === 0) {
+              rmSync(path, { force: true });
+              queueScanCache.delete(path);
+              removed++;
+              deleted = true;
+            }
+          } finally {
+            unlock();
+          }
+          if (deleted) continue;
+        }
+      } catch {
+        // unreadable or racing: leave it
+        continue;
+      }
+    }
+    try {
+      const pruned = pruneRetiredQueueFile(path, now);
+      if (pruned.updated) {
+        prunedRetiredJobs += pruned.retiredJobs;
+        prunedRetiredRecent += pruned.retiredRecent;
       }
     } catch {
-      // unreadable or racing: leave it
+      // unreadable or locked: leave it for next housekeeping tick
     }
   }
   if (removed > 0) goLogf(`[runtime] removed ${removed} orphan queue files`);
+  if (removedTmp > 0) goLogf(`[runtime] removed ${removedTmp} stale queue .tmp files`);
+  if (prunedRetiredJobs > 0 || prunedRetiredRecent > 0) {
+    goLogf(
+      `[runtime] pruned ${prunedRetiredJobs} retired job(s) and ${prunedRetiredRecent} retired recent result(s)`,
+    );
+  }
 
   // Best-effort periodic sweep of stale .tmp files and legacy per-entity .lock files.
   for (const project of registered) {
@@ -1588,7 +1751,7 @@ function completeMutation(job: Job, err: Error | undefined): (state: QueueState)
 // --- dead letters -------------------------------------------------------------------------------
 
 export function isReleasableDeadLetter(job: Job): boolean {
-  return job.deadLetter === true;
+  return job.deadLetter === true && !isRetiredJobKind(job.kind);
 }
 
 function releaseDeadLetter(job: Job, now: string): void {
@@ -1865,6 +2028,7 @@ export function loadStatus(): Status {
     let queued = 0;
     let running = 0;
     for (const job of queue.jobs) {
+      if (isRetiredJobKind(job.kind)) continue;
       if (job.startedAt !== undefined && job.startedAt !== null) running++;
       else queued++;
     }

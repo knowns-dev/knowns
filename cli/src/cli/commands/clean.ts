@@ -13,6 +13,7 @@ export default defineCommand({
     "  - Managed Qdrant runtime & vector data (~/.knowns/runtime/qdrant)\n" +
     "  - Legacy local ONNX/HuggingFace embedding models (~/.knowns/models)\n" +
     "  - Legacy semantic indexing queues (~/.knowns/runtime/semantic-requests)\n" +
+    "  - Retired reconcile-qdrant queue jobs and orphaned runtime queue .tmp/.lock files (~/.knowns/runtime/queues)\n" +
     "  - Unbounded per-entity lock files (.knowns/history/locks/*.lock, ~/.knowns/.search/locks/memories/)\n" +
     "  - Orphaned history state .tmp files and .qdrant-initialized markers\n\n" +
     "Runs in dry-run preview mode by default. Pass --apply to delete the detected files.\n" +

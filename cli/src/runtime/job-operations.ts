@@ -16,6 +16,7 @@ import type { JobCancelResult, Operation, OperationState } from "./operation-typ
 import {
   enqueueReindex,
   isReleasableDeadLetter,
+  isRetiredJobKind,
   type Job,
   type JobKind,
   type JobResult,
@@ -233,7 +234,9 @@ export function observeJobs(projects: string[] = readProjects()): void {
     try {
       const q = loadQueueCached(root);
       for (const op of queueOperations(root, q)) now.set(op.id, op);
-      for (const r of q.recent ?? []) results.push({ root, r });
+      for (const r of q.recent ?? []) {
+        if (!isRetiredJobKind(r.kind)) results.push({ root, r });
+      }
     } catch {
       // an unreadable queue reports nothing
     }
