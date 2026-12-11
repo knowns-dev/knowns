@@ -2,7 +2,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { IndexService } from "../../src/runtime/index/index-service.ts";
+import { embedChunks, IndexService } from "../../src/runtime/index/index-service.ts";
 import { initSemanticSqlite } from "../../src/runtime/index/init-semantic.ts";
 import {
   retrieveWithRuntime,
@@ -137,5 +137,59 @@ describe("opt-in APIEmbedder + SQLiteVectorStore RAG", () => {
     expect(degraded.results.length).toBeGreaterThan(0);
     expect(degraded.runtime?.degraded).toBe(true);
     expect(degraded.runtime?.bootstrapQueued).toBeUndefined();
+  });
+
+  test("embedChunks surfaces underlying embedding error instead of returning empty vectors", async () => {
+    const failingEmbedder = {
+      embed: async () => {
+        throw new Error("API error (HTTP 503): service unavailable");
+      },
+      embedDocument: async () => {
+        throw new Error("API error (HTTP 503): service unavailable");
+      },
+      embedQuery: async () => {
+        throw new Error("API error (HTTP 503): service unavailable");
+      },
+      embedBatch: async () => {
+        throw new Error("API error (HTTP 503): service unavailable");
+      },
+      embedDocumentBatch: async () => {
+        throw new Error("API error (HTTP 503): service unavailable");
+      },
+      embedQueryBatch: async () => {
+        throw new Error("API error (HTTP 503): service unavailable");
+      },
+      dimensions: () => 4,
+      modelConfig: () => ({ name: "test", dimensions: 4, maxTokens: 512 }),
+      getTokenizer: () => undefined,
+      close: () => {},
+    };
+    const chunks = [
+      { id: "task:KN-1:chunk:description", type: "task" as const, content: "hello", tokenCount: 1 },
+    ];
+    await expect(embedChunks(failingEmbedder, chunks)).rejects.toThrow(
+      "embed chunks failed: API error (HTTP 503): service unavailable",
+    );
+
+    let call = 0;
+    const partialEmbedder = {
+      ...failingEmbedder,
+      embedDocumentBatch: async () => {
+        throw new Error("batch failed");
+      },
+      embedDocument: async () => {
+        call += 1;
+        if (call === 1) throw new Error("oversized chunk");
+        return Float32Array.from([1, 0, 0, 0]);
+      },
+    };
+    const twoChunks = [
+      { id: "task:KN-1:chunk:0", type: "task" as const, content: "bad", tokenCount: 1 },
+      { id: "task:KN-1:chunk:1", type: "task" as const, content: "good", tokenCount: 1 },
+    ];
+    const result = await embedChunks(partialEmbedder, twoChunks);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.id).toBe("task:KN-1:chunk:1");
+    expect(result[0]?.embedding?.length).toBe(4);
   });
 });

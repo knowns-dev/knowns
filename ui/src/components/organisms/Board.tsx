@@ -74,20 +74,8 @@ function crossProjectCardId(task: HubTask): string {
 const BOARD_CANVAS_CLASS = cn(
 	"flex h-full min-h-0 flex-1 flex-col overflow-hidden",
 	"[&>section>header]:shrink-0 [&>section>header]:pb-2",
-	"[&>section>div:has([data-lane='__all'])]:min-h-0",
-	"[&>section>div:has([data-lane='__all'])]:flex-1",
-	"[&>section>div:has([data-lane='__all'])]:overflow-x-auto!",
-	"[&>section>div:has([data-lane='__all'])]:overflow-y-hidden!",
-	"[&>section>div:has([data-lane='__all'])]:pb-4!",
-	"[&>section>div:has([data-lane='__all'])>div]:h-full",
-	"[&>section>div:has([data-lane='__all'])>div]:min-h-0",
-	"[&>section>div:has([data-lane='__all'])>div]:grid-rows-[auto_minmax(0,1fr)]",
-	"[&_[data-kb-cell][data-lane='__all']]:flex",
-	"[&_[data-kb-cell][data-lane='__all']]:h-full",
-	"[&_[data-kb-cell][data-lane='__all']]:min-h-0",
-	"[&_[data-kb-cell][data-lane='__all']]:flex-col",
-	"[&_[data-kb-cell][data-lane='__all']]:overflow-y-auto",
-	"[&_[data-kb-cell][data-lane='__all']]:overscroll-y-contain",
+	// Single-lane [data-lane="__all"] height & per-column scroll rules live in index.css
+	// so Tailwind never rewrites "__all" underscores into spaces.
 	"[&_[data-kb-list]]:gap-2",
 	"[&_[data-kb-list]:not(:has([data-kb-card],[data-kb-slot]))]:min-h-0",
 	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>[data-kb-list]+div]:mt-0",
