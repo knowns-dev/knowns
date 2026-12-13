@@ -31,7 +31,8 @@ jobs:
           - label: macOS Apple Silicon (.dmg)
             os: macos-latest
             target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app
+            dmg_arch: aarch64
             artifact_name: knowns-desktop-macos-arm64
             run_rust_tests: true
             herdr_url_var: KNOWNS_HERDR_CORE_URL_MACOS_ARM64
@@ -39,7 +40,8 @@ jobs:
           - label: macOS Intel (.dmg)
             os: macos-latest
             target: x86_64-apple-darwin
-            bundles: dmg
+            bundles: app
+            dmg_arch: x64
             artifact_name: knowns-desktop-macos-x64
             run_rust_tests: false
             herdr_url_var: KNOWNS_HERDR_CORE_URL_MACOS_X64
@@ -159,6 +161,41 @@ jobs:
           done
           cd desktop
           bun run tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+
+      - name: Package styled Retina macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then unset APPLE_SIGNING_IDENTITY; fi
+          if ! command -v dmgbuild >/dev/null 2>&1 && ! command -v uvx >/dev/null 2>&1 && ! python3 -c "import dmgbuild" >/dev/null 2>&1; then
+            python3 -m venv /tmp/dmgbuild-venv
+            /tmp/dmgbuild-venv/bin/pip install --quiet dmgbuild
+            export PATH="/tmp/dmgbuild-venv/bin:$PATH"
+          fi
+          APP_BUNDLE="desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Knowns.app"
+          OUT_DMG="desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/Knowns_${{ steps.meta.outputs.version }}_${{ matrix.dmg_arch }}.dmg"
+
+          # Ensure the app bundle has an intact code signature seal before packaging the DMG.
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "Ad-hoc deep signing unsigned preview bundle: $APP_BUNDLE"
+            codesign --force --deep --sign - "$APP_BUNDLE"
+          fi
+          codesign --verify --deep --strict "$APP_BUNDLE"
+
+          bash desktop/scripts/build-dmg.sh "$APP_BUNDLE" "$OUT_DMG"
+
+          # Mount the resulting DMG read-only and verify the packaged app bundle signature seal.
+          MNT_DIR="$(mktemp -d /tmp/knowns-dmg-verify.XXXXXX)"
+          cleanup_mnt() {
+            hdiutil detach -quiet -force "$MNT_DIR" 2>/dev/null || true
+            rm -rf "$MNT_DIR"
+          }
+          trap cleanup_mnt EXIT
+          hdiutil attach -nobrowse -readonly -noautoopen -quiet -mountpoint "$MNT_DIR" "$OUT_DMG"
+          codesign --verify --deep --strict "$MNT_DIR/Knowns.app"
+          echo "Verified intact bundle signature inside DMG: $OUT_DMG"
 
       - name: Collect built installer artifacts and SHA-256 checksums
         shell: bash

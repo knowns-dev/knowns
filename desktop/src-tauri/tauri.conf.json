@@ -45,7 +45,22 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "dmg": {
+        "background": "../scripts/dmg-assets/background.png",
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 175,
+          "y": 203
+        },
+        "applicationFolderPosition": {
+          "x": 485,
+          "y": 203
+        }
+      }
     },
     "windows": {
       "nsis": {

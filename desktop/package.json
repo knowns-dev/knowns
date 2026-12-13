@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
+    "build:dmg": "tauri build --bundles app && ./scripts/build-dmg.sh src-tauri/target/release/bundle/macos/Knowns.app",
+    "dmg:bg": "python3 ./scripts/generate-dmg-bg.py",
     "tauri": "tauri",
     "icons": "tauri icon ../images/logo.png -o src-tauri/icons"
   },
