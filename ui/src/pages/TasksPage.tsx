@@ -5,19 +5,17 @@ import { cn } from "../lib/utils";
 import { navigateTo } from "../lib/navigation";
 import { Board } from "../components/organisms";
 import { TaskDetailSheet } from "../components/organisms/TaskDetail/TaskDetailSheet";
-import {
-	filterCrossProjectTasks,
-	formatCrossProjectSubtitle,
-} from "../components/organisms/specInspectorHelpers";
+import { formatCrossProjectSubtitle } from "../components/organisms/specInspectorHelpers";
 import { TaskGroupedView } from "./TasksPage/TaskGroupedView";
 import { TaskListView } from "./TasksPage/TaskListView";
 import { TasksFilterBar, type AssigneeFilterOption, type TasksFilterState } from "./TasksPage/TasksFilterBar";
 import { ALL_ASSIGNEES, assigneeLabel, UNASSIGNED } from "./TasksPage/assignees";
 import { Button } from "../components/ui/button";
-import { api, hubApi, LifecycleAPIError, type HubTask, type TaskFilters } from "../api/client";
+import { api, LifecycleAPIError, type HubTask, type TaskFilters } from "../api/client";
 import { useConfig } from "../contexts/ConfigContext";
 import { useHubOptional } from "../contexts/HubContext";
-import { useSSEEvent } from "../contexts/SSEContext";
+import type { HubColumnQuery } from "../hooks/useHubTaskColumns";
+import { useHubTaskCounts, type HubTaskCountsParams } from "../hooks/useHubTaskCounts";
 import { useTaskCounts } from "../hooks/useTaskCounts";
 import { DEFAULT_STATUSES } from "./config/useConfigDraft";
 import type { TaskLifecycleResponse } from "../models/taskLifecycle";
@@ -64,9 +62,6 @@ function isViewMode(value: unknown): value is ViewMode {
 }
 
 const ALL_PROJECTS = "__all_projects__";
-
-// Lightweight SWR cache so switching back to All tasks / My tasks renders immediately.
-const hubTasksCache = new Map<string, { tasks: HubTask[]; projects: Array<{ id: string; name: string }> }>();
 
 export default function TasksPage({
 	onTasksUpdate,
@@ -129,20 +124,8 @@ export default function TasksPage({
 		project: projectFilter,
 	} = filterState;
 
-	// Cross-project aggregated task list
-	const hubScopeKey = isCrossProject ? `${crossViewKind}:${lifecycleFilter}` : "";
-	const initialHubCache = hubScopeKey ? hubTasksCache.get(hubScopeKey) : undefined;
-	const [hubTasks, setHubTasks] = useState<HubTask[]>(() => initialHubCache?.tasks ?? []);
-	const [hubProjects, setHubProjects] = useState<Array<{ id: string; name: string }>>(
-		() => initialHubCache?.projects ?? [],
-	);
-	const [hubLoading, setHubLoading] = useState(false);
-	const [hubLoadedKey, setHubLoadedKey] = useState(() => (initialHubCache ? hubScopeKey : ""));
-	const [hubError, setHubError] = useState<string | null>(null);
+	// Cross-project server-paged query + lightweight facet counts (never downloads all 10k+ tasks).
 	const [hubRefreshTick, setHubRefreshTick] = useState(0);
-	const hubFetchGenRef = useRef(0);
-	const hubEffectiveLoading = isCrossProject && (hubLoading || hubLoadedKey !== hubScopeKey);
-
 	const triggerHubRefresh = useCallback(() => {
 		setHubRefreshTick((tick) => tick + 1);
 	}, []);
@@ -151,61 +134,8 @@ export default function TasksPage({
 		if (!isCrossProject) {
 			setCrossSelected(null);
 			setFilterState((prev) => (prev.project === ALL_PROJECTS ? prev : { ...prev, project: ALL_PROJECTS }));
-			setHubLoadedKey("");
-			return;
 		}
-		const controller = new AbortController();
-		const gen = ++hubFetchGenRef.current;
-		const requestKey = `${crossViewKind}:${lifecycleFilter}`;
-		const cached = hubTasksCache.get(requestKey);
-		if (cached) {
-			setHubTasks(cached.tasks);
-			setHubProjects(cached.projects);
-			setHubLoadedKey(requestKey);
-			setHubLoading(false);
-		} else {
-			setHubLoading(true);
-		}
-		setHubError(null);
-		hubApi
-			.getTasks({
-				view: crossViewKind,
-				includeArchived: lifecycleFilter === "archived" || lifecycleFilter === "all",
-				summary: true,
-				signal: controller.signal,
-			})
-			.then((res) => {
-				if (hubFetchGenRef.current !== gen) return;
-				hubTasksCache.set(requestKey, { tasks: res.tasks, projects: res.projects });
-				setHubTasks(res.tasks);
-				setHubProjects(res.projects);
-				setHubLoadedKey(requestKey);
-				setHubError(null);
-			})
-			.catch((err) => {
-				if (err instanceof DOMException && err.name === "AbortError") return;
-				if (hubFetchGenRef.current !== gen) return;
-				setHubLoadedKey(requestKey);
-				setHubError(err instanceof Error ? err.message : "Failed to load tasks across projects");
-			})
-			.finally(() => {
-				if (hubFetchGenRef.current === gen) setHubLoading(false);
-			});
-		return () => controller.abort();
-	}, [isCrossProject, crossViewKind, lifecycleFilter, hubRefreshTick, refreshTrigger]);
-
-	useSSEEvent("tasks:updated", () => {
-		if (isCrossProject) triggerHubRefresh();
-	}, [isCrossProject, triggerHubRefresh]);
-	useSSEEvent("tasks:refresh", () => {
-		if (isCrossProject) triggerHubRefresh();
-	}, [isCrossProject, triggerHubRefresh]);
-	useSSEEvent("tasks:lifecycle", () => {
-		if (isCrossProject) triggerHubRefresh();
-	}, [isCrossProject, triggerHubRefresh]);
-	useSSEEvent("hub:refresh", () => {
-		if (isCrossProject) triggerHubRefresh();
-	}, [isCrossProject, triggerHubRefresh]);
+	}, [isCrossProject]);
 	const [restoreOpen, setRestoreOpen] = useState(false);
 	const [restoreResponse, setRestoreResponse] = useState<TaskLifecycleResponse | null>(null);
 	const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -296,39 +226,73 @@ export default function TasksPage({
 		};
 	}, [projectScopedEnabled, lifecycleFilter, refreshTrigger, config?.defaultLabels]);
 
-	const filteredCrossTasks = useMemo<HubTask[]>(() => {
-		if (!isCrossProject) return [];
-		const base = filterCrossProjectTasks(hubTasks, {
-			lifecycleFilter,
+	const crossRefreshTrigger = hubRefreshTick + refreshTrigger;
+	const crossBaseCountsParams = useMemo<HubTaskCountsParams>(
+		() => ({
+			view: crossViewKind,
+			lifecycle: lifecycleFilter,
+			includeArchived: lifecycleFilter === "archived" || lifecycleFilter === "all",
+		}),
+		[crossViewKind, lifecycleFilter],
+	);
+	const hasCrossExtraFilter =
+		projectFilter !== ALL_PROJECTS ||
+		assigneeFilter !== ALL_ASSIGNEES ||
+		Boolean(priorityFilter) ||
+		Boolean(labelFilter) ||
+		Boolean(queryFilter.trim()) ||
+		topLevelOnly;
+	const crossFilteredCountsParams = useMemo<HubTaskCountsParams>(
+		() => ({
+			...crossBaseCountsParams,
+			...(projectFilter !== ALL_PROJECTS ? { project: projectFilter } : {}),
+			...(priorityFilter ? { priority: priorityFilter } : {}),
+			...(labelFilter ? { label: labelFilter } : {}),
+			...(queryFilter.trim() ? { q: queryFilter.trim() } : {}),
+			...(topLevelOnly ? { parent: "none" } : {}),
+			...(assigneeFilter === UNASSIGNED
+				? { unassigned: true }
+				: assigneeFilter !== ALL_ASSIGNEES
+					? { assignee: assigneeFilter }
+					: {}),
+		}),
+		[
+			crossBaseCountsParams,
+			projectFilter,
+			priorityFilter,
+			labelFilter,
+			queryFilter,
+			topLevelOnly,
 			assigneeFilter,
-			allAssigneesValue: ALL_ASSIGNEES,
-			unassignedValue: UNASSIGNED,
-			projectFilter: projectFilter === ALL_PROJECTS ? undefined : projectFilter,
-		});
-		const qLower = queryFilter.trim().toLowerCase();
-		return base.filter((task) => {
-			if (effectiveStatusFilter && task.status !== effectiveStatusFilter) return false;
-			if (priorityFilter && task.priority.toLowerCase() !== priorityFilter.toLowerCase()) return false;
-			if (labelFilter && !(task.labels ?? []).includes(labelFilter)) return false;
-			if (topLevelOnly && task.parent) return false;
-			if (qLower) {
-				const haystack = `${task.id} ${task.title} ${task.description ?? ""} ${(task.labels ?? []).join(" ")}`.toLowerCase();
-				if (!haystack.includes(qLower)) return false;
-			}
-			return true;
-		});
-	}, [
+		],
+	);
+	const { counts: hubBaseCounts, loading: hubBaseLoading } = useHubTaskCounts(
+		crossBaseCountsParams,
 		isCrossProject,
-		hubTasks,
-		lifecycleFilter,
-		assigneeFilter,
-		projectFilter,
-		effectiveStatusFilter,
-		priorityFilter,
-		labelFilter,
-		topLevelOnly,
-		queryFilter,
-	]);
+		crossRefreshTrigger,
+	);
+	const { counts: hubFilteredCounts, loading: hubFilteredLoading } = useHubTaskCounts(
+		crossFilteredCountsParams,
+		isCrossProject && hasCrossExtraFilter,
+		crossRefreshTrigger,
+	);
+	const crossShownCounts = hasCrossExtraFilter ? (hubFilteredCounts ?? hubBaseCounts) : hubBaseCounts;
+	const hubCountsLoading = hasCrossExtraFilter ? hubFilteredLoading : hubBaseLoading;
+	const crossTotal = useMemo(() => {
+		if (!isCrossProject || !crossShownCounts) return null;
+		if (effectiveStatusFilter) return crossShownCounts.byStatus[effectiveStatusFilter] ?? 0;
+		return crossShownCounts.total;
+	}, [isCrossProject, crossShownCounts, effectiveStatusFilter]);
+
+	const crossProjectQuery = useMemo<HubColumnQuery | undefined>(() => {
+		if (!isCrossProject) return undefined;
+		return {
+			...crossFilteredCountsParams,
+			...(effectiveStatusFilter ? { status: effectiveStatusFilter } : {}),
+		};
+	}, [isCrossProject, crossFilteredCountsParams, effectiveStatusFilter]);
+
+	const hubProjects = hubBaseCounts?.projects ?? [];
 
 	const crossProjectCount = useMemo(() => {
 		if (!isCrossProject) return 0;
@@ -345,15 +309,8 @@ export default function TasksPage({
 
 	const availableLabels = useMemo(() => {
 		if (!isCrossProject) return projectLabels;
-		const set = new Set<string>();
-		for (const t of hubTasks) {
-			for (const lbl of t.labels ?? []) {
-				const trimmed = lbl.trim();
-				if (trimmed) set.add(trimmed);
-			}
-		}
-		return [...set].sort((a, b) => a.localeCompare(b));
-	}, [isCrossProject, projectLabels, hubTasks]);
+		return hubBaseCounts?.labels ?? [];
+	}, [isCrossProject, projectLabels, hubBaseCounts?.labels]);
 
 	const availableStatuses = useMemo(() => {
 		const extra = (config?.statuses ?? []).filter((s) => !DEFAULT_STATUSES.includes(s));
@@ -362,32 +319,7 @@ export default function TasksPage({
 
 	const assigneeChipOptions = useMemo<AssigneeFilterOption[]>(() => {
 		const count = (n: number) => ` (${n})`;
-		if (isCrossProject) {
-			const by: Record<string, number> = {};
-			for (const task of hubTasks) {
-				const key = task.assignee?.trim() ?? "";
-				by[key] = (by[key] ?? 0) + 1;
-			}
-			const people = Object.entries(by)
-				.filter(([a, n]) => a !== "" && n > 0)
-				.sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
-			return [
-				...(assigneeFilter !== ALL_ASSIGNEES &&
-				assigneeFilter !== UNASSIGNED &&
-				!people.some(([a]) => a === assigneeFilter)
-					? [{ value: assigneeFilter, name: assigneeLabel(assigneeFilter), label: `${assigneeLabel(assigneeFilter)}${count(0)}` }]
-					: []),
-				...people.map(([a, n]) => ({
-					value: a,
-					name: assigneeLabel(a),
-					label: `${assigneeLabel(a)}${count(n)}`,
-				})),
-				...((by[""] ?? 0) > 0 || assigneeFilter === UNASSIGNED
-					? [{ value: UNASSIGNED, name: "Unassigned", label: `${assigneeLabel(UNASSIGNED)}${count(by[""] ?? 0)}` }]
-					: []),
-			];
-		}
-		const by = peopleCounts?.byAssignee ?? {};
+		const by = isCrossProject ? (hubBaseCounts?.byAssignee ?? {}) : (peopleCounts?.byAssignee ?? {});
 		const people = Object.entries(by)
 			.filter(([a, n]) => a !== "" && n > 0)
 			.sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
@@ -406,7 +338,7 @@ export default function TasksPage({
 				? [{ value: UNASSIGNED, name: "Unassigned", label: `${assigneeLabel(UNASSIGNED)}${count(by[""] ?? 0)}` }]
 				: []),
 		];
-	}, [isCrossProject, hubTasks, peopleCounts, assigneeFilter]);
+	}, [isCrossProject, hubBaseCounts?.byAssignee, peopleCounts, assigneeFilter]);
 
 	// The archived tasks (for "Restore archived…"): every id, paged through the server's list.
 	const archivedCount = peopleCounts?.archived.total ?? 0;
@@ -593,9 +525,9 @@ export default function TasksPage({
 
 	const headerStatus = isCrossProject ? (
 		<span className="tabular-nums">
-			{hubLoading && hubTasks.length === 0
+			{crossTotal === null && hubCountsLoading
 				? "Loading tasks..."
-				: formatCrossProjectSubtitle(filteredCrossTasks.length, crossProjectCount)}
+				: formatCrossProjectSubtitle(crossTotal ?? viewTotal ?? 0, crossProjectCount)}
 		</span>
 	) : (
 		<span className="tabular-nums">
@@ -694,7 +626,7 @@ export default function TasksPage({
 				lifecycleFilter === "current" &&
 				!hasExtraFilter &&
 				(isCrossProject
-					? projectFilter === ALL_PROJECTS && !hubEffectiveLoading && !hubError && filteredCrossTasks.length === 0
+					? projectFilter === ALL_PROJECTS && !hubCountsLoading && crossTotal === 0
 					: viewTotal === 0) ? (
 					// The board keeps its empty columns (they are drop targets); the header owns "New Task".
 					<div className="flex flex-1 items-center justify-center" data-testid="tasks-empty">
@@ -708,10 +640,9 @@ export default function TasksPage({
 						filters={filters}
 						onTaskClick={handleTaskClick}
 						onChanged={refreshVisibleData}
-						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
-						crossProjectLoading={hubEffectiveLoading}
-						crossProjectError={hubError}
-						onCrossProjectRetry={triggerHubRefresh}
+						crossProjectQuery={crossProjectQuery}
+						crossProjectCounts={crossShownCounts ?? undefined}
+						crossProjectRefreshTrigger={crossRefreshTrigger}
 						controlsSlot={filterEndSlot}
 					/>
 				) : viewMode === "list" ? (
@@ -720,10 +651,9 @@ export default function TasksPage({
 						onTotal={setViewTotal}
 						onTaskClick={handleTaskClick}
 						onArchiveSelected={(ids) => void handleBatchArchivePreview(0, SELECTED_ARCHIVE_LABEL, ids)}
-						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
-						crossProjectLoading={hubEffectiveLoading}
-						crossProjectError={hubError}
-						onCrossProjectRetry={triggerHubRefresh}
+						crossProjectQuery={crossProjectQuery}
+						crossProjectCounts={crossShownCounts ?? undefined}
+						crossProjectRefreshTrigger={crossRefreshTrigger}
 						controlsSlot={filterEndSlot}
 					/>
 				) : (
@@ -732,10 +662,9 @@ export default function TasksPage({
 						onTotal={setViewTotal}
 						onTaskClick={handleTaskClick}
 						onNewTask={onNewTask}
-						crossProjectTasks={isCrossProject ? filteredCrossTasks : undefined}
-						crossProjectLoading={hubEffectiveLoading}
-						crossProjectError={hubError}
-						onCrossProjectRetry={triggerHubRefresh}
+						crossProjectQuery={crossProjectQuery}
+						crossProjectCounts={crossShownCounts ?? undefined}
+						crossProjectRefreshTrigger={crossRefreshTrigger}
 						controlsSlot={filterEndSlot}
 					/>
 				)}

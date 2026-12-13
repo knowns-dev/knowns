@@ -38,7 +38,7 @@ import { registerConfig } from "./routes/config.ts";
 import { registerDecisions } from "./routes/decisions.ts";
 import { registerDocs } from "./routes/docs.ts";
 import { registerEmbeddingModels, registerGraph } from "./routes/graph.ts";
-import { registerHub } from "./routes/hub.ts";
+import { type HubHandle, registerHub } from "./routes/hub.ts";
 import { registerImports } from "./routes/imports.ts";
 import { registerIntegrations } from "./routes/integrations.ts";
 import { registerMemories } from "./routes/memories.ts";
@@ -123,6 +123,8 @@ export class Server {
   private serviceMonitor: ServiceMonitor | undefined;
   private unsubStatus: (() => void) | undefined;
   private workersCleanup: (() => void) | undefined;
+  private hubHandle: HubHandle | undefined;
+  private hubWarmupTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly activePtySockets = new Set<Bun.ServerWebSocket<WorkerPtyWsData>>();
   private readonly operations: OperationRegistry;
   private sweepTimer: ReturnType<typeof setTimeout> | undefined;
@@ -245,7 +247,7 @@ export class Server {
     registerSkills(r, app);
     registerAudit(r);
     registerWorkspaces(r, app);
-    registerHub(r, app);
+    this.hubHandle = registerHub(r, app);
     registerIntegrations(r, app);
     this.workersCleanup = registerWorkers(r, app).cleanup;
     if (this.lspManager) registerLsp(r, app, () => this.lspManager);
@@ -785,6 +787,10 @@ export class Server {
     }
     this.startRuntimeStatusEvents();
     this.startServiceMonitor();
+    this.hubWarmupTimer = setTimeout(() => {
+      this.hubWarmupTimer = undefined;
+      if (!this.stopped) this.hubHandle?.warmup();
+    }, 200);
     if (this.opts.tunnel) void this.autoStartTunnel();
   }
 
@@ -839,9 +845,11 @@ export class Server {
     await step(() => {
       this.serviceMonitor?.stop();
       if (this.sweepTimer) clearInterval(this.sweepTimer);
+      if (this.hubWarmupTimer) clearTimeout(this.hubWarmupTimer);
     });
     await step(() => this.unsubStatus?.());
     await step(() => this.workersCleanup?.());
+    await step(() => this.hubHandle?.cleanup());
     await step(() => {
       for (const ws of [...this.activePtySockets]) {
         ws.data.closed = true;
@@ -870,6 +878,11 @@ export class Server {
 
   /** Requests a graceful stop (tests and the init --open path). */
   close(): void {
+    if (this.hubWarmupTimer) {
+      clearTimeout(this.hubWarmupTimer);
+      this.hubWarmupTimer = undefined;
+    }
+    this.hubHandle?.cleanup();
     this.shutdownResolve?.();
   }
 }

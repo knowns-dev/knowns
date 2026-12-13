@@ -1,15 +1,19 @@
 // KN-4FQN0P: .knowns/agent-work.json, the ephemeral record of which MCP agent is working on which task.
 // Not part of 0.34.x: Go ignores the file and the TS task file never carries it, so D10 holds. Claims are
 // advisory: Task.workedBy is derived from them (see deriveWorkedBy) and a stale claim is simply ignored.
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentClaim, agentWorkFileSchema, type WorkedBy } from "../../models/agent-work.ts";
 import type { Task } from "../../models/task.ts";
 import type { TimeState } from "../../models/time.ts";
 import { parseBoundary } from "../../schema/index.ts";
 import { readFileRetrying } from "../core/fs-retry.ts";
+import { StatCache } from "../core/stat-cache.ts";
 import type { Store } from "../core/store.ts";
 import { parseJsonPreservingNumbers, writeJson } from "../core/util.ts";
 import { isNotFound } from "./internal.ts";
+
+const agentWorkCache = new StatCache<readonly AgentClaim[]>({ budgetBytes: 4 * 1024 * 1024 });
 
 /** A claim with no running timer is dropped after this long (a session that died without stopping). */
 export const CLAIM_TTL_MS = 12 * 60 * 60 * 1000;
@@ -44,21 +48,21 @@ export class AgentWorkStore {
 
   /** An unreadable or malformed file reads as no claims: the data is advisory and must never block work. */
   list(): AgentClaim[] {
-    let data: string;
+    const filePath = this.path();
+    if (!existsSync(filePath)) return [];
     try {
-      data = readFileRetrying(this.path(), "utf8");
+      const cached = agentWorkCache.read(filePath, () => {
+        const data = readFileRetrying(filePath, "utf8");
+        const file = parseBoundary(
+          agentWorkFileSchema,
+          parseJsonPreservingNumbers(data),
+          "agent-work.json",
+        );
+        return file.claims ?? [];
+      });
+      return cached.length === 0 ? [] : cached.map((c) => ({ ...c }));
     } catch (e) {
       if (isNotFound(e)) return [];
-      return [];
-    }
-    try {
-      const file = parseBoundary(
-        agentWorkFileSchema,
-        parseJsonPreservingNumbers(data),
-        "agent-work.json",
-      );
-      return file.claims ?? [];
-    } catch {
       return [];
     }
   }
@@ -132,6 +136,7 @@ export function attachWorkedBy(
   agentWork: AgentWorkStore,
   readTime: () => TimeState,
 ): void {
+  if (tasks.length === 0) return;
   const claims = agentWork.list();
   if (claims.length === 0) return;
   let time: TimeState;
@@ -140,12 +145,14 @@ export function attachWorkedBy(
   } catch {
     time = { active: [] };
   }
+  const byTaskId = new Map<string, AgentClaim>();
+  for (const c of claims) {
+    if (!byTaskId.has(c.taskId)) byTaskId.set(c.taskId, c);
+  }
   for (const task of tasks) {
-    const w = deriveWorkedBy(
-      task,
-      claims.find((c) => c.taskId === task.id),
-      time,
-    );
+    const claim = byTaskId.get(task.id);
+    if (!claim) continue;
+    const w = deriveWorkedBy(task, claim, time);
     if (w) task.workedBy = w;
   }
 }

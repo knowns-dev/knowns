@@ -1,7 +1,7 @@
 // Port of internal/storage/decision_store.go: System Decisions in .knowns/decisions/.
 
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   type DecisionEntry,
   type DecisionReviewMatch,
@@ -14,6 +14,7 @@ import {
   validDecisionStatus,
 } from "../../models/decision.ts";
 import { readUtf8Retrying } from "../core/fs-retry.ts";
+import { StatCache } from "../core/stat-cache.ts";
 import type { Store } from "../core/store.ts";
 import { atomicWrite, goTrimSpace, splitFrontmatter } from "../core/util.ts";
 import {
@@ -270,6 +271,8 @@ export function appendUniqueStrings(
 const contains = (values: readonly string[] | undefined, target: string) =>
   (values ?? []).includes(target);
 
+const sharedDecisionParses = new StatCache<DecisionEntry>({ budgetBytes: 16 * 1024 * 1024 });
+
 export class DecisionStore {
   readonly root: string;
   /** Test seam mirroring DecisionStore.writeFile in Go. */
@@ -309,6 +312,39 @@ export class DecisionStore {
       if (x === y) return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
       return y - x;
     });
+  }
+
+  /** Read-only cached listing backed by StatCache for aggregation views (Hub knowledge, search). */
+  listReadOnly(): DecisionEntry[] {
+    const dir = this.decisionsDir();
+    const pass = sharedDecisionParses.pass(dir + sep);
+    try {
+      const decisions: DecisionEntry[] = [];
+      for (const e of readDirSorted(dir)) {
+        if (e.isDirectory() || !e.name.endsWith(".md")) continue;
+        const abs = join(dir, e.name);
+        try {
+          decisions.push(pass.read(abs, () => this.parseFile(abs)));
+        } catch {
+          // skip
+        }
+      }
+      return decisions.sort((a, b) => {
+        const x = parseIso(a.createdAt)?.ms ?? 0;
+        const y = parseIso(b.createdAt)?.ms ?? 0;
+        if (x === y) return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        return y - x;
+      });
+    } finally {
+      pass.end();
+    }
+  }
+
+  /** Count decision markdown files without reading or parsing their contents. */
+  count(): number {
+    return readDirSorted(this.decisionsDir()).filter(
+      (e) => !e.isDirectory() && e.name.endsWith(".md"),
+    ).length;
   }
 
   get(id: string): DecisionEntry {

@@ -824,4 +824,210 @@ describe("Multi-Project Hub backend (StorePool, ?project=<id>, /api/hub/*)", () 
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("GET /api/hub/tasks supports keyset cursor pagination, sort, label/parent/unassigned/lifecycle filters, and GET /api/hub/tasks/counts", async () => {
+    const fx = createHubFixture(
+      [
+        { key: "p1", name: "Alpha" },
+        { key: "p2", name: "Beta" },
+      ],
+      { activeKey: "p1" },
+    );
+    cleanups.push(() => fx.cleanup());
+
+    const p1 = fx.project("p1");
+    const p2 = fx.project("p2");
+    const s1 = createStorage(p1.store);
+    const s2 = createStorage(p2.store);
+
+    await s1.tasks.create({
+      id: "A-1",
+      title: "Root task",
+      status: "in-progress",
+      priority: "high",
+      assignee: "@alice",
+      labels: ["perf", "backend"],
+      createdAt: "2026-12-01T01:00:00Z",
+      updatedAt: "2026-12-05T00:00:00Z",
+      archived: false,
+      acceptanceCriteria: [
+        { text: "AC 1", completed: true },
+        { text: "AC 2", completed: false },
+      ],
+      timeSpent: 0,
+    });
+    await s1.tasks.create({
+      id: "A-2",
+      title: "Child task",
+      status: "todo",
+      priority: "medium",
+      parent: "A-1",
+      labels: ["backend"],
+      createdAt: "2026-12-01T02:00:00Z",
+      updatedAt: "2026-12-04T00:00:00Z",
+      archived: false,
+      acceptanceCriteria: [],
+      timeSpent: 0,
+    });
+    await s2.tasks.create({
+      id: "B-1",
+      title: "Done task",
+      status: "done",
+      priority: "low",
+      assignee: "@bob",
+      labels: ["frontend"],
+      createdAt: "2026-12-01T03:00:00Z",
+      updatedAt: "2026-12-03T00:00:00Z",
+      archived: false,
+      acceptanceCriteria: [],
+      timeSpent: 0,
+    });
+    await s2.tasks.create({
+      id: "B-2",
+      title: "Second beta task",
+      status: "todo",
+      priority: "high",
+      labels: ["perf"],
+      createdAt: "2026-12-01T04:00:00Z",
+      updatedAt: "2026-12-02T00:00:00Z",
+      archived: false,
+      acceptanceCriteria: [],
+      timeSpent: 0,
+    });
+
+    // Multi-page traversal with limit=2 (summary=true)
+    const page1 = await fx.req("GET", "/api/hub/tasks?summary=true&limit=2");
+    expect(page1.status).toBe(200);
+    const b1 = page1.json as {
+      tasks: Array<{ id: string; subtasks?: string[] }>;
+      total: number;
+      limit: number;
+      nextCursor?: string;
+    };
+    expect(b1.total).toBe(4);
+    expect(b1.limit).toBe(2);
+    expect(b1.tasks.map((t) => t.id)).toEqual(["A-1", "A-2"]);
+    expect(b1.tasks[0]?.subtasks).toEqual(["A-2"]);
+    expect(b1.nextCursor).toBeDefined();
+
+    const page2 = await fx.req(
+      "GET",
+      `/api/hub/tasks?summary=true&limit=2&cursor=${encodeURIComponent(b1.nextCursor as string)}`,
+    );
+    expect(page2.status).toBe(200);
+    const b2 = page2.json as { tasks: Array<{ id: string }>; total: number; nextCursor?: string };
+    expect(b2.total).toBe(4);
+    expect(b2.tasks.map((t) => t.id)).toEqual(["B-1", "B-2"]);
+    expect(b2.nextCursor).toBeUndefined();
+
+    // Invalid cursor returns 400
+    const badCursor = await fx.req("GET", "/api/hub/tasks?limit=2&cursor=not-valid");
+    expect(badCursor.status).toBe(400);
+
+    // Filters: label, parent=none, unassigned, lifecycle=active|done, sort=priority
+    const byLabel = await fx.req("GET", "/api/hub/tasks?summary=true&label=perf");
+    expect((byLabel.json as { tasks: Array<{ id: string }> }).tasks.map((t) => t.id)).toEqual([
+      "A-1",
+      "B-2",
+    ]);
+
+    const rootsOnly = await fx.req("GET", "/api/hub/tasks?summary=true&parent=none");
+    expect((rootsOnly.json as { tasks: Array<{ id: string }> }).tasks.map((t) => t.id)).toEqual([
+      "A-1",
+      "B-1",
+      "B-2",
+    ]);
+
+    const unassignedOnly = await fx.req("GET", "/api/hub/tasks?summary=true&unassigned=true");
+    expect(
+      (unassignedOnly.json as { tasks: Array<{ id: string }> }).tasks.map((t) => t.id),
+    ).toEqual(["A-2", "B-2"]);
+
+    const doneOnly = await fx.req("GET", "/api/hub/tasks?summary=true&lifecycle=done");
+    expect((doneOnly.json as { tasks: Array<{ id: string }> }).tasks.map((t) => t.id)).toEqual([
+      "B-1",
+    ]);
+
+    const byPriority = await fx.req("GET", "/api/hub/tasks?summary=true&sort=priority&limit=2");
+    expect((byPriority.json as { tasks: Array<{ id: string }> }).tasks.map((t) => t.id)).toEqual([
+      "A-1",
+      "B-2",
+    ]);
+
+    // GET /api/hub/tasks/counts aggregates facets accurately
+    const countsRes = await fx.req("GET", "/api/hub/tasks/counts");
+    expect(countsRes.status).toBe(200);
+    const counts = countsRes.json as {
+      total: number;
+      byStatus: Record<string, number>;
+      byProject: Record<string, number>;
+      byAssignee: Record<string, number>;
+      labels: string[];
+    };
+    expect(counts.total).toBe(4);
+    expect(counts.byStatus).toEqual({ "in-progress": 1, todo: 2, done: 1 });
+    expect(counts.byProject).toEqual({ [p1.id]: 2, [p2.id]: 2 });
+    expect(counts.byAssignee).toEqual({ "@alice": 1, "@bob": 1, "": 2 });
+    expect(counts.labels).toEqual(["backend", "frontend", "perf"]);
+  });
+
+  test("persistent hub-meta.sqlite cache survives server restart and reconciles new writes", async () => {
+    const fx = createHubFixture([{ key: "p1", name: "RepoOne" }], { activeKey: "p1" });
+    cleanups.push(() => fx.cleanup());
+    const p1 = fx.project("p1");
+    const s1 = createStorage(p1.store);
+
+    await s1.tasks.create({
+      id: "R1-1",
+      title: "Initial persisted task",
+      status: "in-progress",
+      priority: "high",
+      labels: ["cache"],
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+      archived: false,
+      acceptanceCriteria: [],
+      timeSpent: 0,
+    });
+
+    // Populate SQLite cache on server 1
+    const first = await fx.req("GET", "/api/hub/summary");
+    expect(first.status).toBe(200);
+    expect(existsSync(join(fx.home, ".knowns", "cache", "hub-meta.sqlite"))).toBe(true);
+    fx.server.close();
+
+    // Add a new task while server is stopped, then boot a fresh Server 2
+    await s1.tasks.create({
+      id: "R1-2",
+      title: "Created offline",
+      status: "todo",
+      priority: "medium",
+      labels: [],
+      createdAt: "2026-12-02T00:00:00Z",
+      updatedAt: "2026-12-02T00:00:00Z",
+      archived: false,
+      acceptanceCriteria: [],
+      timeSpent: 0,
+    });
+
+    const prevHome = process.env.HOME;
+    process.env.HOME = fx.home;
+    const server2 = new Server(p1.store, p1.dir, 0);
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    try {
+      const res = await server2.handle(
+        new Request("http://127.0.0.1:6420/api/hub/tasks?summary=true&limit=10", {
+          headers: { host: "127.0.0.1:6420" },
+        }),
+        "127.0.0.1",
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { tasks: Array<{ id: string }>; total: number };
+      expect(body.total).toBe(2);
+      expect(body.tasks.map((t) => t.id)).toEqual(["R1-2", "R1-1"]);
+    } finally {
+      server2.close();
+    }
+  });
 });
