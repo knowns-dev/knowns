@@ -32,6 +32,7 @@ import {
   routingPath,
 } from "./http.ts";
 import { watchJobQueues } from "./job-watch.ts";
+import { closeListIndexesFor } from "./list-index.ts";
 import { createLspManager, lspRuntimeStatuses, registerLsp } from "./lsp.ts";
 import { OperationRegistry } from "./operations.ts";
 import { registerConfig } from "./routes/config.ts";
@@ -851,6 +852,13 @@ export class Server {
     await step(() => this.workersCleanup?.());
     await step(() => this.hubHandle?.cleanup());
     await step(() => {
+      const store = this.manager.getStore();
+      if (store) {
+        const s = storageFor(store);
+        closeListIndexesFor(s.tasks, s.docs);
+      }
+    });
+    await step(() => {
       for (const ws of [...this.activePtySockets]) {
         ws.data.closed = true;
         ws.data.session?.close();
@@ -883,6 +891,12 @@ export class Server {
       this.hubWarmupTimer = undefined;
     }
     this.hubHandle?.cleanup();
+    const store = this.manager.getStore();
+    if (store) {
+      const s = storageFor(store);
+      closeListIndexesFor(s.tasks, s.docs);
+    }
+    this.operations.close();
     this.shutdownResolve?.();
   }
 }

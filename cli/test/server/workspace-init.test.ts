@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Server } from "../../src/server/index.ts";
@@ -169,6 +170,13 @@ describe("POST /api/workspaces/init", () => {
   let fakeHome: string;
   let prevHome: string | undefined;
   let prevUserProfile: string | undefined;
+  const openServers: Server[] = [];
+
+  function createTestServer(): Server {
+    const server = new Server(undefined, "", 41234, {});
+    openServers.push(server);
+    return server;
+  }
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "knowns-ws-init-"));
@@ -180,12 +188,16 @@ describe("POST /api/workspaces/init", () => {
     process.env.USERPROFILE = fakeHome;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const s of openServers.splice(0)) {
+      s.close();
+    }
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
     if (prevUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = prevUserProfile;
-    rmSync(root, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 25));
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   function postInit(server: Server, payload: unknown): Promise<Response> {
@@ -205,7 +217,7 @@ describe("POST /api/workspaces/init", () => {
     const projDir = join(fakeHome, "Projects", "my-saas");
     mkdirSync(projDir, { recursive: true });
 
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
     const res = await postInit(server, { path: projDir, name: "My SaaS" });
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
@@ -241,7 +253,7 @@ describe("POST /api/workspaces/init", () => {
     const projDir = join(fakeHome, "Projects", "existing-app");
     mkdirSync(projDir, { recursive: true });
 
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
     const first = await postInit(server, { path: projDir, name: "Original Name" });
     expect(first.status).toBe(200);
     const firstBody = (await first.json()) as {
@@ -272,7 +284,7 @@ describe("POST /api/workspaces/init", () => {
     const desktopDir = join(fakeHome, "Desktop");
     mkdirSync(desktopDir, { recursive: true });
 
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
     for (const bad of ["~", fakeHome, desktopDir, "/"]) {
       const res = await postInit(server, { path: bad });
       expect(res.status, `expected 400 for ${bad}`).toBe(400);
@@ -290,7 +302,7 @@ describe("POST /api/workspaces/init", () => {
     mkdirSync(join(fakeHome, "Projects"), { recursive: true });
     writeFileSync(filePath, "hello");
 
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
     for (const bad of [missing, filePath]) {
       const res = await postInit(server, { path: bad });
       expect(res.status).toBe(400);
@@ -304,7 +316,7 @@ describe("POST /api/workspaces/init", () => {
     const newProjDir = join(fakeHome, "Projects", "brand-new-app");
     expect(existsSync(newProjDir)).toBe(false);
 
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
     const res = await postInit(server, {
       path: newProjDir,
       name: "Brand New App",
@@ -355,7 +367,7 @@ describe("POST /api/workspaces/init", () => {
 
   test("honors syncAgentFiles=false and still rejects blocked system dirs even when createIfMissing=true", async () => {
     const noAgentsDir = join(fakeHome, "Projects", "quiet-app");
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
 
     const res = await postInit(server, {
       path: noAgentsDir,
@@ -395,7 +407,7 @@ describe("POST /api/workspaces/init", () => {
   test("POST /api/workspaces/auto-scan discovers projects inside ~/Workspaces and ~/workspaces", async () => {
     const wsProj = join(fakeHome, "Workspaces", "alpha-repo");
     mkdirSync(wsProj, { recursive: true });
-    const server = new Server(undefined, "", 41234, {});
+    const server = createTestServer();
 
     // Initialize workspace first, then create a fresh server with empty registry to test auto-scan
     const initRes = await postInit(server, { path: wsProj, name: "Alpha Repo" });
@@ -404,7 +416,7 @@ describe("POST /api/workspaces/init", () => {
     const regFile = join(fakeHome, ".knowns", "registry.json");
     if (existsSync(regFile)) rmSync(regFile);
 
-    const server2 = new Server(undefined, "", 41234, {});
+    const server2 = createTestServer();
     const scanRes = await server2.handle(
       new Request("http://127.0.0.1:41234/api/workspaces/auto-scan", {
         method: "POST",

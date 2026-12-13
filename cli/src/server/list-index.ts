@@ -330,6 +330,11 @@ export class TaskIndex {
     this.archived.fresh.markDirty();
   }
 
+  close(): void {
+    this.active.fresh.closeWatchers();
+    this.archived.fresh.closeWatchers();
+  }
+
   private refresh(part: Part<Task>, dir: string, scan: (s: ScanState<Task>) => Task[]): void {
     if (part.items !== undefined && part.fresh.fresh()) return;
     part.fresh.watchDirs([dir]);
@@ -525,6 +530,10 @@ export class DocIndex {
     this.part.fresh.markDirty();
   }
 
+  close(): void {
+    this.part.fresh.closeWatchers();
+  }
+
   private load(): void {
     const p = this.part;
     if (p.items !== undefined && p.fresh.fresh()) return;
@@ -590,4 +599,16 @@ export function docIndexFor(store: DocStore): DocIndex {
     docIndexes.set(store, ix);
   }
   return ix;
+}
+
+/** Releases fs.watch directory handles held by cached list indexes (required on Windows before removing temp dirs). */
+export function closeListIndexesFor(tasks?: TaskStore, docs?: DocStore): void {
+  if (tasks) {
+    taskIndexes.get(tasks)?.close();
+    taskIndexes.delete(tasks);
+  }
+  if (docs) {
+    docIndexes.get(docs)?.close();
+    docIndexes.delete(docs);
+  }
 }

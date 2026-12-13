@@ -11,6 +11,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Task } from "../../src/models/task.ts";
@@ -105,12 +106,14 @@ beforeAll(() => {
   server = new Server(store, repo, 0, {});
 });
 
-afterAll(() => {
+afterAll(async () => {
+  server?.close();
   process.env.HOME = savedEnv.HOME;
   process.env.USERPROFILE = savedEnv.USERPROFILE;
   if (savedEnv.HOME === undefined) delete process.env.HOME;
   if (savedEnv.USERPROFILE === undefined) delete process.env.USERPROFILE;
-  rmSync(tmp, { recursive: true, force: true });
+  await new Promise((r) => setTimeout(r, 25));
+  await rm(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 describe("task list index", () => {

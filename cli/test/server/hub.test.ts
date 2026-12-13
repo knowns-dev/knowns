@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathsForProject } from "../../src/lspdaemon/identity.ts";
@@ -31,7 +32,7 @@ interface HubFixture {
     path: string,
     opts?: { body?: unknown; headers?: Record<string, string> },
   ): Promise<{ status: number; json: unknown }>;
-  cleanup(): void;
+  cleanup(): Promise<void>;
 }
 
 function initProject(dir: string, name: string): Store {
@@ -50,7 +51,9 @@ function createHubFixture(
   mkdirSync(home, { recursive: true });
 
   const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
 
   const registry = new Registry(join(home, ".knowns", "registry.json"));
   const projects: Record<string, SeededProject> = {};
@@ -68,9 +71,11 @@ function createHubFixture(
   const activeProj = opts.activeKey ? projects[opts.activeKey] : undefined;
   const server = new Server(activeProj?.store, activeProj?.dir ?? root, 0);
 
-  // Restore HOME immediately after Server construction; Server keeps registry/prefs paths bound to `home`.
+  // Restore HOME/USERPROFILE immediately after Server construction; Server keeps registry/prefs paths bound to `home`.
   if (prevHome === undefined) delete process.env.HOME;
   else process.env.HOME = prevHome;
+  if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = prevUserProfile;
 
   const req: HubFixture["req"] = async (method, path, ropts = {}) => {
     const headers: Record<string, string> = {
@@ -108,9 +113,15 @@ function createHubFixture(
       return p;
     },
     req,
-    cleanup() {
+    async cleanup() {
       server.close();
-      rmSync(root, { recursive: true, force: true });
+      // Yield to libuv so Windows ReadDirectoryChangesW fs.watch / SQLite handles finish closing before rm.
+      await new Promise((r) => setTimeout(r, 25));
+      try {
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      } catch (err) {
+        if (process.platform !== "win32") throw err;
+      }
     },
   };
 }
@@ -148,9 +159,9 @@ async function waitForServerUrl(
 }
 
 describe("Multi-Project Hub backend (StorePool, ?project=<id>, /api/hub/*)", () => {
-  const cleanups: Array<() => void> = [];
-  afterEach(() => {
-    while (cleanups.length > 0) cleanups.pop()?.();
+  const cleanups: Array<() => void | Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()?.();
   });
 
   test("StorePool lazy lookup + ?project=<id> and X-Knowns-Project read/write isolate projects", async () => {
@@ -1011,10 +1022,14 @@ describe("Multi-Project Hub backend (StorePool, ?project=<id>, /api/hub/*)", () 
     });
 
     const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
     process.env.HOME = fx.home;
+    process.env.USERPROFILE = fx.home;
     const server2 = new Server(p1.store, p1.dir, 0);
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     try {
       const res = await server2.handle(
         new Request("http://127.0.0.1:6420/api/hub/tasks?summary=true&limit=10", {
