@@ -106,11 +106,12 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  server?.close();
   process.env.HOME = savedEnv.HOME;
   process.env.USERPROFILE = savedEnv.USERPROFILE;
   if (savedEnv.HOME === undefined) delete process.env.HOME;
   if (savedEnv.USERPROFILE === undefined) delete process.env.USERPROFILE;
-  rmSync(tmp, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe("task list index", () => {

@@ -9,6 +9,7 @@
     "preview": "bunx --bun vite preview",
     "test:unit": "bun test src",
     "test:e2e": "playwright test",
+    "test:e2e:smoke": "playwright test e2e/smoke.spec.ts",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:headed": "playwright test --headed"
   },

@@ -340,7 +340,8 @@ jobs:
           ${{ matrix.bin }} --version
           echo "KNOWNS_TS_BIN=$PWD/${{ matrix.bin }}" >> "$GITHUB_ENV"
 
-      - name: Install Playwright browsers
+      - name: Install Playwright browsers (Ubuntu UI smoke)
+        if: runner.os == 'Linux'
         run: cd ui && bunx playwright install --with-deps chromium
 
       # The CLI and MCP end-to-end suites (ported from the Go tests/ suite) against the compiled
@@ -350,5 +351,8 @@ jobs:
         working-directory: cli
         run: TEST_SEMANTIC=1 bun test test/e2e --timeout 300000
 
-      - name: Run UI Playwright tests
-        run: cd ui && TEST_BINARY="$KNOWNS_TS_BIN" bun test:e2e
+      # Fast Playwright smoke suite covering core Web UI flows on PRs; full 300+ test
+      # UI regression suite runs in .github/workflows/ui-e2e-full.yml (nightly / manual).
+      - name: Run UI Playwright smoke tests
+        if: runner.os == 'Linux'
+        run: cd ui && TEST_BINARY="$KNOWNS_TS_BIN" bun run test:e2e:smoke

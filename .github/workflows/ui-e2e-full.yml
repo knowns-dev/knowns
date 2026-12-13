@@ -1,0 +1,56 @@
+name: UI Full E2E
+
+on:
+  schedule:
+    # Nightly at 02:00 UTC (09:00 UTC+7)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ui-full-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  playwright-full:
+    name: Full UI Playwright Suite (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build UI
+        run: cd ui && bun install --frozen-lockfile && bun run build
+
+      - name: Build TS binary
+        working-directory: cli
+        env:
+          KNOWNS_VERSION: 0.0.0-ci
+        run: |
+          bun install --frozen-lockfile
+          bun scripts/gen-ui-assets.ts
+          bun run build bun-linux-x64
+          dist/linux-x64/knowns --version
+          echo "KNOWNS_TS_BIN=$PWD/dist/linux-x64/knowns" >> "$GITHUB_ENV"
+
+      - name: Install Playwright browsers
+        run: cd ui && bunx playwright install --with-deps chromium
+
+      - name: Run full UI Playwright suite
+        run: cd ui && TEST_BINARY="$KNOWNS_TS_BIN" bun run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-full-report
+          path: ui/playwright-report/
+          retention-days: 7

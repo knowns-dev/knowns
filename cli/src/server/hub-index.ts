@@ -545,7 +545,8 @@ export class HubMetaIndex {
     }
     this.mem.clear();
     try {
-      this.db.close();
+      // Force-finalize any cached prepared statements so Windows releases the SQLite file lock immediately.
+      this.db.close(true);
     } catch {
       // ignore
     }

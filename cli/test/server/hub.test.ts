@@ -50,7 +50,9 @@ function createHubFixture(
   mkdirSync(home, { recursive: true });
 
   const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
 
   const registry = new Registry(join(home, ".knowns", "registry.json"));
   const projects: Record<string, SeededProject> = {};
@@ -68,9 +70,11 @@ function createHubFixture(
   const activeProj = opts.activeKey ? projects[opts.activeKey] : undefined;
   const server = new Server(activeProj?.store, activeProj?.dir ?? root, 0);
 
-  // Restore HOME immediately after Server construction; Server keeps registry/prefs paths bound to `home`.
+  // Restore HOME/USERPROFILE immediately after Server construction; Server keeps registry/prefs paths bound to `home`.
   if (prevHome === undefined) delete process.env.HOME;
   else process.env.HOME = prevHome;
+  if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = prevUserProfile;
 
   const req: HubFixture["req"] = async (method, path, ropts = {}) => {
     const headers: Record<string, string> = {
@@ -110,7 +114,7 @@ function createHubFixture(
     req,
     cleanup() {
       server.close();
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     },
   };
 }
@@ -1011,10 +1015,14 @@ describe("Multi-Project Hub backend (StorePool, ?project=<id>, /api/hub/*)", () 
     });
 
     const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
     process.env.HOME = fx.home;
+    process.env.USERPROFILE = fx.home;
     const server2 = new Server(p1.store, p1.dir, 0);
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
     try {
       const res = await server2.handle(
         new Request("http://127.0.0.1:6420/api/hub/tasks?summary=true&limit=10", {
