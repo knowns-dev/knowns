@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouterState } from "@tanstack/react-router";
 import { LayoutList, LayoutGrid, ListTodo, Archive, Columns3, Plus } from "lucide-react";
 import type { Task } from "@/ui/models/task";
 import { cn } from "../lib/utils";
@@ -82,8 +83,17 @@ export default function TasksPage({
 		(Boolean(hub) && workScope.kind === "project" && !workScope.projectId && !hub?.activeProjectId);
 	const crossViewKind = workScope.kind === "mine" ? "mine" : "all";
 
+	const searchStr = useRouterState({ select: (state) => state.location.searchStr });
+	const urlStatusParam = useMemo(() => {
+		const raw = String(searchStr || "");
+		if (!raw) return "";
+		const params = new URLSearchParams(raw.startsWith("?") ? raw : `?${raw}`);
+		return params.get("status")?.trim() ?? "";
+	}, [searchStr]);
+
 	const [viewMode, setViewMode] = useState<ViewMode>(() => {
 		if (initialView) return initialView;
+		if (urlStatusParam) return "list";
 		const stored = typeof localStorage === "undefined" ? null : localStorage.getItem(VIEW_STORAGE_KEY);
 		return isViewMode(stored) ? stored : "list";
 	});
@@ -100,16 +110,23 @@ export default function TasksPage({
 	const [crossSelected, setCrossSelected] = useState<{ task: Task; projectId: string; projectName: string } | null>(null);
 	const crossDetailGenRef = useRef(0);
 	const [filterEndSlot, setFilterEndSlot] = useState<HTMLDivElement | null>(null);
-	const [filterState, setFilterState] = useState<TasksFilterState>({
+	const [filterState, setFilterState] = useState<TasksFilterState>(() => ({
 		query: "",
-		status: "",
+		status: urlStatusParam,
 		priority: "",
 		assignee: ALL_ASSIGNEES,
 		label: "",
 		lifecycle: "current",
 		topLevelOnly: false,
 		project: ALL_PROJECTS,
-	});
+	}));
+	useEffect(() => {
+		if (!urlStatusParam) return;
+		setFilterState((prev) => (prev.status === urlStatusParam ? prev : { ...prev, status: urlStatusParam }));
+		if (!initialView) {
+			setViewMode((prev) => (prev === "board" ? "list" : prev));
+		}
+	}, [urlStatusParam, initialView]);
 	const updateFilterState = useCallback((patch: Partial<TasksFilterState>) => {
 		setFilterState((prev) => ({ ...prev, ...patch }));
 	}, []);

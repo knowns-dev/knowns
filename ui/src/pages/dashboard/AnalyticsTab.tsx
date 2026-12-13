@@ -2,20 +2,24 @@
 // in a sentence computed from the data, with the chart underneath as the evidence. Charts are the
 // Knowns UI `chart`, so they share axes, tooltips, keyboard reading and the screen-reader table.
 import { Link } from "@tanstack/react-router";
-import { RotateCcw, TriangleAlert } from "lucide-react";
+import { Flame, RotateCcw, TriangleAlert } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { AnimatedNumber } from "@/ui/components/ui/knowns/animated-number";
 import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
+import { HeatmapCard, type HeatmapPeriod } from "@/ui/components/ui/knowns/blocks/analytics/heatmap-card";
 import { Chart, type ChartProps } from "@/ui/components/ui/knowns/chart/chart";
 import { Sparkline } from "@/ui/components/ui/knowns/chart/sparkline";
 import { Progress, type ProgressTone } from "@/ui/components/ui/knowns/progress";
 import { SegmentedControl } from "@/ui/components/ui/knowns/segmented-control";
 import { Select } from "@/ui/components/ui/knowns/select";
+import { ShareBar } from "@/ui/components/ui/knowns/share-bar/share-bar";
 import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
 import { cn } from "@/ui/lib/utils";
 import type { Task } from "@/ui/models/task";
 import {
 	agingChartData,
 	agingTakeaway,
+	buildActivityHeatmap,
 	buildLabelGrowth,
 	buildLeadTimeHistogram,
 	buildLoadByAssignee,
@@ -25,8 +29,11 @@ import {
 	finishedWithSpec,
 	flowTakeaway,
 	formatSpan,
+	formatStatus,
 	getFlowSummary,
 	getLeadTimeStats,
+	HEATMAP_DAYS,
+	HEATMAP_HOURS,
 	knowledgeTakeaway,
 	labelTakeaway,
 	leadTimeP85,
@@ -56,8 +63,6 @@ export interface KnowledgeData {
 	docs?: number;
 	memoriesActive?: number;
 	memoriesProposed?: number;
-	decisionsAccepted?: number;
-	decisionsWaiting?: number;
 }
 
 /* ---------------------------------------------------------------- pieces */
@@ -114,7 +119,7 @@ function Tile({
 	color,
 }: {
 	label: string;
-	value: string;
+	value: number | string;
 	detail: string;
 	spark?: number[];
 	sparkLabel?: string;
@@ -124,7 +129,11 @@ function Tile({
 		<div className="min-w-0 rounded-xl bg-card p-4 shadow-[0_0_0_1px_color-mix(in_srgb,var(--foreground)_10%,transparent)]">
 			<p className="text-xs text-muted-foreground">{label}</p>
 			<div className="mt-2 flex items-end justify-between gap-3">
-				<p className="text-2xl font-semibold tabular-nums tracking-[-0.02em]">{value}</p>
+				{typeof value === "number" ? (
+					<AnimatedNumber value={value} className="text-2xl font-semibold tabular-nums tracking-[-0.02em]" />
+				) : (
+					<p className="text-2xl font-semibold tabular-nums tracking-[-0.02em]">{value}</p>
+				)}
 				{spark && spark.length > 1 && (
 					<Sparkline
 						values={spark}
@@ -199,7 +208,7 @@ const countDomain = (rows: Record<string, unknown>[], keys: string[], stacked = 
 /** A chart of task counts: whole-number ticks and values. */
 function CountChart(props: ChartProps) {
 	const keys = props.series.map((s) => s.key);
-	return <Chart {...props} domain={countDomain(props.data, keys, props.stacked)} format={(v) => String(Math.round(v))} />;
+	return <Chart {...props} domain={countDomain(props.data, keys, Boolean(props.stacked))} format={(v) => String(Math.round(v))} />;
 }
 
 const pctTone = (pct: number): ProgressTone => (pct >= 80 ? "success" : pct >= 50 ? "warning" : "danger");
@@ -211,6 +220,7 @@ export function AnalyticsTab({
 	allTasks,
 	statuses,
 	loading,
+	truncated,
 	period,
 	onPeriodChange,
 	assignee,
@@ -224,6 +234,7 @@ export function AnalyticsTab({
 	allTasks: Task[];
 	statuses: string[];
 	loading: boolean;
+	truncated?: boolean;
 	period: number;
 	onPeriodChange: (days: number) => void;
 	assignee: string;
@@ -248,6 +259,43 @@ export function AnalyticsTab({
 	const growth = useMemo(() => buildLabelGrowth(tasks, period, new Date(), 5), [tasks, period]);
 	const specDone = useMemo(() => finishedWithSpec(tasks, period), [tasks, period]);
 
+	const heatmapPeriods = useMemo<HeatmapPeriod[]>(() => {
+		return PERIODS.map((days) => {
+			const res = buildActivityHeatmap(tasks, days);
+			return {
+				id: String(days),
+				label: `${days} days`,
+				values: res.values,
+				delta: res.delta,
+				caption: `${res.mode === "completed" ? "tasks finished" : "task updates"} in the last ${days} days`,
+			};
+		});
+	}, [tasks]);
+
+	const statusShareItems = useMemo(
+		() =>
+			aging
+				.filter((row) => row.total > 0)
+				.map((row) => ({
+					key: row.status,
+					label: formatStatus(row.status),
+					value: row.total,
+				})),
+		[aging],
+	);
+
+	const assigneeShareItems = useMemo(
+		() =>
+			load
+				.filter((row) => row.total > 0)
+				.map((row) => ({
+					key: row.who,
+					label: row.who,
+					value: row.total,
+				})),
+		[load],
+	);
+
 	const filtered = assignee !== ALL || label !== ALL;
 	const net = flow.created - flow.completed;
 	const p85 = lead ? leadTimeP85(lead) : 0;
@@ -256,7 +304,7 @@ export function AnalyticsTab({
 		0,
 	);
 	const openCount = aging.reduce((s, r) => s + r.total, 0);
-	const reviewWaiting = (knowledge.memoriesProposed ?? 0) + (knowledge.decisionsWaiting ?? 0);
+	const reviewWaiting = knowledge.memoriesProposed ?? 0;
 	const remoteReady = !(knowledge.loading && knowledge.memoriesActive === undefined && knowledge.spec === undefined);
 	const sinceLabel = buckets[0]
 		? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(buckets[0].start)
@@ -314,6 +362,7 @@ export function AnalyticsTab({
 					) : (
 						<>
 							<span className="font-medium tabular-nums text-foreground">{tasks.length}</span> tasks in this project
+							{truncated ? " (most recent 5,000)" : ""}
 						</>
 					)}
 				</p>
@@ -329,7 +378,7 @@ export function AnalyticsTab({
 				<div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
 					<Tile
 						label="Finished"
-						value={String(flow.completed)}
+						value={flow.completed}
 						detail={
 							flow.previousCompleted === flow.completed
 								? `same as the ${period} days before`
@@ -341,7 +390,7 @@ export function AnalyticsTab({
 					/>
 					<Tile
 						label="Added"
-						value={String(flow.created)}
+						value={flow.created}
 						detail={`in the last ${period} days`}
 						spark={buckets.map((b) => b.created)}
 						sparkLabel={`Tasks added, last ${period} days`}
@@ -349,7 +398,7 @@ export function AnalyticsTab({
 					/>
 					<Tile
 						label="Open now"
-						value={String(flow.openNow)}
+						value={flow.openNow}
 						detail={
 							net === 0 ? `no change since ${sinceLabel}` : `${net > 0 ? "+" : ""}${net} since ${sinceLabel}`
 						}
@@ -495,6 +544,44 @@ export function AnalyticsTab({
 							/>
 						</Question>
 					</div>
+
+					{/* Activity heatmap + ranked distribution share bars */}
+					<HeatmapCard
+						title="Activity rhythm"
+						icon={<Flame className="h-4 w-4 text-muted-foreground" />}
+						rows={[...HEATMAP_DAYS]}
+						columns={[...HEATMAP_HOURS]}
+						columnLabelEvery={2}
+						unit="tasks"
+						periods={heatmapPeriods}
+						period={String(period)}
+						onPeriodChange={(id) => onPeriodChange(Number(id))}
+						cellLabel={(day, hour, end) => {
+							const endNum = Math.min(24, Number(end) + 2);
+							return `${day} ${hour}:00–${String(endNum).padStart(2, "0")}:00`;
+						}}
+					/>
+
+					{(statusShareItems.length > 0 || assigneeShareItems.length > 0) && (
+						<div className="grid gap-5 xl:grid-cols-2">
+							{statusShareItems.length > 0 && (
+								<ShareBar
+									title="Open tasks by status"
+									caption="Total open tasks"
+									items={statusShareItems}
+									format={(n) => `${Math.round(n)} tasks`}
+								/>
+							)}
+							{assigneeShareItems.length > 0 && (
+								<ShareBar
+									title="Open workload by assignee"
+									caption="Across active assignees"
+									items={assigneeShareItems}
+									format={(n) => `${Math.round(n)} tasks`}
+								/>
+							)}
+						</div>
+					)}
 				</>
 			)}
 
@@ -509,10 +596,8 @@ export function AnalyticsTab({
 								finishedWithSpec: specDone.withSpec,
 								memoriesActive: knowledge.memoriesActive,
 								memoriesProposed: knowledge.memoriesProposed,
-								decisionsAccepted: knowledge.decisionsAccepted,
-								decisionsWaiting: knowledge.decisionsWaiting,
 							})
-						: "Loading specs, memories and decisions…"
+						: "Loading specs and memories…"
 				}
 				status={
 					!remoteReady
@@ -533,13 +618,13 @@ export function AnalyticsTab({
 				}
 			>
 				{!remoteReady ? (
-					<div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-4">
-						{[0, 1, 2, 3].map((i) => (
+					<div className="grid gap-6 sm:grid-cols-3">
+						{[0, 1, 2].map((i) => (
 							<Skeleton key={i} className="h-16 rounded-lg" />
 						))}
 					</div>
 				) : (
-					<div className="grid gap-x-8 gap-y-6 px-3 pt-3 sm:grid-cols-2 xl:grid-cols-4">
+					<div className="grid gap-x-8 gap-y-6 px-3 pt-3 sm:grid-cols-3">
 						<Meter
 							title="Tasks linked to a spec"
 							to="/tasks"
@@ -575,25 +660,6 @@ export function AnalyticsTab({
 									: knowledge.memoriesActive + (knowledge.memoriesProposed ?? 0) === 0
 										? "No memories yet"
 										: `${knowledge.memoriesProposed ?? 0} proposed, waiting for review`
-							}
-						/>
-						<Meter
-							title="Decisions settled"
-							to="/decisions"
-							value={knowledge.decisionsAccepted}
-							max={(knowledge.decisionsAccepted ?? 0) + (knowledge.decisionsWaiting ?? 0)}
-							tone={knowledge.decisionsWaiting ? "warning" : "success"}
-							figure={
-								knowledge.decisionsAccepted === undefined
-									? "–"
-									: `${knowledge.decisionsAccepted}/${knowledge.decisionsAccepted + (knowledge.decisionsWaiting ?? 0)}`
-							}
-							detail={
-								knowledge.decisionsAccepted === undefined
-									? "Decisions are unavailable"
-									: knowledge.decisionsAccepted + (knowledge.decisionsWaiting ?? 0) === 0
-										? "No decisions yet"
-										: `${knowledge.decisionsWaiting ?? 0} proposed, waiting for review`
 							}
 						/>
 					</div>

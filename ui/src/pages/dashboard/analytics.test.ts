@@ -3,16 +3,20 @@ import { describe, expect, test } from "bun:test";
 import type { Task } from "@/ui/models/task";
 import {
 	agingTakeaway,
+	buildActivityHeatmap,
 	buildLabelGrowth,
 	buildLeadTimeHistogram,
 	buildLoadByAssignee,
 	buildOpenTrend,
 	buildThroughput,
 	buildWorkAging,
+	computePeriodDelta,
 	finishedWithSpec,
 	flowTakeaway,
 	getFlowSummary,
 	getLeadTimeStats,
+	HEATMAP_DAYS,
+	HEATMAP_HOURS,
 	knowledgeTakeaway,
 	labelTakeaway,
 	leadTimeTakeaway,
@@ -200,5 +204,36 @@ describe("knowledge", () => {
 			"Nothing waits for review. 1 of 8 tasks link to a spec.",
 		);
 		expect(knowledgeTakeaway({ finished: 0, finishedWithSpec: 0 })).toBe("Knowledge is up to date: nothing waits for review.");
+	});
+});
+
+describe("activity heatmap and period delta", () => {
+	test("computes fractional period-over-period delta", () => {
+		expect(computePeriodDelta(0, 0)).toBe(0);
+		expect(computePeriodDelta(4, 0)).toBe(1);
+		expect(computePeriodDelta(6, 4)).toBe(0.5);
+		expect(computePeriodDelta(2, 4)).toBe(-0.5);
+	});
+
+	test("buckets completed tasks into weekday x 2-hour slots and compares against previous window", () => {
+		const tasks = [
+			task({ created: 5, done: 1 }), // 12:00 => hour bucket 6
+			task({ created: 5, done: 2 }),
+			task({ created: 20, done: 10 }), // previous 7d window
+		];
+		const res = buildActivityHeatmap(tasks, 7, NOW);
+		expect(res.mode).toBe("completed");
+		expect(res.values.length).toBe(HEATMAP_DAYS.length);
+		expect(res.values[0]?.length).toBe(HEATMAP_HOURS.length);
+		expect(res.total).toBe(2);
+		expect(res.previousTotal).toBe(1);
+		expect(res.delta).toBe(1);
+	});
+
+	test("falls back to updatedAt when no completions exist yet", () => {
+		const tasks = [task({ created: 3, updated: 1 })];
+		const res = buildActivityHeatmap(tasks, 7, NOW);
+		expect(res.mode).toBe("updated");
+		expect(res.total).toBe(1);
 	});
 });

@@ -13,21 +13,19 @@ const TYPE_META: Record<string, ActivityTypeMeta> = {
 export function RecentActivity() {
 	const { feedItems, markRead } = useActivities(50);
 	return (
-		<div className="px-2 pb-2">
-			<ActivityFeed
-				label="Recent activity"
-				items={feedItems}
-				now={Date.now()}
-				timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone}
-				typeMeta={TYPE_META}
-				emptyText="No recent activity"
-				onMarkRead={(ids) => markRead(ids)}
-				onMarkAllRead={(ids) => markRead(ids)}
-				onOpen={(item) => {
-					markRead([item.id]);
-					navigateTo(`/tasks/${item.id.split(":")[0]}`);
-				}}
-			/>
-		</div>
+		<ActivityFeed
+			label="Recent activity"
+			items={feedItems}
+			now={Date.now()}
+			timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+			typeMeta={TYPE_META}
+			emptyText="No recent activity"
+			onMarkRead={(ids) => markRead(ids)}
+			onMarkAllRead={(ids) => markRead(ids)}
+			onOpen={(item) => {
+				markRead([item.id]);
+				navigateTo(`/tasks/${item.id.split(":")[0]}`);
+			}}
+		/>
 	);
 }

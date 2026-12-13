@@ -466,7 +466,14 @@ export default function GraphPage() {
 						)}
 					</div>
 
-					{!projectEmpty && <GraphTypeKey colors={palette.colors} className="pointer-events-none absolute bottom-3 left-3 z-10 max-md:hidden" />}
+					{!projectEmpty && (
+						<GraphTypeKey
+							colors={palette.colors}
+							filters={filters}
+							onToggleFilter={toggleFilter}
+							className="absolute bottom-3 left-3 z-10 max-md:hidden"
+						/>
+					)}
 
 					<GraphDetailPanel
 						node={selectedNode}

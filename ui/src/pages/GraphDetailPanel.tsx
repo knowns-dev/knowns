@@ -4,6 +4,7 @@ import { ArrowDownLeft, ArrowUpRight, X } from "lucide-react";
 import type { GraphEdge, GraphNode } from "@/ui/api/client";
 import { DetailSection } from "@/ui/components/organisms/TaskDetail/DetailSection";
 import { priorityTones, statusTone } from "@/ui/components/organisms/TaskDetail/types";
+import { AnimatedNumber } from "@/ui/components/ui/knowns/animated-number";
 import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
 import { Button } from "@/ui/components/ui/knowns/button";
 import { MOTION } from "@/ui/lib/knowns/motion-utils";
@@ -285,6 +286,8 @@ export function GraphDetailPanel({ node: nodeProp, colors, onClose, onNavigate, 
 	const [type = "", ...rest] = node.id.split(":");
 	const entityId = rest.join(":");
 	const typeLabel = TYPE_LABELS[type] ?? titleCase(type);
+	const outgoingCount = references?.outgoing?.length ?? 0;
+	const incomingCount = references?.incoming?.length ?? 0;
 	const connections: Connection[] = [
 		...(references?.outgoing ?? []).map((item) => ({ ...item, direction: "out" as const })),
 		...(references?.incoming ?? []).map((item) => ({ ...item, direction: "in" as const })),
@@ -296,7 +299,7 @@ export function GraphDetailPanel({ node: nodeProp, colors, onClose, onNavigate, 
 			aria-label={`${typeLabel} details`}
 			data-testid="graph-detail-panel"
 			className={cn(
-				"absolute z-20 flex flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-[0_12px_32px_-12px_rgb(0_0_0/0.3),0_2px_6px_rgb(0_0_0/0.06)]",
+				"absolute z-20 flex flex-col overflow-hidden rounded-2xl border border-border/80 bg-card/95 text-card-foreground shadow-[0_12px_32px_-12px_rgb(0_0_0/0.25),0_2px_6px_rgb(0_0_0/0.05)] backdrop-blur-xs",
 				"inset-x-2 bottom-2 max-h-[min(55%,24rem)]",
 				"sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-3 sm:max-h-[calc(100%-1.5rem)]",
 				type === "code" ? "sm:w-96" : "sm:w-80",
@@ -324,6 +327,22 @@ export function GraphDetailPanel({ node: nodeProp, colors, onClose, onNavigate, 
 			</header>
 
 			<div className="flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-4 py-3">
+				{/* Live degree / reference metrics */}
+				<div className="grid grid-cols-2 gap-2">
+					<div className="rounded-lg border border-border/70 bg-background/70 px-3 py-2">
+						<p className="text-[11px] text-muted-foreground">Connections</p>
+						<AnimatedNumber value={connections.length} className="mt-0.5 block font-mono text-[15px] font-semibold tabular-nums text-foreground" />
+					</div>
+					<div className="rounded-lg border border-border/70 bg-background/70 px-3 py-2">
+						<p className="text-[11px] text-muted-foreground">In / Out</p>
+						<p className="mt-0.5 font-mono text-[15px] font-semibold tabular-nums text-foreground">
+							<AnimatedNumber value={incomingCount} />
+							<span className="mx-1 text-muted-foreground/60">/</span>
+							<AnimatedNumber value={outgoingCount} />
+						</p>
+					</div>
+				</div>
+
 				<NodeFields node={node} type={type} />
 
 				<DetailSection title="Connections" count={connections.length}>

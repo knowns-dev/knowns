@@ -1,6 +1,8 @@
-import { CornerDownRight, ListChecks, User } from "lucide-react";
+import { ArrowRight, CornerDownRight, ListChecks, User } from "lucide-react";
 import { TaskStatusIcon } from "@/ui/components/atoms/TaskStatusIcon";
 import { Avatar as KnAvatar } from "@/ui/components/ui/knowns/avatar";
+import { PriorityBars, type Priority as KnownsPriority } from "@/ui/components/ui/knowns/priority-bars";
+import { StatusDot } from "@/ui/components/ui/knowns/status-dot";
 import { useWorkersOptional } from "@/ui/contexts/WorkersContext";
 import { agentIcon } from "@/ui/lib/agent";
 import { navigateTo } from "@/ui/lib/navigation";
@@ -16,13 +18,16 @@ interface TaskCardProps {
 	dragging?: boolean;
 	now?: number;
 	showProject?: boolean;
+	nextStatusLabel?: string;
+	onQuickAdvance?: () => void;
 }
 
 function PriorityPill({ priority }: { priority: string }) {
 	const level = priority.toLowerCase();
 	const isHigh = level === "high" || level === "urgent";
 	const isMedium = level === "medium";
-	const bars = isHigh ? 3 : isMedium ? 2 : 1;
+	const knownsPriority: KnownsPriority =
+		level === "urgent" ? "urgent" : level === "high" ? "high" : level === "medium" ? "medium" : level === "low" ? "low" : "none";
 	const label = isHigh ? (level === "urgent" ? "Urgent" : "High") : isMedium ? "Medium" : "Low";
 
 	return (
@@ -30,7 +35,7 @@ function PriorityPill({ priority }: { priority: string }) {
 			aria-label={`Priority: ${label}`}
 			title={`Priority: ${label}`}
 			className={cn(
-				"inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium leading-none",
+				"inline-flex h-[20px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium leading-none",
 				isHigh
 					? "bg-red-500/12 text-red-600 dark:bg-red-500/16 dark:text-red-400"
 					: isMedium
@@ -38,24 +43,26 @@ function PriorityPill({ priority }: { priority: string }) {
 						: "bg-muted/75 text-muted-foreground",
 			)}
 		>
-			<span aria-hidden="true" className="inline-flex items-end gap-[1.5px]">
-				<span className="h-[4.5px] w-[2px] rounded-full bg-current" />
-				<span className={cn("h-[7px] w-[2px] rounded-full bg-current", bars < 2 && "opacity-30")} />
-				<span className={cn("h-[9.5px] w-[2px] rounded-full bg-current", bars < 3 && "opacity-30")} />
-			</span>
+			<PriorityBars priority={knownsPriority} label={false} className="size-3" />
 			<span>{label}</span>
 		</span>
 	);
 }
 
 /**
- * Knowns Team-inspired Board task card:
+ * Knowns Board task card:
  * - Optional subtle parent ref line for subtasks
  * - Top meta strip: status icon + mono ID + tinted priority pill + up to 2 compact labels
- * - Bold 2-line title with generous vertical rhythm
- * - Minimal footer: optional live worker / checklist progress on left, clean circular avatar on right
+ * - Bold 2-line title with crisp vertical rhythm
+ * - Compact footer: live worker / checklist progress on left, quick-advance arrow + circular avatar on right
  */
-export function TaskCard({ task, dragging = false, showProject = false }: TaskCardProps) {
+export function TaskCard({
+	task,
+	dragging = false,
+	showProject = false,
+	nextStatusLabel,
+	onQuickAdvance,
+}: TaskCardProps) {
 	const workersCtx = useWorkersOptional();
 	const liveWorker = workersCtx
 		? findLiveWorkerForTask(workersCtx.workers, task.id, task.projectId)
@@ -72,25 +79,25 @@ export function TaskCard({ task, dragging = false, showProject = false }: TaskCa
 		<div
 			data-testid="board-task-card"
 			className={cn(
-				"relative flex flex-col rounded-xl border border-border/65 bg-card/95 px-4 py-3.5 text-left shadow-xs",
-				"transition-[border-color,background-color] duration-(--kn-dur-fast) ease-(--kn-ease-out) motion-reduce:transition-none",
-				"hover:border-border",
-				dragging && "border-border shadow-md",
+				"group/card relative flex flex-col rounded-xl border border-border/80 bg-card px-3.5 py-3 text-left shadow-[0_1px_2px_rgb(0_0_0/0.03)]",
+				"transition-[border-color,background-color,box-shadow] duration-(--kn-dur-fast) ease-(--kn-ease-out) motion-reduce:transition-none",
+				"hover:border-foreground/20 hover:shadow-[0_2px_6px_rgb(0_0_0/0.05)]",
+				dragging && "border-foreground/25 shadow-md",
 			)}
 		>
 			{/* Optional subtask parent breadcrumb */}
 			{task.parent && (
-				<div className="mb-2 flex min-w-0 items-center gap-1 font-mono text-[11.5px] uppercase tracking-[0.02em] text-muted-foreground/75">
+				<div className="mb-1.5 flex min-w-0 items-center gap-1 font-mono text-[11px] uppercase tracking-[0.02em] text-muted-foreground/75">
 					<CornerDownRight className="size-3 shrink-0 opacity-70" aria-hidden="true" />
 					<span className="truncate">{task.parent}</span>
 				</div>
 			)}
 
 			{/* Row 1: Compact meta strip (Status icon · ID · Priority pill · Labels) */}
-			<div className="flex flex-wrap items-center gap-2">
+			<div className="flex flex-wrap items-center gap-1.5">
 				<span className="inline-flex min-w-0 items-center gap-1.5">
-					<TaskStatusIcon status={task.status} className="size-4" />
-					<span className="truncate font-mono text-[12px] font-medium text-muted-foreground">
+					<TaskStatusIcon status={task.status} className="size-3.5" />
+					<span className="truncate font-mono text-[11.5px] font-medium tabular-nums text-muted-foreground">
 						{task.id}
 					</span>
 				</span>
@@ -100,7 +107,7 @@ export function TaskCard({ task, dragging = false, showProject = false }: TaskCa
 				{labels.map((label) => (
 					<span
 						key={label}
-						className="inline-flex h-[22px] max-w-[116px] items-center truncate rounded-md bg-muted/75 px-2 text-[11.5px] font-medium leading-none text-muted-foreground"
+						className="inline-flex h-[20px] max-w-[104px] items-center truncate rounded-md bg-muted/75 px-1.5 text-[11px] font-medium leading-none text-muted-foreground"
 					>
 						{label}
 					</span>
@@ -110,7 +117,7 @@ export function TaskCard({ task, dragging = false, showProject = false }: TaskCa
 					<span
 						data-testid="task-card-project"
 						title={projectBadge}
-						className="inline-flex h-[22px] max-w-[112px] items-center truncate rounded-md border border-border/60 bg-muted/40 px-2 text-[11px] font-medium leading-none text-muted-foreground"
+						className="inline-flex h-[20px] max-w-[104px] items-center truncate rounded-md border border-border/60 bg-muted/40 px-1.5 text-[10.5px] font-medium leading-none text-muted-foreground"
 					>
 						{projectBadge}
 					</span>
@@ -118,12 +125,12 @@ export function TaskCard({ task, dragging = false, showProject = false }: TaskCa
 			</div>
 
 			{/* Row 2: Crisp title */}
-			<h4 className="mt-2.5 line-clamp-2 text-[14px] font-semibold leading-[1.4] tracking-[-0.01em] text-foreground">
+			<h4 className="mt-2 line-clamp-2 text-[13.5px] font-semibold leading-[1.38] tracking-[-0.01em] text-foreground">
 				{task.title}
 			</h4>
 
-			{/* Row 3: Minimal airy footer */}
-			<div className="mt-4 flex items-center justify-between gap-2">
+			{/* Row 3: Compact airy footer */}
+			<div className="mt-3 flex items-center justify-between gap-2">
 				<div className="flex min-w-0 items-center gap-1.5">
 					{liveWorker && (
 						<button
@@ -136,18 +143,18 @@ export function TaskCard({ task, dragging = false, showProject = false }: TaskCa
 								void navigateTo(`/agents?worker=${encodeURIComponent(liveWorker.id)}`);
 							}}
 							className={cn(
-								"inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+								"inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-medium leading-none transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
 								liveWorker.state === "waiting_approval"
 									? "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:border-amber-400/30 dark:text-amber-300"
 									: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:border-emerald-400/30 dark:text-emerald-300",
 							)}
 						>
-							<span
-								aria-hidden="true"
-								className={cn(
-									"size-1.5 rounded-full",
-									liveWorker.state === "waiting_approval" ? "bg-amber-500" : "bg-emerald-500",
-								)}
+							<StatusDot
+								state={liveWorker.state === "waiting_approval" ? "blocked" : "busy"}
+								tone={liveWorker.state === "waiting_approval" ? "warning" : "success"}
+								pulse
+								label={false}
+								className="size-1.5"
 							/>
 							{getAgentShortBadge(liveWorker.agent)}
 						</button>
@@ -175,8 +182,27 @@ export function TaskCard({ task, dragging = false, showProject = false }: TaskCa
 					)}
 				</div>
 
-				{/* Right: Clean circular avatar (or subtle unassigned outline circle) */}
+				{/* Right: Hover quick-advance arrow + clean circular avatar */}
 				<div className="ml-auto flex shrink-0 items-center gap-1.5">
+					{onQuickAdvance && nextStatusLabel && (
+						<button
+							type="button"
+							aria-label={`Move ${task.id} to ${nextStatusLabel}`}
+							title={`Move to ${nextStatusLabel}`}
+							onPointerDown={(e) => e.stopPropagation()}
+							onClick={(e) => {
+								e.stopPropagation();
+								onQuickAdvance();
+							}}
+							className={cn(
+								"grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground",
+								"opacity-0 transition-[opacity,background-color,color] duration-(--kn-dur-fast) ease-(--kn-ease-out)",
+								"group-hover/card:opacity-100 focus-visible:opacity-100 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+							)}
+						>
+							<ArrowRight className="size-3" aria-hidden="true" />
+						</button>
+					)}
 					{context.kind === "assignee" ? (
 						<span
 							title={context.label}

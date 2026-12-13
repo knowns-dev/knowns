@@ -532,3 +532,81 @@ export function knowledgeTakeaway(input: KnowledgeInput): string {
 	}
 	return parts.join(" ");
 }
+
+export const HEATMAP_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+export const HEATMAP_HOURS = ["00", "02", "04", "06", "08", "10", "12", "14", "16", "18", "20", "22"] as const;
+
+export interface ActivityHeatmapResult {
+	values: number[][];
+	total: number;
+	previousTotal: number;
+	delta: number;
+	mode: "completed" | "updated";
+}
+
+/**
+ * Fractional period-over-period change: (current - previous) / previous.
+ * Returns 0 when both are 0, and 1 (+100%) when previous was 0 and current > 0.
+ */
+export function computePeriodDelta(current: number, previous: number): number {
+	if (previous <= 0) return current > 0 ? 1 : 0;
+	return (current - previous) / previous;
+}
+
+/**
+ * Builds a 7 (Mon–Sun) × 12 (2-hour slots) activity heatmap for the given period.
+ * Uses task completions when available in either current or previous window; falls back
+ * to task updates so freshly started projects still show real activity rhythm.
+ */
+export function buildActivityHeatmap(
+	tasks: Task[],
+	periodDays: number,
+	now = new Date(),
+): ActivityHeatmapResult {
+	const currentStart = getPeriodStart(periodDays, now);
+	const currentEnd = addDays(startOfDay(now), 1);
+	const prevStart = addDays(currentStart, -periodDays);
+
+	const fill = (pickDate: (task: Task) => Date | null) => {
+		const grid = Array.from({ length: HEATMAP_DAYS.length }, () =>
+			Array.from({ length: HEATMAP_HOURS.length }, () => 0),
+		);
+		let total = 0;
+		let previousTotal = 0;
+		for (const task of tasks) {
+			const d = pickDate(task);
+			if (!d) continue;
+			if (d >= currentStart && d < currentEnd) {
+				// JS getDay(): 0=Sun..6=Sat -> map to 0=Mon..6=Sun
+				const row = (d.getDay() + 6) % 7;
+				const col = Math.min(HEATMAP_HOURS.length - 1, Math.floor(d.getHours() / 2));
+				const targetRow = grid[row];
+				if (targetRow) targetRow[col] = (targetRow[col] ?? 0) + 1;
+				total += 1;
+			} else if (d >= prevStart && d < currentStart) {
+				previousTotal += 1;
+			}
+		}
+		return { grid, total, previousTotal };
+	};
+
+	const completed = fill((t) => validDate(t.completedAt));
+	if (completed.total > 0 || completed.previousTotal > 0) {
+		return {
+			values: completed.grid,
+			total: completed.total,
+			previousTotal: completed.previousTotal,
+			delta: computePeriodDelta(completed.total, completed.previousTotal),
+			mode: "completed",
+		};
+	}
+
+	const updated = fill((t) => validDate(t.updatedAt));
+	return {
+		values: updated.grid,
+		total: updated.total,
+		previousTotal: updated.previousTotal,
+		delta: computePeriodDelta(updated.total, updated.previousTotal),
+		mode: "updated",
+	};
+}

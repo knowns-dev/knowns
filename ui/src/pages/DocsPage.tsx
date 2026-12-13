@@ -23,12 +23,16 @@ import {
 	Plus,
 	ScrollText,
 	Search,
+	Square,
+	Terminal,
 } from "lucide-react";
 import { MDEditor } from "../components/editor";
 import { Button } from "../components/ui/button";
 import { Input as KnInput } from "@/ui/components/ui/knowns/input";
 import { Select as KnSelect } from "@/ui/components/ui/knowns/select";
 import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
+import { StatusDot } from "@/ui/components/ui/knowns/status-dot";
+import { formatWorkerTitle, getAgentDisplayName } from "../components/organisms/workerHelpers";
 import {
 	api,
 	hubApi,
@@ -49,7 +53,9 @@ import { SpecContextInspector } from "../components/organisms/SpecContextInspect
 import {
 	formatCrossProjectSubtitle,
 	isSpecDocument,
+	normalizeSpecPath,
 	resolveDefaultTargetProjectId,
+	toggleSpecAcceptanceCriterion,
 } from "../components/organisms/specInspectorHelpers";
 import { TaskDetailSheet } from "../components/organisms/TaskDetail/TaskDetailSheet";
 import { toDisplayPath, normalizePathForAPI, type Doc } from "../lib/utils";
@@ -717,6 +723,52 @@ function DocsPageInner() {
 		}
 		finally { setSaving(false); }
 	};
+	const handleToggleSpecCriterion = useCallback(
+		async (index: number, nextChecked: boolean) => {
+			if (!activeDoc || activeDoc.isImported || !activeDoc.content) return;
+			const nextContent = toggleSpecAcceptanceCriterion(activeDoc.content, index, nextChecked);
+			if (nextContent === activeDoc.content) return;
+			try {
+				const updated = await updateDoc(
+					normalizePathForAPI(activeDoc.path),
+					{ content: nextContent, expectedHash: activeDoc.canonicalHash },
+					isCrossProject ? activeDocProjectId : undefined,
+				);
+				if (isCrossProject && viewingCrossDoc) {
+					setViewingCrossDoc({
+						...viewingCrossDoc,
+						doc: normalizeFetchedDoc(updated, activeDoc.path),
+					});
+					triggerKnowledgeRefresh();
+				} else {
+					setSelectedDoc(normalizeFetchedDoc(updated, activeDoc.path));
+					loadDocs();
+				}
+				void hub?.refreshSummary();
+			} catch (err) {
+				toast.error("Could not update acceptance criterion", {
+					description: err instanceof Error ? err.message : String(err),
+				});
+			}
+		},
+		[activeDoc, isCrossProject, activeDocProjectId, viewingCrossDoc, triggerKnowledgeRefresh, loadDocs, hub],
+	);
+
+	const liveSpecWorker = useMemo(() => {
+		if (!activeDoc || !isActiveSpec || !workers) return null;
+		const activeNorm = normalizeSpecPath(activeDoc.path);
+		if (!activeNorm) return null;
+		return (
+			workers.workers.find(
+				(w) =>
+					(w.state === "running" || w.state === "waiting_approval") &&
+					w.specPath &&
+					normalizeSpecPath(w.specPath) === activeNorm &&
+					(!activeDocProjectId || w.projectId === activeDocProjectId),
+			) ?? null
+		);
+	}, [activeDoc, isActiveSpec, workers, activeDocProjectId]);
+
 	const handleCancel = () => { setIsEditing(false); setEditedContent(""); setSaveError(null); };
 	const openCreateView = () => { setViewingCrossDoc(null); setShowCreateView(true); setMobileSidebarOpen(false); };
 	const dismissLineHighlight = () => {
@@ -998,6 +1050,56 @@ function DocsPageInner() {
 												linkedTasksExpanded={linkedTasksExpanded} setLinkedTasksExpanded={setLinkedTasksExpanded}
 												openTask={(id) => handleInspectorTaskClick(id, isCrossProject ? activeDocProjectId : undefined)}
 											/>
+											{liveSpecWorker && (
+												<div
+													data-testid="spec-live-worker-banner"
+													className="kn-stage-enter mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-card px-4 py-3 shadow-[0_1px_2px_rgb(0_0_0/0.03)]"
+												>
+													<div className="flex min-w-0 items-center gap-2.5">
+														<StatusDot
+															state={liveSpecWorker.state === "waiting_approval" ? "blocked" : "busy"}
+															tone={liveSpecWorker.state === "waiting_approval" ? "warning" : "success"}
+															pulse
+															label={false}
+														/>
+														<div className="min-w-0">
+															<div className="flex items-center gap-2">
+																<span className="truncate text-[13px] font-semibold text-foreground">
+																	{formatWorkerTitle(liveSpecWorker)}
+																</span>
+																<Badge tone={liveSpecWorker.state === "waiting_approval" ? "warning" : "success"} size="sm">
+																	{getAgentDisplayName(liveSpecWorker.agent, workers?.agents)}
+																</Badge>
+															</div>
+															<p className="truncate text-[12px] text-muted-foreground">
+																{liveSpecWorker.statusMessage || (liveSpecWorker.branch ? `Running in ${liveSpecWorker.branch}` : "Worker is executing this spec in an isolated worktree")}
+															</p>
+														</div>
+													</div>
+													<div className="flex shrink-0 items-center gap-1.5">
+														<Button
+															size="sm"
+															variant="outline"
+															onClick={() => navigateTo(`/agents?worker=${encodeURIComponent(liveSpecWorker.id)}`)}
+															className="h-7 gap-1.5 text-xs"
+														>
+															<Terminal className="size-3.5" />
+															Open live terminal
+														</Button>
+														{workers && (
+															<Button
+																size="sm"
+																variant="ghost"
+																onClick={() => void workers.stopWorker(liveSpecWorker.id)}
+																className="h-7 gap-1 text-xs text-muted-foreground hover:text-destructive"
+																title="Stop worker"
+															>
+																<Square className="size-3" />
+															</Button>
+														)}
+													</div>
+												</div>
+											)}
 											<div ref={markdownPreviewRef} className="prose-neutral dark:prose-invert relative">
 												{activeBodyLoading && (
 													<div className="space-y-3" role="status" aria-busy="true" aria-label="Loading document">
@@ -1088,6 +1190,7 @@ function DocsPageInner() {
 											open={showSpecInspector}
 											onClose={() => setSpecInspectorOpen(false)}
 											onTaskClick={handleInspectorTaskClick}
+											onToggleCriterion={activeDoc.isImported ? undefined : handleToggleSpecCriterion}
 										/>
 									</div>
 								)}

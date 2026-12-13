@@ -9,7 +9,9 @@ import {
 	X,
 } from "lucide-react";
 import { api, type DecisionEntry } from "@/ui/api/client";
+import { AnimatedNumber } from "@/ui/components/ui/knowns/animated-number";
 import { Badge, type BadgeTone } from "@/ui/components/ui/knowns/badge";
+import { Progress } from "@/ui/components/ui/knowns/progress";
 import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
 import { useSSEEvent } from "@/ui/contexts/SSEContext";
 import { cn, type Doc } from "@/ui/lib/utils";
@@ -30,6 +32,7 @@ export interface SpecContextInspectorProps {
 	onClose: () => void;
 	onTaskClick: (taskId: string, projectId?: string) => void;
 	onDecisionClick?: (decisionId: string, projectId?: string) => void;
+	onToggleCriterion?: (index: number, nextChecked: boolean) => void | Promise<void>;
 }
 
 const TASK_STATUS_DOT: Record<string, string> = {
@@ -53,6 +56,7 @@ export function SpecContextInspector({
 	onClose,
 	onTaskClick,
 	onDecisionClick,
+	onToggleCriterion,
 }: SpecContextInspectorProps) {
 	const specDoc = isSpecDocument(doc);
 	const [tasks, setTasks] = useState<Task[]>([]);
@@ -157,11 +161,11 @@ export function SpecContextInspector({
 						<span
 							data-testid="spec-coverage-percent"
 							className={cn(
-								"text-[12px] font-medium tabular-nums",
+								"inline-flex items-baseline gap-0.5 text-[12px] font-semibold tabular-nums",
 								isFullyVerified ? "text-emerald-600 dark:text-emerald-400" : "text-foreground",
 							)}
 						>
-							{coverage.percent}% verified
+							<AnimatedNumber value={coverage.percent} suffix="% verified" />
 						</span>
 					</div>
 
@@ -169,56 +173,64 @@ export function SpecContextInspector({
 						<div className="flex items-center justify-between text-[12px] text-muted-foreground">
 							<span>Acceptance criteria</span>
 							<span data-testid="spec-coverage-ratio" className="font-mono tabular-nums text-foreground">
-								{coverage.checked} / {coverage.total} ACs
+								<AnimatedNumber value={coverage.checked} /> / {coverage.total} ACs
 							</span>
 						</div>
-						<div
-							role="progressbar"
+						<Progress
+							value={coverage.checked}
+							max={Math.max(coverage.total, 1)}
+							size="sm"
+							tone={isFullyVerified ? "success" : "neutral"}
 							aria-label="Spec acceptance criteria verified"
-							aria-valuenow={coverage.checked}
-							aria-valuemin={0}
-							aria-valuemax={coverage.total}
-							className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-						>
-							<div
-								className={cn(
-									"h-full rounded-full transition-[width] duration-(--kn-dur) ease-(--kn-ease-out)",
-									isFullyVerified ? "bg-emerald-600 dark:bg-emerald-500" : "bg-primary",
-								)}
-								style={{ width: `${coverage.percent}%` }}
-							/>
-						</div>
+							valueLabel="none"
+						/>
 					</div>
 
 					{coverage.items.length > 0 ? (
-						<ul className="flex flex-col gap-1.5 pt-0.5">
-							{coverage.items.map((item, idx) => (
-								<li
-									key={`${item.id ?? idx}-${item.text.slice(0, 24)}`}
-									className="flex items-start gap-2 text-[12px] leading-snug"
-								>
-									{item.checked ? (
-										<CheckCircle2
-											className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-											aria-hidden="true"
-										/>
-									) : (
-										<Circle
-											className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/60"
-											aria-hidden="true"
-										/>
-									)}
-									<span
-										className={cn(
-											"line-clamp-2 min-w-0 flex-1",
-											item.checked ? "text-muted-foreground" : "text-foreground",
+						<ul className="flex flex-col gap-1 pt-0.5">
+							{coverage.items.map((item, idx) => {
+								const canToggle = Boolean(onToggleCriterion && !doc.isImported);
+								const inner = (
+									<>
+										{item.checked ? (
+											<CheckCircle2
+												className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+												aria-hidden="true"
+											/>
+										) : (
+											<Circle
+												className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/60 transition-colors group-hover/ac:text-foreground"
+												aria-hidden="true"
+											/>
 										)}
-										title={item.text}
-									>
-										{item.text}
-									</span>
-								</li>
-							))}
+										<span
+											className={cn(
+												"line-clamp-2 min-w-0 flex-1",
+												item.checked ? "text-muted-foreground line-through decoration-muted-foreground/40" : "text-foreground",
+											)}
+											title={item.text}
+										>
+											{item.text}
+										</span>
+									</>
+								);
+								return (
+									<li key={`${item.id ?? idx}-${item.text.slice(0, 24)}`}>
+										{canToggle ? (
+											<button
+												type="button"
+												aria-pressed={item.checked}
+												onClick={() => void onToggleCriterion?.(idx, !item.checked)}
+												className="group/ac -mx-1.5 flex w-[calc(100%+0.75rem)] cursor-pointer items-start gap-2 rounded-lg px-1.5 py-1 text-left text-[12px] leading-snug transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+											>
+												{inner}
+											</button>
+										) : (
+											<div className="flex items-start gap-2 py-0.5 text-[12px] leading-snug">{inner}</div>
+										)}
+									</li>
+								);
+							})}
 						</ul>
 					) : (
 						<p className="text-[12px] text-muted-foreground">
@@ -285,27 +297,18 @@ export function SpecContextInspector({
 					)}
 				</section>
 
-				{/* 3. Related System Decisions */}
-				<section className="flex flex-col gap-2.5 p-4" aria-label="Related system decisions">
-					<div className="flex items-center justify-between gap-2">
-						<span className="flex items-center gap-1.5 text-[11.5px] font-medium uppercase tracking-wider text-muted-foreground">
-							<ScrollText className="size-3.5" aria-hidden="true" />
-							Related decisions
-						</span>
-						<span className="text-[11.5px] font-medium tabular-nums text-muted-foreground">
-							{loading && relatedDecisions.length === 0 ? "..." : relatedDecisions.length}
-						</span>
-					</div>
-
-					{loading && relatedDecisions.length === 0 ? (
-						<div className="flex flex-col gap-2">
-							<Skeleton className="h-8 w-full rounded-md" />
+				{/* 3. Related System Decisions (only shown when related decisions exist) */}
+				{relatedDecisions.length > 0 && (
+					<section className="flex flex-col gap-2.5 p-4" aria-label="Related system decisions">
+						<div className="flex items-center justify-between gap-2">
+							<span className="flex items-center gap-1.5 text-[11.5px] font-medium uppercase tracking-wider text-muted-foreground">
+								<ScrollText className="size-3.5" aria-hidden="true" />
+								Related decisions
+							</span>
+							<span className="text-[11.5px] font-medium tabular-nums text-muted-foreground">
+								{relatedDecisions.length}
+							</span>
 						</div>
-					) : relatedDecisions.length === 0 ? (
-						<p className="text-[12px] text-muted-foreground">
-							No accepted or draft decisions linked to this spec.
-						</p>
-					) : (
 						<div className="flex flex-col gap-1">
 							{relatedDecisions.map((decision) => (
 								<button
@@ -332,8 +335,8 @@ export function SpecContextInspector({
 								</button>
 							))}
 						</div>
-					)}
-				</section>
+					</section>
+				)}
 			</div>
 		</aside>
 	);

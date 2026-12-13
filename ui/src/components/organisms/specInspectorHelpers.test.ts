@@ -11,6 +11,7 @@ import {
 	parseSpecAcceptanceCriteria,
 	resolveDefaultTargetProjectId,
 	sortCrossProjectTasks,
+	toggleSpecAcceptanceCriterion,
 } from "./specInspectorHelpers";
 
 function makeHubTask(overrides: Partial<HubTask> & { id: string; projectId: string; projectName: string }): HubTask {
@@ -94,6 +95,29 @@ describe("specInspectorHelpers", () => {
 		test("returns zeroed summary for empty content", () => {
 			expect(parseSpecAcceptanceCriteria("")).toEqual({ total: 0, checked: 0, percent: 0, items: [] });
 			expect(parseSpecAcceptanceCriteria(undefined)).toEqual({ total: 0, checked: 0, percent: 0, items: [] });
+		});
+
+		test("toggles individual acceptance criteria without disturbing fenced blocks or other sections", () => {
+			const markdown = [
+				"## Acceptance Criteria",
+				"- [x] AC-1: First",
+				"- [ ] AC-2: Second",
+				"```md",
+				"- [ ] AC-99: Inside fence",
+				"```",
+				"## Open Questions",
+				"- [ ] Q1",
+			].join("\n");
+
+			const checked = toggleSpecAcceptanceCriterion(markdown, 1, true);
+			expect(parseSpecAcceptanceCriteria(checked).percent).toBe(100);
+			expect(checked).toContain("- [x] AC-2: Second");
+			expect(checked).toContain("- [ ] AC-99: Inside fence");
+			expect(checked).toContain("- [ ] Q1");
+
+			const unchecked = toggleSpecAcceptanceCriterion(checked, 0, false);
+			expect(parseSpecAcceptanceCriteria(unchecked).checked).toBe(1);
+			expect(unchecked).toContain("- [ ] AC-1: First");
 		});
 	});
 

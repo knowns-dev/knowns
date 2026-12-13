@@ -2,8 +2,8 @@
 // a viewing preference, not project data, so it never reaches .knowns/ or other people.
 import { useCallback, useEffect, useState } from "react";
 
-export type MainWidgetId = "continue" | "attention" | "progress";
-export type SideWidgetId = "review" | "activity" | "problems";
+export type MainWidgetId = "continue" | "workers" | "attention" | "progress";
+export type SideWidgetId = "review" | "goals" | "activity" | "problems";
 export type WidgetId = "summary" | MainWidgetId | SideWidgetId;
 
 export interface DashboardLayout {
@@ -15,16 +15,18 @@ export interface DashboardLayout {
 export const WIDGETS: Record<WidgetId, { label: string; hint: string }> = {
 	summary: { label: "Summary", hint: "In progress, waiting for review, blocked, done this week" },
 	continue: { label: "Continue working", hint: "Tasks in progress, with criteria progress" },
+	workers: { label: "Active AI workers", hint: "Live local agent runs, status and quick actions" },
 	attention: { label: "Needs your attention", hint: "Blocked, review-bound or stale important tasks" },
-	progress: { label: "Progress", hint: "Tasks finished and added over time" },
-	review: { label: "Waiting for you", hint: "Memories and decisions to confirm" },
+	progress: { label: "Progress", hint: "Finished vs added tasks with trend delta" },
+	review: { label: "Waiting for you", hint: "Workers, review tasks, blockers and memories needing action" },
+	goals: { label: "Project health", hint: "Task completion, criteria pass rate and spec coverage rings" },
 	activity: { label: "Recent activity", hint: "What changed lately" },
 	problems: { label: "Problems", hint: "Runtime and tool errors" },
 };
 
 export const DEFAULT_LAYOUT: DashboardLayout = {
-	main: ["continue", "attention", "progress"],
-	side: ["review", "activity", "problems"],
+	main: ["continue", "progress", "workers", "attention"],
+	side: ["review", "goals", "activity", "problems"],
 	hidden: [],
 };
 
