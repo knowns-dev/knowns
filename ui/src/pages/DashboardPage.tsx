@@ -515,9 +515,12 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 		/>
 	) : null;
 
+	const updatedSuffix = remote.refreshedAt ? `Updated ${formatRelativeTime(remote.refreshedAt)}` : null;
+	const headerDescription = updatedSuffix ? `${summarySentence} · ${updatedSuffix}` : summarySentence;
+
 	return (
 		<div ref={scrollRef} className="analysis-workbench h-full overflow-auto bg-[var(--analysis-canvas)] text-foreground">
-			<div className="w-full px-4 py-5 sm:px-6">
+			<div className="w-full px-4 py-4 sm:px-6">
 				<PageHeader
 					title="Dashboard"
 					status={{
@@ -525,14 +528,7 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 						tone: remote.errors.length > 0 ? "warning" : "success",
 						dot: true,
 					}}
-					description={summarySentence}
-					meta={[
-						{
-							id: "updated",
-							label: "Updated",
-							content: remote.refreshedAt ? formatRelativeTime(remote.refreshedAt) : "-",
-						},
-					]}
+					description={headerDescription}
 					tabs={
 						isHubView
 							? [{ value: "overview", label: "Overview" }]
@@ -579,8 +575,10 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 					// The canvas is a shade off the card colour; a solid header would paint a band across it.
 					className="bg-transparent"
 				>
-					<TabsContent value="overview" className="pt-5">
-						{scopeSwitcher && <div className="mb-4 flex items-center justify-between gap-3">{scopeSwitcher}</div>}
+					<TabsContent value="overview" className="pt-4">
+						{scopeSwitcher && (
+							<div className="mb-3.5 flex items-center justify-end gap-3">{scopeSwitcher}</div>
+						)}
 
 						<div key={isHubView ? "hub" : "project"} className="kn-stage-enter">
 						{!isHubView && (
@@ -592,7 +590,7 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 						)}
 
 						{(isHubView || dashboardLayout.isVisible("summary")) && (
-							<div className="mb-5">
+							<div className="mb-4">
 								<SummaryStrip
 									tasks={isHubView ? [] : tasks}
 									doneByDay={doneByDay}

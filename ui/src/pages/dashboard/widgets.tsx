@@ -282,14 +282,14 @@ export function ContinueWorking({
 	loading?: boolean;
 	onOpenTask?: () => void;
 }) {
-	const items = tasks
+	const continueAll = tasks
 		.filter((t) => isOpen(t) && (isInProgress(t) || t.id === timedTaskId))
 		.sort((a, b) => {
 			if (a.id === timedTaskId) return -1;
 			if (b.id === timedTaskId) return 1;
 			return b.updatedAt.getTime() - a.updatedAt.getTime();
-		})
-		.slice(0, 6);
+		});
+	const items = continueAll.slice(0, 3);
 
 	return (
 		<Panel
@@ -300,7 +300,7 @@ export function ContinueWorking({
 					to="/kanban"
 					className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 				>
-					Board <ArrowRight className="h-3 w-3" />
+					{continueAll.length > 3 ? `All ${continueAll.length}` : "Board"} <ArrowRight className="h-3 w-3" />
 				</Link>
 			}
 		>
@@ -343,7 +343,7 @@ export function ContinueWorking({
 									to="/tasks/$taskId"
 									params={{ taskId: task.id }}
 									onClick={onOpenTask}
-									className="flex items-center gap-3 px-4 py-3 transition-colors duration-(--kn-dur-fast) hover:bg-muted/40"
+									className="flex items-center gap-3 px-4 py-2.5 transition-colors duration-(--kn-dur-fast) hover:bg-muted/40"
 								>
 									<PriorityBars priority={toKnownsPriority(task.priority)} className="shrink-0" />
 									<div className="min-w-0 flex-1">
@@ -707,7 +707,7 @@ export function ReviewInbox({
 		const reviewTasks = tasks
 			.filter((t) => isOpen(t) && isInReview(t))
 			.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-			.slice(0, 6);
+			.slice(0, 3);
 		for (const t of reviewTasks) {
 			list.push({
 				id: `review:${t.id}`,
@@ -733,7 +733,7 @@ export function ReviewInbox({
 		const blockedTasks = tasks
 			.filter((t) => isOpen(t) && isBlocked(t))
 			.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-			.slice(0, 4);
+			.slice(0, 2);
 		for (const t of blockedTasks) {
 			list.push({
 				id: `blocked:${t.id}`,
