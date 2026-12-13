@@ -7,7 +7,7 @@ interface IntegrationIconProps {
 	className?: string;
 }
 
-/** Official vector brand marks for the 6 supported AI coding tools. */
+/** Vector brand marks for the supported AI coding tools. */
 export function IntegrationIcon({ id, className }: IntegrationIconProps) {
 	const uid = useId();
 	const svgClass = cn("size-4 shrink-0", className);
@@ -93,5 +93,70 @@ export function IntegrationIcon({ id, className }: IntegrationIconProps) {
 					/>
 				</svg>
 			);
+
+		case "opencode":
+			return (
+				<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={svgClass}>
+					<rect x="3" y="4" width="18" height="16" rx="3.5" stroke="currentColor" strokeWidth="2" />
+					<path d="M8 9.5l3 2.5-3 2.5M12.5 14.5H16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+				</svg>
+			);
+
+		case "pi":
+			return (
+				<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={svgClass}>
+					<path
+						d="M5 7h14M9 7v10.5c0 1-.6 1.5-1.5 1.5M15 7v9.5c0 1.3.7 2 2 2"
+						stroke="#6366F1"
+						strokeWidth="2.2"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					/>
+				</svg>
+			);
+
+		case "kiro": {
+			const gradId = `kiro-grad-${uid}`;
+			return (
+				<svg viewBox="0 0 24 24" aria-hidden="true" className={svgClass}>
+					<defs>
+						<linearGradient id={gradId} x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+							<stop stopColor="#A78BFA" />
+							<stop offset="1" stopColor="#6D28D9" />
+						</linearGradient>
+					</defs>
+					<path
+						fill={`url(#${gradId})`}
+						d="M12 2.5C7.3 2.5 4 6.1 4 10.8v8.4c0 .8.9 1.2 1.5.7l2.6-2.1c.4-.3 1-.3 1.4 0l1.8 1.5c.4.3 1 .3 1.4 0l1.8-1.5c.4-.3 1-.3 1.4 0l2.6 2.1c.6.5 1.5.1 1.5-.7v-8.4C20 6.1 16.7 2.5 12 2.5zM9.2 11.5a1.4 1.4 0 110-2.8 1.4 1.4 0 010 2.8zm5.6 0a1.4 1.4 0 110-2.8 1.4 1.4 0 010 2.8z"
+					/>
+				</svg>
+			);
+		}
+
+		case "grok":
+			return (
+				<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={svgClass}>
+					<circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="2" />
+					<path d="M7.5 16.5L19.5 4.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+				</svg>
+			);
+
+		case "devin": {
+			const gradId = `devin-grad-${uid}`;
+			return (
+				<svg viewBox="0 0 24 24" aria-hidden="true" className={svgClass}>
+					<defs>
+						<linearGradient id={gradId} x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+							<stop stopColor="#38BDF8" />
+							<stop offset="1" stopColor="#10B981" />
+						</linearGradient>
+					</defs>
+					<path
+						fill={`url(#${gradId})`}
+						d="M5 4h6.5a8 8 0 010 16H5V4zm3.4 3.2v9.6h3.1a4.8 4.8 0 000-9.6H8.4z"
+					/>
+				</svg>
+			);
+		}
 	}
 }

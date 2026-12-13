@@ -294,6 +294,16 @@ export function getAgentShortBadge(agentId: string): string {
 		case "agy":
 		case "antigravity":
 			return "AG";
+		case "opencode":
+			return "OC";
+		case "pi":
+			return "PI";
+		case "kiro":
+			return "KR";
+		case "grok":
+			return "GK";
+		case "devin":
+			return "DV";
 		case "custom":
 			return "CLI";
 		default: {

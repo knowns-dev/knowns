@@ -84,7 +84,17 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
     chmodSync(codexBin, 0o755);
 
     const agents = detectWorkerAgents({ pathEnv: binDir, platform: "darwin" });
-    expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "agy", "custom"]);
+    expect(agents.map((a) => a.id)).toEqual([
+      "claude",
+      "codex",
+      "agy",
+      "opencode",
+      "pi",
+      "kiro",
+      "grok",
+      "devin",
+      "custom",
+    ]);
 
     const claude = agents.find((a) => a.id === "claude");
     expect(claude?.installed).toBe(true);
@@ -111,6 +121,22 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
         resolveExecutableOnPath("agy", { pathEnv: binDir, platform: "darwin" }),
       ).toBeUndefined();
     }
+
+    // Alternate command fallback (e.g. `kiro` when `kiro-cli` is absent, `grok-cli` when `grok` is absent)
+    const kiroFallback = join(binDir, "kiro");
+    const grokFallback = join(binDir, "grok-cli");
+    writeFileSync(kiroFallback, "#!/bin/sh\necho kiro\n");
+    writeFileSync(grokFallback, "#!/bin/sh\necho grok\n");
+    chmodSync(kiroFallback, 0o755);
+    chmodSync(grokFallback, 0o755);
+
+    const detectedWithAlts = detectWorkerAgents({ pathEnv: binDir, platform: "darwin" });
+    const kiro = detectedWithAlts.find((a) => a.id === "kiro");
+    expect(kiro?.installed).toBe(true);
+    expect(kiro?.resolvedPath).toBe(kiroFallback);
+    const grok = detectedWithAlts.find((a) => a.id === "grok");
+    expect(grok?.installed).toBe(true);
+    expect(grok?.resolvedPath).toBe(grokFallback);
   });
 
   test("parseCommandArgv and buildAgentCommand split quoted args safely without shell", () => {
@@ -165,6 +191,42 @@ describe("Worker agents, worktree helpers, user prefs, and HerdrCoreRunner unit 
       "--prompt-interactive",
       "fix bug",
     ]);
+
+    expect(
+      buildAgentCommand("opencode", {
+        prompt: "build feature",
+        model: "anthropic/claude-sonnet-4-6",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["opencode", "--model", "anthropic/claude-sonnet-4-6", "build feature"]);
+
+    expect(
+      buildAgentCommand("kiro", {
+        prompt: "review spec",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["kiro-cli", "chat", "review spec"]);
+
+    expect(
+      buildAgentCommand("pi", {
+        prompt: "fix tests",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["pi", "fix tests"]);
+
+    expect(
+      buildAgentCommand("grok", {
+        prompt: "debug issue",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["grok", "debug issue"]);
+
+    expect(
+      buildAgentCommand("devin", {
+        prompt: "refactor module",
+        pathLookup: { pathEnv: "", platform: "darwin" },
+      }),
+    ).toEqual(["devin", "refactor module"]);
 
     expect(
       buildAgentCommand("claude", {

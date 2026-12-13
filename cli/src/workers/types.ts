@@ -7,7 +7,16 @@ export const DEFAULT_HERDR_CORE_SESSION = "knowns-v0.1.20";
 export const KNOWNS_MANAGED_LABEL_KEY = "knowns.managed";
 export const KNOWNS_MANAGED_LABEL_VALUE = "true";
 
-export type WorkerAgentId = "claude" | "codex" | "agy" | "custom";
+export type WorkerAgentId =
+  | "claude"
+  | "codex"
+  | "agy"
+  | "opencode"
+  | "pi"
+  | "kiro"
+  | "grok"
+  | "devin"
+  | "custom";
 
 export interface WorkerModelOption {
   id: string;

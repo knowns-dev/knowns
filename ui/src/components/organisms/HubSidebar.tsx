@@ -712,6 +712,15 @@ export function HubSidebar({
 					<>
 						<div className="flex flex-col gap-0.5">
 							<SectionHeading label="Views" />
+							<Link
+								to="/dashboard"
+								onClick={closeMobile}
+								aria-current={currentPage === "dashboard" ? "page" : undefined}
+								className={CONTEXTUAL_ROW}
+							>
+								<LayoutDashboard className="size-4 shrink-0" />
+								<span className="min-w-0 flex-1 truncate">Dashboard</span>
+							</Link>
 							<button
 								type="button"
 								onClick={() => handleSelectWorkView("mine")}
@@ -753,15 +762,6 @@ export function HubSidebar({
 						{!isSimpleMode && (
 							<div className="flex flex-col gap-0.5">
 								<SectionHeading label="System" />
-								<Link
-									to="/dashboard"
-									onClick={closeMobile}
-									aria-current={currentPage === "dashboard" ? "page" : undefined}
-									className={CONTEXTUAL_ROW}
-								>
-									<LayoutDashboard className="size-4 shrink-0" />
-									<span className="min-w-0 flex-1 truncate">Dashboard</span>
-								</Link>
 								<Link
 									to="/imports"
 									onClick={closeMobile}

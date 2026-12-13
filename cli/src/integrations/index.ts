@@ -7,7 +7,14 @@ import {
   resolveIntegrationEnv,
   resolveMcpServerCommand,
 } from "./env.ts";
-import { readJsonMcpCommand, removeJsonMcpServer, upsertJsonMcpServer } from "./json-config.ts";
+import {
+  readJsonMcpCommand,
+  readOpenCodeMcpCommand,
+  removeJsonMcpServer,
+  removeOpenCodeMcpServer,
+  upsertJsonMcpServer,
+  upsertOpenCodeMcpServer,
+} from "./json-config.ts";
 import {
   findToolDefinition,
   isToolInstalled,
@@ -64,6 +71,9 @@ function readConfiguredBinary(tool: ToolDefinition, configPath: string): string 
     } catch {
       return undefined;
     }
+  }
+  if (tool.format === "opencode-json") {
+    return readOpenCodeMcpCommand(configPath);
   }
   return readJsonMcpCommand(configPath);
 }
@@ -196,6 +206,17 @@ export function connectIntegration(
         "IO_ERROR",
       );
     }
+  } else if (tool.format === "opencode-json") {
+    try {
+      upsertOpenCodeMcpServer(configPath, tool.name, mcpCmd.command, mcpCmd.args);
+    } catch (err) {
+      if (err instanceof IntegrationError) throw err;
+      throw new IntegrationError(
+        `Could not save ${tool.name} config at ${configPath}: ${(err as Error).message}`,
+        500,
+        "IO_ERROR",
+      );
+    }
   } else {
     try {
       upsertJsonMcpServer(configPath, tool.name, mcpCmd.command, mcpCmd.args);
@@ -269,6 +290,17 @@ export function disconnectIntegration(
           );
         }
       }
+    }
+  } else if (tool.format === "opencode-json") {
+    try {
+      removeOpenCodeMcpServer(configPath, tool.name);
+    } catch (err) {
+      if (err instanceof IntegrationError) throw err;
+      throw new IntegrationError(
+        `Could not save ${tool.name} config at ${configPath}: ${(err as Error).message}`,
+        500,
+        "IO_ERROR",
+      );
     }
   } else {
     try {

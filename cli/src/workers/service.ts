@@ -199,6 +199,16 @@ export function workerAgentAssignee(agent: WorkerAgentId): string {
       return "@claude-code";
     case "codex":
       return "@codex";
+    case "opencode":
+      return "@opencode";
+    case "pi":
+      return "@pi";
+    case "kiro":
+      return "@kiro";
+    case "grok":
+      return "@grok";
+    case "devin":
+      return "@devin";
     case "custom":
       return "@worker";
   }

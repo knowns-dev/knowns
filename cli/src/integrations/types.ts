@@ -5,6 +5,11 @@ export const ALL_INTEGRATION_IDS = [
   "codex",
   "antigravity",
   "windsurf",
+  "opencode",
+  "pi",
+  "kiro",
+  "grok",
+  "devin",
 ] as const;
 
 export type IntegrationId = (typeof ALL_INTEGRATION_IDS)[number];

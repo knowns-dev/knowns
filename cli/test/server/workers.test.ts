@@ -437,7 +437,17 @@ describe("Workers HTTP API + WebSocket PTY bridge", () => {
     const agentsRes = await fx.req("GET", "/api/workers/agents");
     expect(agentsRes.status).toBe(200);
     const agents = agentsRes.json.agents as Array<{ id: string; installed: boolean }>;
-    expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "agy", "custom"]);
+    expect(agents.map((a) => a.id)).toEqual([
+      "claude",
+      "codex",
+      "agy",
+      "opencode",
+      "pi",
+      "kiro",
+      "grok",
+      "devin",
+      "custom",
+    ]);
     expect(agents.find((a) => a.id === "custom")?.installed).toBe(true);
 
     const badPatch = await fx.req("PATCH", "/api/workers/preferences", {

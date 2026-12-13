@@ -74,6 +74,8 @@ interface AgentSpec {
   id: Exclude<WorkerAgentId, "custom">;
   name: string;
   command: string;
+  /** Optional fallback CLI binaries to probe if the primary command is not on PATH. */
+  alternateCommands?: readonly string[];
   description: string;
   defaultArgs: string[];
   /** Optional CLI flag required before the initial interactive prompt (e.g. `agy --prompt-interactive`). */
@@ -133,6 +135,67 @@ const KNOWN_AGENTS: readonly AgentSpec[] = [
       { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
     ],
   },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    command: "opencode",
+    description: "OpenCode open-source interactive terminal coding agent",
+    defaultArgs: [],
+    modelFlag: "--model",
+    fallbackModels: [
+      { id: "anthropic/claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+      { id: "openai/gpt-5.4", label: "GPT-5.4" },
+      { id: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+    ],
+  },
+  {
+    id: "pi",
+    name: "Pi",
+    command: "pi",
+    description: "Pi lightweight interactive coding agent CLI",
+    defaultArgs: [],
+    modelFlag: "--model",
+    fallbackModels: [
+      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+      { id: "gpt-5.4", label: "GPT-5.4" },
+      { id: "opencode-go/deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash" },
+    ],
+  },
+  {
+    id: "kiro",
+    name: "Kiro",
+    command: "kiro-cli",
+    alternateCommands: ["kiro"],
+    description: "AWS Kiro spec-driven interactive CLI coding agent",
+    defaultArgs: ["chat"],
+    fallbackModels: [
+      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+      { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+    ],
+  },
+  {
+    id: "grok",
+    name: "Grok Bot",
+    command: "grok",
+    alternateCommands: ["grok-cli"],
+    description: "xAI Grok interactive CLI coding agent",
+    defaultArgs: [],
+    modelFlag: "--model",
+    fallbackModels: [
+      { id: "grok-4", label: "Grok 4" },
+      { id: "grok-code-fast-1", label: "Grok Code Fast" },
+      { id: "grok-3", label: "Grok 3" },
+    ],
+  },
+  {
+    id: "devin",
+    name: "Devin",
+    command: "devin",
+    description: "Cognition Devin autonomous software engineer CLI",
+    defaultArgs: [],
+    modelFlag: "--model",
+    fallbackModels: [{ id: "devin-default", label: "Devin Default" }],
+  },
 ];
 
 const AGY_MODELS_CACHE_TTL_MS = 5 * 60_000;
@@ -177,12 +240,36 @@ function discoverAgyModels(resolvedBin: string): WorkerModelOption[] | null {
   }
 }
 
-export const VALID_WORKER_AGENT_IDS = new Set<string>(["claude", "codex", "agy", "custom"]);
+export const VALID_WORKER_AGENT_IDS = new Set<string>([
+  "claude",
+  "codex",
+  "agy",
+  "opencode",
+  "pi",
+  "kiro",
+  "grok",
+  "devin",
+  "custom",
+]);
+
+function resolveAgentSpecCommand(
+  spec: AgentSpec,
+  opts?: PathLookupOptions,
+): { command: string; resolvedPath?: string } {
+  const candidates = [spec.command, ...(spec.alternateCommands ?? [])];
+  for (const candidate of candidates) {
+    const resolved = resolveExecutableOnPath(candidate, opts);
+    if (resolved !== undefined) {
+      return { command: candidate, resolvedPath: resolved };
+    }
+  }
+  return { command: spec.command };
+}
 
 export function detectWorkerAgents(opts: PathLookupOptions = {}): WorkerAgentInfo[] {
   const skipLiveProbe = opts.pathEnv !== undefined;
   const agents: WorkerAgentInfo[] = KNOWN_AGENTS.map((spec) => {
-    const resolvedPath = resolveExecutableOnPath(spec.command, opts);
+    const { command, resolvedPath } = resolveAgentSpecCommand(spec, opts);
     let models: WorkerModelOption[] = [...spec.fallbackModels];
     if (spec.id === "agy" && resolvedPath && !skipLiveProbe) {
       const live = discoverAgyModels(resolvedPath);
@@ -191,7 +278,7 @@ export function detectWorkerAgents(opts: PathLookupOptions = {}): WorkerAgentInf
     return {
       id: spec.id,
       name: spec.name,
-      command: spec.command,
+      command,
       installed: resolvedPath !== undefined,
       ...(resolvedPath !== undefined ? { resolvedPath } : {}),
       description: spec.description,
@@ -292,8 +379,8 @@ export function buildAgentCommand(
   if (!spec) {
     throw new Error(`unsupported agent: ${agent}`);
   }
-  const resolved = resolveExecutableOnPath(spec.command, opts.pathLookup);
-  const bin = resolved ?? spec.command;
+  const { command, resolvedPath } = resolveAgentSpecCommand(spec, opts.pathLookup);
+  const bin = resolvedPath ?? command;
   const argv = [bin, ...spec.defaultArgs];
   if (opts.autoApprove && spec.autoApproveFlag) {
     argv.push(spec.autoApproveFlag);

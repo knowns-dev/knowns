@@ -141,7 +141,17 @@ function normalizeModelMap(raw: unknown): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-const VALID_PROFILE_AGENTS = new Set(["claude", "codex", "agy", "custom"]);
+const VALID_PROFILE_AGENTS = new Set([
+  "claude",
+  "codex",
+  "agy",
+  "opencode",
+  "pi",
+  "kiro",
+  "grok",
+  "devin",
+  "custom",
+]);
 
 export function normalizeWorkerAssignee(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;

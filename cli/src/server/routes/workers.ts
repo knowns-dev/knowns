@@ -169,7 +169,7 @@ export function registerWorkers(r: Router, app: App): { cleanup: () => void } {
         if (!VALID_WORKER_AGENT_IDS.has(agent)) {
           return respondError(
             400,
-            `profiles[${i}].agent must be one of claude, codex, agy, or custom`,
+            `profiles[${i}].agent must be one of ${[...VALID_WORKER_AGENT_IDS].join(", ")}`,
           );
         }
         if (

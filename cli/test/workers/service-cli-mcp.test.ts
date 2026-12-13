@@ -648,7 +648,17 @@ describe("CLI knowns worker command", () => {
     const agJson = await runCli(["worker", "agents", "--json"]);
     expect(agJson.code).toBe(0);
     const agParsed = JSON.parse(agJson.stdout) as { agents: Array<{ id: string }> };
-    expect(agParsed.agents.map((a) => a.id)).toEqual(["claude", "codex", "agy", "custom"]);
+    expect(agParsed.agents.map((a) => a.id)).toEqual([
+      "claude",
+      "codex",
+      "agy",
+      "opencode",
+      "pi",
+      "kiro",
+      "grok",
+      "devin",
+      "custom",
+    ]);
 
     const agPlain = await runCli(["worker", "agents", "--plain"]);
     expect(agPlain.code).toBe(0);

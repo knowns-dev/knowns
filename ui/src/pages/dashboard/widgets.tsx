@@ -118,6 +118,11 @@ function isAgentAssignee(assignee: string | undefined): boolean {
 		clean.includes("antigravity") ||
 		clean.includes("gemini") ||
 		clean.includes("cursor") ||
+		clean.includes("opencode") ||
+		clean === "pi" ||
+		clean.includes("kiro") ||
+		clean.includes("grok") ||
+		clean.includes("devin") ||
 		clean.includes("agent") ||
 		clean.includes("bot") ||
 		clean.includes("ai") ||

@@ -2835,7 +2835,12 @@ export type IntegrationId =
 	| "claude-code"
 	| "codex"
 	| "antigravity"
-	| "windsurf";
+	| "windsurf"
+	| "opencode"
+	| "pi"
+	| "kiro"
+	| "grok"
+	| "devin";
 
 export type IntegrationStatus = "connected" | "ready" | "not_installed";
 
@@ -3151,7 +3156,16 @@ export const hubApi = {
 // --- Local Worker Runner API ---
 
 export type WorkerExecutionMode = "worktree" | "direct";
-export type WorkerAgentId = "claude" | "codex" | "agy" | "custom";
+export type WorkerAgentId =
+	| "claude"
+	| "codex"
+	| "agy"
+	| "opencode"
+	| "pi"
+	| "kiro"
+	| "grok"
+	| "devin"
+	| "custom";
 export type WorkerState = "running" | "waiting_approval" | "idle" | "done" | "error";
 
 export interface WorkerProfile {

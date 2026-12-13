@@ -20,6 +20,8 @@ const AGENTS: Record<string, { name: string; icon: () => ReactNode | null }> = {
 	kiro: { name: "Kiro", icon: () => null },
 	amp: { name: "Amp", icon: () => null },
 	pi: { name: "Pi", icon: () => null },
+	grok: { name: "Grok Bot", icon: () => modelIcon("grok") },
+	devin: { name: "Devin", icon: () => null },
 };
 
 const titleCase = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
