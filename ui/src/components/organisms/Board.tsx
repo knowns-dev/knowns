@@ -7,9 +7,10 @@ import type { Task, TaskStatus } from "@/ui/models/task";
 import { cn } from "@/ui/lib/utils";
 import { PageError } from "@/ui/components/templates/PageShell";
 import { CardSkeleton, ListTail } from "../molecules/ListTail";
+import { useHubTaskColumns, type HubColumnQuery } from "../../hooks/useHubTaskColumns";
 import { useTaskColumns } from "../../hooks/useTaskColumns";
 import { useTaskCounts } from "../../hooks/useTaskCounts";
-import type { HubTask, TaskFilters } from "../../api/client";
+import type { HubTask, HubTaskCountsResponse, TaskFilters } from "../../api/client";
 import { api } from "../../api/client";
 import { useConfig } from "../../contexts/ConfigContext";
 import { useHubOptional } from "../../contexts/HubContext";
@@ -128,11 +129,15 @@ interface BoardProps {
 	onTaskClick: (task: Task | HubTask) => void;
 	/** Called when a local change (a created card or cross-project move) makes the rest of the page worth refreshing. */
 	onChanged?: () => void;
-	/** When supplied, renders aggregated cross-project tasks and routes updates via task.projectId. */
+	/** When supplied, renders aggregated cross-project tasks (legacy unpaged prop). */
 	crossProjectTasks?: HubTask[];
 	crossProjectLoading?: boolean;
 	crossProjectError?: string | null;
 	onCrossProjectRetry?: () => void;
+	/** Preferred server-paged cross-project query backed by GET /api/hub/tasks?limit=...&cursor=... */
+	crossProjectQuery?: HubColumnQuery;
+	crossProjectCounts?: HubTaskCountsResponse;
+	crossProjectRefreshTrigger?: number;
 	/** Optional portal container in the shared filter bar so board controls sit on the same row. */
 	controlsSlot?: HTMLDivElement | null;
 }
@@ -147,6 +152,9 @@ export default function Board({
 	crossProjectLoading = false,
 	crossProjectError = null,
 	onCrossProjectRetry,
+	crossProjectQuery,
+	crossProjectCounts,
+	crossProjectRefreshTrigger = 0,
 	controlsSlot,
 }: BoardProps) {
 	const { config, updateConfig } = useConfig();
@@ -154,7 +162,9 @@ export default function Board({
 	const isMobile = useIsMobile();
 	const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
 	const [groupBy, setGroupBy] = useState<"status" | "assignee">("status");
-	const isCrossProject = crossProjectTasks !== undefined;
+	const isPagedCrossProject = crossProjectQuery !== undefined;
+	const isLegacyCrossProject = !isPagedCrossProject && crossProjectTasks !== undefined;
+	const isCrossProject = isPagedCrossProject || isLegacyCrossProject;
 	const projectScopedEnabled = !isCrossProject && (!hub || Boolean(hub.activeProjectId));
 
 	const { counts, refresh: refreshCounts } = useTaskCounts(filters, projectScopedEnabled);
@@ -163,23 +173,19 @@ export default function Board({
 		Record<string, { status?: TaskStatus; assignee?: string }>
 	>({});
 
-	const effectiveCrossTasks = useMemo<HubTask[]>(() => {
-		if (!crossProjectTasks) return [];
-		if (Object.keys(optimisticOverrides).length === 0) return crossProjectTasks;
-		return crossProjectTasks.map((task) => {
-			const override = optimisticOverrides[crossProjectCardId(task)];
-			return override ? { ...task, ...override } : task;
-		});
-	}, [crossProjectTasks, optimisticOverrides]);
-
-	const crossProjectStatusCounts = useMemo(() => {
-		if (!crossProjectTasks) return undefined;
+	const legacyStatusCounts = useMemo(() => {
+		if (!isLegacyCrossProject || !crossProjectTasks) return undefined;
 		const map: Record<string, number> = {};
-		for (const task of effectiveCrossTasks) {
-			map[task.status] = (map[task.status] ?? 0) + 1;
+		for (const task of crossProjectTasks) {
+			const override = optimisticOverrides[crossProjectCardId(task)];
+			const status = override?.status ?? task.status;
+			map[status] = (map[status] ?? 0) + 1;
 		}
 		return map;
-	}, [crossProjectTasks, effectiveCrossTasks]);
+	}, [isLegacyCrossProject, crossProjectTasks, optimisticOverrides]);
+	const crossProjectStatusCounts = isPagedCrossProject
+		? crossProjectCounts?.byStatus
+		: legacyStatusCounts;
 	const resolved = useMemo(
 		() =>
 			resolveBoardColumns({
@@ -208,6 +214,28 @@ export default function Board({
 		pageSize: COLUMN_PAGE,
 		enabled: projectScopedEnabled,
 	});
+	const hubQueryFor = useCallback(
+		(status: string): HubColumnQuery => ({ ...(crossProjectQuery ?? {}), status }),
+		[crossProjectQuery],
+	);
+	const hubFeeds = useHubTaskColumns({
+		keys: visibleStatuses,
+		queryFor: hubQueryFor,
+		sort: "board",
+		pageSize: COLUMN_PAGE,
+		enabled: isPagedCrossProject,
+		refreshTrigger: crossProjectRefreshTrigger,
+	});
+
+	const rawCrossTasks = isPagedCrossProject ? hubFeeds.all : (crossProjectTasks ?? []);
+	const effectiveCrossTasks = useMemo<HubTask[]>(() => {
+		if (!isCrossProject) return [];
+		if (Object.keys(optimisticOverrides).length === 0) return rawCrossTasks;
+		return rawCrossTasks.map((task) => {
+			const override = optimisticOverrides[crossProjectCardId(task)];
+			return override ? { ...task, ...override } : task;
+		});
+	}, [isCrossProject, rawCrossTasks, optimisticOverrides]);
 
 	const persistVisibleColumns = useCallback(
 		(next: TaskStatus[]) => {
@@ -236,9 +264,9 @@ export default function Board({
 	const countFor = useCallback(
 		(status: string) =>
 			isCrossProject
-				? (crossProjectStatusCounts?.[status] ?? 0)
+				? (crossProjectStatusCounts?.[status] ?? (isPagedCrossProject && visibleSet.has(status) ? hubFeeds.column(status).total : 0))
 				: (counts?.byStatus[status] ?? (visibleSet.has(status) ? feeds.column(status).total : 0)),
-		[isCrossProject, crossProjectStatusCounts, counts, feeds, visibleSet],
+		[isCrossProject, isPagedCrossProject, crossProjectStatusCounts, hubFeeds, counts, feeds, visibleSet],
 	);
 
 	const columnMenuSections = useMemo<MenuSection[]>(() => {
@@ -383,7 +411,7 @@ export default function Board({
 	// scroll, and a retry if the last page failed. A finished column renders nothing here.
 	const renderColumnFooter = useCallback(
 		(column: KanbanColumn) => {
-			if (isCrossProject) {
+			if (isLegacyCrossProject) {
 				if (crossProjectLoading && effectiveCrossTasks.length === 0) {
 					return (
 						<ListTail
@@ -400,7 +428,9 @@ export default function Board({
 				}
 				return null;
 			}
-			const col = feeds.column(column.id);
+			const col = isPagedCrossProject ? hubFeeds.column(column.id) : feeds.column(column.id);
+			const onMore = () => (isPagedCrossProject ? hubFeeds.loadMore(column.id) : feeds.loadMore(column.id));
+			const onRetry = () => (isPagedCrossProject ? hubFeeds.retry(column.id) : feeds.retry(column.id));
 			if (col.status === "loading" && col.items.length === 0) {
 				return (
 					<ListTail
@@ -409,7 +439,7 @@ export default function Board({
 						error={null}
 						count={0}
 						onMore={() => {}}
-						onRetry={() => feeds.retry(column.id)}
+						onRetry={onRetry}
 						skeleton={<CardSkeleton />}
 						skeletonCount={3}
 					/>
@@ -421,14 +451,14 @@ export default function Board({
 					busy={col.status === "loadingMore" || col.status === "loading"}
 					error={col.error}
 					count={col.items.length}
-					onMore={() => feeds.loadMore(column.id)}
-					onRetry={() => feeds.retry(column.id)}
+					onMore={onMore}
+					onRetry={onRetry}
 					skeleton={<CardSkeleton />}
 					skeletonCount={2}
 				/>
 			);
 		},
-		[isCrossProject, crossProjectLoading, effectiveCrossTasks.length, onCrossProjectRetry, feeds],
+		[isLegacyCrossProject, isPagedCrossProject, crossProjectLoading, effectiveCrossTasks.length, onCrossProjectRetry, hubFeeds, feeds],
 	);
 
 	const people: KanbanPerson[] = useMemo(() => {
@@ -577,7 +607,7 @@ export default function Board({
 		[refreshCounts, onChanged],
 	);
 
-	if (isCrossProject && crossProjectError && effectiveCrossTasks.length === 0) {
+	if (isLegacyCrossProject && crossProjectError && effectiveCrossTasks.length === 0) {
 		return (
 			<PageError
 				description={crossProjectError}
@@ -587,17 +617,18 @@ export default function Board({
 		);
 	}
 
+	const pagedFeeds = isPagedCrossProject ? hubFeeds : feeds;
 	const allFailed =
-		!isCrossProject &&
+		!isLegacyCrossProject &&
 		visibleStatuses.length > 0 &&
 		visibleStatuses.every(
-			(status) => feeds.column(status).status === "error" && feeds.column(status).items.length === 0,
+			(status) => pagedFeeds.column(status).status === "error" && pagedFeeds.column(status).items.length === 0,
 		);
 	if (allFailed) {
 		return (
 			<PageError
-				description={feeds.column(visibleStatuses[0] as string).error ?? undefined}
-				onRetry={() => visibleStatuses.forEach((status) => feeds.retry(status))}
+				description={pagedFeeds.column(visibleStatuses[0] as string).error ?? undefined}
+				onRetry={() => visibleStatuses.forEach((status) => pagedFeeds.retry(status))}
 				className="flex-1"
 			/>
 		);

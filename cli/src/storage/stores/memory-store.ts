@@ -2,7 +2,7 @@
 // ~/.knowns/memory/ (global layer). Mutations take the per-memory lock under the global root.
 
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { GO_ZERO_TIME } from "../../models/common.ts";
 import { newTaskId } from "../../models/id.ts";
 import {
@@ -23,6 +23,7 @@ import {
 } from "../../models/memory.ts";
 import { readUtf8Retrying } from "../core/fs-retry.ts";
 import { globalRootPath } from "../core/global-root.ts";
+import { StatCache } from "../core/stat-cache.ts";
 import type { Store } from "../core/store.ts";
 import { atomicWrite, goTrimSpace, splitFrontmatter } from "../core/util.ts";
 import {
@@ -181,6 +182,8 @@ function migrationEqual(a: MemoryEntry, b: MemoryEntry): boolean {
   return Bun.deepEquals(JSON.parse(JSON.stringify(norm(a))), JSON.parse(JSON.stringify(norm(b))));
 }
 
+const sharedMemoryParses = new StatCache<MemoryEntry>({ budgetBytes: 16 * 1024 * 1024 });
+
 export class MemoryStore {
   readonly root: string;
 
@@ -210,6 +213,36 @@ export class MemoryStore {
 
   listGlobalOnly(): MemoryEntry[] {
     return this.listLayers([MEMORY_LAYER_GLOBAL]);
+  }
+
+  listLocalReadOnly(): MemoryEntry[] {
+    return this.listLayersReadOnly([MEMORY_LAYER_PROJECT]);
+  }
+
+  listGlobalOnlyReadOnly(): MemoryEntry[] {
+    return this.listLayersReadOnly([MEMORY_LAYER_GLOBAL]);
+  }
+
+  private listLayersReadOnly(layers: string[]): MemoryEntry[] {
+    const entries: MemoryEntry[] = [];
+    for (const layer of layers) {
+      const dir = this.dirForLayer(layer);
+      const pass = sharedMemoryParses.pass(dir + sep);
+      try {
+        for (const e of readDirSorted(dir)) {
+          if (e.isDirectory() || !e.name.endsWith(".md") || !e.name.startsWith("memory-")) continue;
+          const abs = join(dir, e.name);
+          try {
+            entries.push(pass.read(abs, () => this.parseFile(abs, layer)));
+          } catch {
+            // skip unreadable
+          }
+        }
+      } finally {
+        pass.end();
+      }
+    }
+    return entries;
   }
 
   /** List: all layers, or one when `layer` is set. */

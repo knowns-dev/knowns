@@ -2,11 +2,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { DEFAULT_PAGE_SIZE, parseLimit } from "../../domain/tasklifecycle/summary.ts";
 import type { DecisionEntry } from "../../models/decision.ts";
 import type { Doc } from "../../models/doc.ts";
 import type { MemoryEntry } from "../../models/memory.ts";
-import type { Task } from "../../models/task.ts";
-import type { Storage } from "../../storage/adapters.ts";
 import { goTimeJson, parseIso } from "../../storage/stores/internal.ts";
 import {
   getHubPrefs,
@@ -15,10 +14,10 @@ import {
 } from "../../storage/stores/user-prefs-store.ts";
 import { type App, storageFor } from "../app.ts";
 import { errMessage, jsonResponse, type Router, respondError } from "../http.ts";
-import { type Obj, readMap } from "./support.ts";
-import { attachAgent, summaryResponse, taskResponse } from "./tasks.ts";
+import { HubMetaIndex, parseHubTaskSort } from "../hub-index.ts";
+import { docIndexFor, parseLifecycle } from "../list-index.ts";
+import { readMap } from "./support.ts";
 
-const PREVIEW_LIMIT = 3;
 const DESCRIPTION_PREVIEW_CHARS = 180;
 const VALID_KNOWLEDGE_KINDS = new Set(["all", "docs", "specs", "decisions", "memory"]);
 
@@ -72,11 +71,6 @@ function normalizeHandle(raw: string | undefined): string {
   return (raw ?? "").trim().replace(/^@+/, "").toLowerCase();
 }
 
-function resolveProjectName(storage: Storage, fallbackName: string): string {
-  const cfgName = safeCall(() => storage.config.load().name?.trim() ?? "", "");
-  return cfgName !== "" ? cfgName : fallbackName;
-}
-
 /**
  * Read `[user] name` and `email` from `~/.gitconfig` without spawning a `git` subprocess.
  * Respects `HOME` so isolated test environments remain deterministic.
@@ -124,7 +118,7 @@ function readGitUserHandles(homeDir: string): string[] {
 function resolveMineHandles(
   explicitAssignee: string,
   projectDefaultAssignee: string,
-  homeDir: string,
+  gitHandles: readonly string[],
 ): Set<string> | null {
   const explicit = normalizeHandle(explicitAssignee);
   if (explicit !== "") return new Set([explicit]);
@@ -136,34 +130,11 @@ function resolveMineHandles(
   };
   add(process.env.KNOWNS_USER);
   add(projectDefaultAssignee);
-  for (const h of readGitUserHandles(homeDir)) configured.add(h);
+  for (const h of gitHandles) configured.add(h);
 
   if (configured.size === 0) return null;
   configured.add("me");
   return configured;
-}
-
-function dedupeTasks(active: readonly Task[], archived: readonly Task[]): Task[] {
-  const byId = new Map<string, Task>();
-  for (const t of active) byId.set(t.id, t);
-  for (const t of archived) {
-    const prev = byId.get(t.id);
-    if (!prev || timestampMs(t.updatedAt) > timestampMs(prev.updatedAt)) byId.set(t.id, t);
-  }
-  return [...byId.values()];
-}
-
-function matchesTaskSearch(task: Task, projectName: string, needle: string): boolean {
-  if (needle === "") return true;
-  if (task.id.toLowerCase().includes(needle)) return true;
-  if (task.title.toLowerCase().includes(needle)) return true;
-  if ((task.description ?? "").toLowerCase().includes(needle)) return true;
-  if ((task.assignee ?? "").toLowerCase().includes(needle)) return true;
-  if (projectName.toLowerCase().includes(needle)) return true;
-  for (const label of task.labels ?? []) {
-    if (label.toLowerCase().includes(needle)) return true;
-  }
-  return false;
 }
 
 interface HubKnowledgeItem {
@@ -270,12 +241,27 @@ function validateOptionalString(
   return { ok: true, value: raw.trim() };
 }
 
-export function registerHub(r: Router, app: App): void {
+export interface HubHandle {
+  cleanup(): void;
+  warmup(): void;
+  invalidateProject(projectId?: string): void;
+}
+
+export function registerHub(r: Router, app: App): HubHandle {
   const prefsStore = new UserPrefsStore(
     app.registry ? join(dirname(app.registry.filePath), "preferences.json") : undefined,
   );
   const homeDir = (): string =>
     app.registry ? dirname(dirname(app.registry.filePath)) : process.env.HOME || homedir();
+
+  const dbPath = app.registry
+    ? join(dirname(app.registry.filePath), "cache", "hub-meta.sqlite")
+    : ":memory:";
+  const hubIndex = new HubMetaIndex(dbPath, {
+    onBgDiff: () => {
+      app.sse.broadcast({ type: "hub:refresh", data: { reason: "reconcile" } });
+    },
+  });
 
   const loadHubPrefs = (): NormalizedHubPrefs => {
     try {
@@ -295,64 +281,44 @@ export function registerHub(r: Router, app: App): void {
     const firstValid = valid[0];
     if (firstValid) {
       const firstStorage = storageFor(firstValid.store);
-      globalMemoriesCount = safeCall(() => firstStorage.memory.listGlobalOnly().length, 0);
+      globalMemoriesCount = safeCall(() => hubIndex.countGlobalMemories(firstStorage), 0);
     }
 
-    const projects = valid.map(({ project, store, isActive }) => {
-      const storage = storageFor(store);
-      const name = resolveProjectName(storage, project.name);
-      const tasks = safeCall(() => storage.tasks.listActiveReadOnly(), []);
-      const docs = safeCall(() => storage.docs.listReadOnly(), []);
-      const decisions = safeCall(() => storage.decisions.list(), []);
-      const memories = safeCall(() => storage.memory.listLocal(), []);
-
-      let openTasks = 0;
-      let inProgressTasks = 0;
-      const previewCandidates: Task[] = [];
-      for (const t of tasks) {
-        if (t.archived) continue;
-        if (t.status !== "done") openTasks++;
-        if (t.status === "in-progress") inProgressTasks++;
-        if (t.status === "in-progress" || t.status === "in-review") {
-          previewCandidates.push(t);
-        }
-      }
-      previewCandidates.sort((a, b) => {
-        const diff = timestampMs(b.updatedAt) - timestampMs(a.updatedAt);
-        return diff !== 0 ? diff : a.id.localeCompare(b.id);
-      });
-      const activeTasksPreview = previewCandidates.slice(0, PREVIEW_LIMIT).map((t) => {
-        const preview: Obj = {
-          id: t.id,
-          title: t.title,
-          status: t.status,
-          priority: t.priority,
-        };
-        if (t.assignee) preview.assignee = t.assignee;
-        return preview;
+    const projects = valid.map((entry) => {
+      const { project, isActive } = entry;
+      const metrics = safeCall(() => hubIndex.getProjectSummary(entry), {
+        projectName: project.name,
+        defaultAssignee: "",
+        openTasks: 0,
+        inProgressTasks: 0,
+        totalTasks: 0,
+        docs: 0,
+        specs: 0,
+        decisions: 0,
+        memories: 0,
+        activeTasksPreview: [],
       });
 
-      const specsCount = docs.filter(isSpecDoc).length;
       const counts = {
-        openTasks,
-        inProgressTasks,
-        totalTasks: tasks.length,
-        docs: docs.length,
-        specs: specsCount,
-        decisions: decisions.length,
-        memories: memories.length,
+        openTasks: metrics.openTasks,
+        inProgressTasks: metrics.inProgressTasks,
+        totalTasks: metrics.totalTasks,
+        docs: metrics.docs,
+        specs: metrics.specs,
+        decisions: metrics.decisions,
+        memories: metrics.memories,
       };
 
       return {
         id: project.id,
-        name,
+        name: metrics.projectName,
         path: project.path,
         lastUsed: goTimeJson(project.lastUsed),
         isActive,
         pinned: pinnedOrder.has(project.id),
         hidden: hiddenSet.has(project.id),
         counts,
-        activeTasksPreview,
+        activeTasksPreview: metrics.activeTasksPreview,
       };
     });
 
@@ -400,6 +366,30 @@ export function registerHub(r: Router, app: App): void {
     });
   });
 
+  const buildMineHandlesMap = (
+    selected: ReturnType<App["manager"]["listValidProjects"]>,
+    view: "all" | "mine",
+    assigneeOverride: string,
+    userHome: string,
+  ): Map<string, Set<string> | null> | undefined => {
+    if (view !== "mine" && assigneeOverride === "") return undefined;
+    const gitHandles =
+      view === "mine" && assigneeOverride === "" ? readGitUserHandles(userHome) : [];
+    const map = new Map<string, Set<string> | null>();
+    for (const entry of selected) {
+      if (view === "mine") {
+        const state = hubIndex.syncProject(entry, {});
+        map.set(
+          entry.project.id,
+          resolveMineHandles(assigneeOverride, state.default_assignee, gitHandles),
+        );
+      } else {
+        map.set(entry.project.id, new Set([normalizeHandle(assigneeOverride)]));
+      }
+    }
+    return map;
+  };
+
   r.get("/api/hub/tasks", (c) => {
     const view = (c.query("view") || "all").trim().toLowerCase();
     if (view !== "all" && view !== "mine") {
@@ -410,9 +400,30 @@ export function registerHub(r: Router, app: App): void {
     const prioritySet = parseCsvSet(c.query("priority"));
     const searchNeedle = c.query("q").trim().toLowerCase();
     const assigneeOverride = c.query("assignee").trim();
+    const label = c.query("label").trim();
+    const parent = c.query("parent").trim();
+    const unassigned = parseBoolFlag(c.query("unassigned"));
     const includeArchived = parseBoolFlag(c.query("includeArchived"));
     const includeHidden = parseBoolFlag(c.query("includeHidden"));
     const summary = parseBoolFlag(c.query("summary"));
+
+    const lifecycleRaw = c.url.searchParams.get("lifecycle");
+    const lifecycle =
+      lifecycleRaw !== null && lifecycleRaw !== ""
+        ? parseLifecycle(lifecycleRaw, includeArchived)
+        : undefined;
+    if (lifecycle !== undefined && typeof lifecycle !== "string") {
+      return respondError(400, lifecycle.error);
+    }
+
+    const sort = parseHubTaskSort(c.query("sort"));
+    if (typeof sort !== "string") return respondError(400, sort.error);
+
+    const limitRaw = c.url.searchParams.get("limit");
+    const cursorRaw = c.url.searchParams.get("cursor");
+    const paged = limitRaw !== null || cursorRaw !== null;
+    const limit = parseLimit(limitRaw ?? undefined, DEFAULT_PAGE_SIZE);
+    if (typeof limit !== "number") return respondError(400, limit.error);
 
     const preferences = loadHubPrefs();
     const hiddenSet = new Set(preferences.hiddenProjectIds);
@@ -424,70 +435,86 @@ export function registerHub(r: Router, app: App): void {
     });
 
     const userHome = homeDir();
-    const includedProjects: Array<{ id: string; name: string }> = [];
-    const annotated: Array<{ wire: Obj; updatedMs: number; id: string }> = [];
+    const mineHandlesByProject = unassigned
+      ? undefined
+      : buildMineHandlesMap(selected, view, assigneeOverride, userHome);
 
-    for (const { project, store } of selected) {
-      const storage = storageFor(store);
-      const projectName = resolveProjectName(storage, project.name);
-      includedProjects.push({ id: project.id, name: projectName });
+    const result = hubIndex.queryTasks({
+      entries: selected,
+      view,
+      ...(projectFilter !== "" && { projectFilter }),
+      ...(lifecycle !== undefined && { lifecycle }),
+      includeArchived,
+      ...(statusSet && { statusSet }),
+      ...(prioritySet && { prioritySet }),
+      ...(label !== "" && { label }),
+      ...(parent !== "" && { parent }),
+      ...(unassigned && { unassigned }),
+      ...(searchNeedle !== "" && { searchNeedle }),
+      ...(assigneeOverride !== "" && { assigneeOverride }),
+      ...(mineHandlesByProject && { mineHandlesByProject }),
+      sort,
+      summary,
+      paged,
+      limit,
+      ...(cursorRaw !== null && cursorRaw !== "" && { cursor: cursorRaw }),
+    });
 
-      const activeTasks = safeCall(() => storage.tasks.listActiveReadOnly(), []);
-      const rawTasks = includeArchived
-        ? dedupeTasks(
-            activeTasks,
-            safeCall(() => storage.tasks.listArchivedReadOnly(), []),
-          )
-        : activeTasks;
+    if ("error" in result) return respondError(400, result.error);
+    return jsonResponse(200, result);
+  });
 
-      const defaultAssignee = safeCall(
-        () => storage.config.load().settings.defaultAssignee ?? "",
-        "",
-      );
-      const mineHandles =
-        view === "mine"
-          ? resolveMineHandles(assigneeOverride, defaultAssignee, userHome)
-          : assigneeOverride !== ""
-            ? new Set([normalizeHandle(assigneeOverride)])
-            : undefined;
+  r.get("/api/hub/tasks/counts", (c) => {
+    const view = (c.query("view") || "all").trim().toLowerCase();
+    if (view !== "all" && view !== "mine") {
+      return respondError(400, "invalid view: must be all or mine");
+    }
+    const projectFilter = c.query("project").trim();
+    const prioritySet = parseCsvSet(c.query("priority"));
+    const searchNeedle = c.query("q").trim().toLowerCase();
+    const assigneeOverride = c.query("assignee").trim();
+    const label = c.query("label").trim();
+    const parent = c.query("parent").trim();
+    const unassigned = parseBoolFlag(c.query("unassigned"));
+    const includeArchived = parseBoolFlag(c.query("includeArchived"));
+    const includeHidden = parseBoolFlag(c.query("includeHidden"));
 
-      const matching: Task[] = [];
-      for (const t of rawTasks) {
-        if (statusSet && !statusSet.has(t.status.toLowerCase())) continue;
-        if (prioritySet && !prioritySet.has(t.priority.toLowerCase())) continue;
-        if (mineHandles !== undefined) {
-          const handle = normalizeHandle(t.assignee);
-          if (mineHandles === null) {
-            if (handle === "") continue;
-          } else if (handle === "" || !mineHandles.has(handle)) {
-            continue;
-          }
-        }
-        if (!matchesTaskSearch(t, projectName, searchNeedle)) continue;
-        matching.push({ ...t });
-      }
-
-      if (matching.length === 0) continue;
-      attachAgent(storage, matching);
-      for (const t of matching) {
-        const wire = summary ? summaryResponse(t) : taskResponse(t);
-        wire.projectId = project.id;
-        wire.projectName = projectName;
-        annotated.push({ wire, updatedMs: timestampMs(t.updatedAt), id: t.id });
-      }
+    const lifecycleRaw = c.url.searchParams.get("lifecycle");
+    const lifecycle =
+      lifecycleRaw !== null && lifecycleRaw !== ""
+        ? parseLifecycle(lifecycleRaw, includeArchived)
+        : undefined;
+    if (lifecycle !== undefined && typeof lifecycle !== "string") {
+      return respondError(400, lifecycle.error);
     }
 
-    annotated.sort((a, b) => {
-      const diff = b.updatedMs - a.updatedMs;
-      return diff !== 0 ? diff : a.id.localeCompare(b.id);
+    const preferences = loadHubPrefs();
+    const hiddenSet = new Set(preferences.hiddenProjectIds);
+    const valid = app.manager.listValidProjects();
+    const selected = valid.filter(({ project }) => {
+      if (projectFilter !== "") return project.id === projectFilter;
+      if (!includeHidden && hiddenSet.has(project.id)) return false;
+      return true;
     });
 
-    const tasks = annotated.map((a) => a.wire);
-    return jsonResponse(200, {
-      tasks,
-      total: tasks.length,
-      projects: includedProjects,
+    const userHome = homeDir();
+    const mineHandlesByProject = unassigned
+      ? undefined
+      : buildMineHandlesMap(selected, view, assigneeOverride, userHome);
+
+    const counts = hubIndex.queryCounts({
+      entries: selected,
+      ...(lifecycle !== undefined && { lifecycle }),
+      includeArchived,
+      ...(prioritySet && { prioritySet }),
+      ...(label !== "" && { label }),
+      ...(parent !== "" && { parent }),
+      ...(unassigned && { unassigned }),
+      ...(searchNeedle !== "" && { searchNeedle }),
+      ...(mineHandlesByProject && { mineHandlesByProject }),
     });
+
+    return jsonResponse(200, counts);
   });
 
   r.get("/api/hub/knowledge", (c) => {
@@ -509,17 +536,21 @@ export function registerHub(r: Router, app: App): void {
     });
 
     const allItems: HubKnowledgeItem[] = [];
-    for (const { project, store } of selected) {
+    for (const entry of selected) {
+      const { project, store } = entry;
       const storage = storageFor(store);
-      const projectName = resolveProjectName(storage, project.name);
+      const projectName = safeCall(
+        () => hubIndex.syncProject(entry, {}).project_name,
+        project.name,
+      );
 
-      for (const doc of safeCall(() => storage.docs.listReadOnly(), [])) {
+      for (const doc of safeCall(() => docIndexFor(storage.docs).all({}), [])) {
         allItems.push(toKnowledgeDocItem(doc, project.id, projectName));
       }
-      for (const decision of safeCall(() => storage.decisions.list(), [])) {
+      for (const decision of safeCall(() => storage.decisions.listReadOnly(), [])) {
         allItems.push(toKnowledgeDecisionItem(decision, project.id, projectName));
       }
-      for (const memory of safeCall(() => storage.memory.listLocal(), [])) {
+      for (const memory of safeCall(() => storage.memory.listLocalReadOnly(), [])) {
         allItems.push(toKnowledgeMemoryItem(memory, project.id, projectName));
       }
     }
@@ -527,7 +558,7 @@ export function registerHub(r: Router, app: App): void {
     const firstValid = valid[0];
     if (projectFilter === "" && firstValid) {
       const firstStorage = storageFor(firstValid.store);
-      for (const memory of safeCall(() => firstStorage.memory.listGlobalOnly(), [])) {
+      for (const memory of safeCall(() => firstStorage.memory.listGlobalOnlyReadOnly(), [])) {
         allItems.push(toKnowledgeMemoryItem(memory, "global", "Global"));
       }
     }
@@ -639,4 +670,26 @@ export function registerHub(r: Router, app: App): void {
     app.sse.broadcast({ type: "hub:refresh", data: { reason: "preferences" } });
     return jsonResponse(200, updatedHub);
   });
+
+  return {
+    cleanup: () => hubIndex.close(),
+    invalidateProject: (projectId?: string) => hubIndex.invalidateProject(projectId),
+    warmup: () => {
+      const valid = app.manager.listValidProjects();
+      const prefs = loadHubPrefs();
+      const pinnedOrder = new Map(prefs.pinnedProjectIds.map((id, i) => [id, i]));
+      const hiddenSet = new Set(prefs.hiddenProjectIds);
+      const visible = valid.filter((v) => !hiddenSet.has(v.project.id));
+      visible.sort((a, b) => {
+        const pinA = pinnedOrder.get(a.project.id);
+        const pinB = pinnedOrder.get(b.project.id);
+        if (pinA !== undefined && pinB !== undefined) return pinA - pinB;
+        if (pinA !== undefined) return -1;
+        if (pinB !== undefined) return 1;
+        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+        return timestampMs(b.project.lastUsed) - timestampMs(a.project.lastUsed);
+      });
+      void hubIndex.warmupProjects(visible);
+    },
+  };
 }

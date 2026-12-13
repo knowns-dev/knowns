@@ -8,11 +8,12 @@ import { StatusBadge, PriorityBadge, LabelList } from "@/ui/components/molecules
 import { PageError } from "@/ui/components/templates/PageShell";
 import { ListTail } from "@/ui/components/molecules/ListTail";
 import { useConfig } from "@/ui/contexts/ConfigContext";
+import { useHubTaskColumns, type HubColumnQuery } from "@/ui/hooks/useHubTaskColumns";
 import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
 import { getStatusLabel } from "@/ui/utils/colors";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
-import type { HubTask, TaskFilters } from "@/ui/api/client";
+import type { HubTask, HubTaskCountsResponse, TaskFilters } from "@/ui/api/client";
 import { assigneeLabel, UNASSIGNED } from "./assignees";
 
 interface TaskGroupedViewProps {
@@ -25,6 +26,9 @@ interface TaskGroupedViewProps {
 	crossProjectLoading?: boolean;
 	crossProjectError?: string | null;
 	onCrossProjectRetry?: () => void;
+	crossProjectQuery?: HubColumnQuery;
+	crossProjectCounts?: HubTaskCountsResponse;
+	crossProjectRefreshTrigger?: number;
 	/** Optional portal container in the shared filter bar so view controls sit on the same row. */
 	controlsSlot?: HTMLDivElement | null;
 }
@@ -48,10 +52,15 @@ export function TaskGroupedView({
 	crossProjectLoading = false,
 	crossProjectError = null,
 	onCrossProjectRetry,
+	crossProjectQuery,
+	crossProjectCounts,
+	crossProjectRefreshTrigger = 0,
 	controlsSlot,
 }: TaskGroupedViewProps) {
 	const { config } = useConfig();
-	const isCrossProject = crossProjectTasks !== undefined;
+	const isPagedCrossProject = crossProjectQuery !== undefined;
+	const isLegacyCrossProject = !isPagedCrossProject && crossProjectTasks !== undefined;
+	const isCrossProject = isPagedCrossProject || isLegacyCrossProject;
 	const [groupBy, setGroupBy] = useState<"status" | "assignee" | "project">("status");
 	const [parentFilter, setParentFilter] = useState<string>("all");
 	const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
@@ -71,18 +80,18 @@ export function TaskGroupedView({
 	const { counts } = useTaskCounts(baseFilters, !isCrossProject);
 
 	const filteredCrossTasks = useMemo<HubTask[]>(() => {
-		if (!crossProjectTasks) return [];
+		if (!isLegacyCrossProject || !crossProjectTasks) return [];
 		return crossProjectTasks.filter((task) => {
 			if (statusFilter !== "all" && task.status !== statusFilter) return false;
 			if (parentFilter !== "all" && task.parent !== parentFilter) return false;
 			return true;
 		});
-	}, [crossProjectTasks, statusFilter, parentFilter]);
+	}, [isLegacyCrossProject, crossProjectTasks, statusFilter, parentFilter]);
 
 	const effectiveGroupBy = !isCrossProject && groupBy === "project" ? "status" : groupBy;
 
 	const crossGroups = useMemo(() => {
-		if (!isCrossProject) return [];
+		if (!isLegacyCrossProject) return [];
 		if (effectiveGroupBy === "project") {
 			const byProject = new Map<string, { label: string; items: HubTask[] }>();
 			for (const task of filteredCrossTasks) {
@@ -118,29 +127,85 @@ export function TaskGroupedView({
 				items: filteredCrossTasks.filter((task) => task.status === status),
 			}))
 			.filter((group) => group.items.length > 0);
-	}, [isCrossProject, effectiveGroupBy, filteredCrossTasks, availableStatuses, statusFilter]);
+	}, [isLegacyCrossProject, effectiveGroupBy, filteredCrossTasks, availableStatuses, statusFilter]);
 
 	const groups = useMemo(() => {
+		if (isPagedCrossProject) {
+			const base: HubColumnQuery = {
+				...(crossProjectQuery ?? {}),
+				...(parentFilter !== "all" ? { parent: parentFilter } : {}),
+			};
+			if (effectiveGroupBy === "project") {
+				const projList = crossProjectCounts?.projects ?? [];
+				const byProj = crossProjectCounts?.byProject ?? {};
+				return [...projList]
+					.sort((a, b) => a.name.localeCompare(b.name))
+					.map((p) => ({
+						key: p.id,
+						label: p.name,
+						filters: baseFilters,
+						hubQuery: { ...base, project: p.id } as HubColumnQuery,
+						count: byProj[p.id],
+					}));
+			}
+			if (effectiveGroupBy === "assignee") {
+				const byAssignee = crossProjectCounts?.byAssignee ?? {};
+				const people = Object.entries(byAssignee)
+					.filter(([a]) => a !== "")
+					.sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))
+					.map(([a, n]) => ({
+						key: a,
+						label: assigneeLabel(a),
+						filters: baseFilters,
+						hubQuery: { ...base, assignee: a, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as HubColumnQuery,
+						count: n,
+					}));
+				if ((byAssignee[""] ?? 0) > 0) {
+					people.push({
+						key: UNASSIGNED,
+						label: assigneeLabel(UNASSIGNED),
+						filters: baseFilters,
+						hubQuery: { ...base, unassigned: true, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as HubColumnQuery,
+						count: byAssignee[""] as number,
+					});
+				}
+				return people;
+			}
+			return availableStatuses
+				.filter((s) => statusFilter === "all" || s === statusFilter)
+				.map((s) => ({
+					key: s,
+					label: getStatusLabel(s),
+					filters: baseFilters,
+					hubQuery: { ...base, status: s } as HubColumnQuery,
+					count: crossProjectCounts?.byStatus[s],
+				}));
+		}
 		if (effectiveGroupBy === "status") {
 			return availableStatuses
 				.filter((s) => statusFilter === "all" || s === statusFilter)
-				.map((s) => ({ key: s, label: getStatusLabel(s), filters: { ...baseFilters, status: s } as TaskFilters, count: counts?.byStatus[s] }));
+				.map((s) => ({ key: s, label: getStatusLabel(s), filters: { ...baseFilters, status: s } as TaskFilters, hubQuery: undefined as HubColumnQuery | undefined, count: counts?.byStatus[s] }));
 		}
 		// By person: the people come from the counts (most tasks first, Unassigned last).
 		const byAssignee = counts?.byAssignee ?? {};
 		const people = Object.entries(byAssignee)
 			.filter(([a]) => a !== "")
 			.sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))
-			.map(([a, n]) => ({ key: a, label: assigneeLabel(a), filters: { ...baseFilters, assignee: a, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as TaskFilters, count: n }));
+			.map(([a, n]) => ({ key: a, label: assigneeLabel(a), filters: { ...baseFilters, assignee: a, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as TaskFilters, hubQuery: undefined as HubColumnQuery | undefined, count: n }));
 		if ((byAssignee[""] ?? 0) > 0) {
-			people.push({ key: UNASSIGNED, label: assigneeLabel(UNASSIGNED), filters: { ...baseFilters, unassigned: true, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as TaskFilters, count: byAssignee[""] as number });
+			people.push({ key: UNASSIGNED, label: assigneeLabel(UNASSIGNED), filters: { ...baseFilters, unassigned: true, ...(statusFilter !== "all" ? { status: statusFilter } : {}) } as TaskFilters, hubQuery: undefined as HubColumnQuery | undefined, count: byAssignee[""] as number });
 		}
 		return people;
-	}, [effectiveGroupBy, availableStatuses, statusFilter, baseFilters, counts]);
+	}, [isPagedCrossProject, crossProjectQuery, crossProjectCounts, parentFilter, effectiveGroupBy, availableStatuses, statusFilter, baseFilters, counts]);
 
 	const keys = useMemo(() => groups.map((g) => g.key), [groups]);
 	const filtersByKey = useMemo(() => new Map(groups.map((g) => [g.key, g.filters])), [groups]);
+	const hubQueryByKey = useMemo(() => new Map(groups.map((g) => [g.key, g.hubQuery])), [groups]);
 	const filtersFor = useCallback((key: string): TaskFilters => filtersByKey.get(key) ?? baseFilters, [filtersByKey, baseFilters]);
+	const hubQueryFor = useCallback(
+		(key: string): HubColumnQuery => hubQueryByKey.get(key) ?? crossProjectQuery ?? {},
+		[hubQueryByKey, crossProjectQuery],
+	);
 	const feeds = useTaskColumns({
 		keys,
 		filtersFor,
@@ -148,18 +213,31 @@ export function TaskGroupedView({
 		pageSize: PAGE,
 		enabled: !isCrossProject && (effectiveGroupBy === "status" || counts !== null),
 	});
+	const hubFeeds = useHubTaskColumns({
+		keys,
+		queryFor: hubQueryFor,
+		sort: "board",
+		pageSize: PAGE,
+		enabled: isPagedCrossProject && (effectiveGroupBy === "status" || crossProjectCounts !== undefined),
+		refreshTrigger: crossProjectRefreshTrigger,
+	});
+	const activeFeeds = isPagedCrossProject ? hubFeeds : feeds;
 
 	const total = useMemo(() => {
-		if (isCrossProject) return filteredCrossTasks.length;
+		if (isLegacyCrossProject) return filteredCrossTasks.length;
+		if (isPagedCrossProject) {
+			if (!crossProjectCounts) return null;
+			return statusFilter === "all" ? crossProjectCounts.total : (crossProjectCounts.byStatus[statusFilter] ?? 0);
+		}
 		if (!counts) return null;
 		return statusFilter === "all" ? counts.total : (counts.byStatus[statusFilter] ?? 0);
-	}, [isCrossProject, filteredCrossTasks.length, counts, statusFilter]);
-	const answered = isCrossProject ? !crossProjectLoading : keys.every((k) => feeds.column(k).status === "ready");
-	const allItems: Array<Task | HubTask> = isCrossProject ? filteredCrossTasks : feeds.all;
+	}, [isLegacyCrossProject, isPagedCrossProject, filteredCrossTasks.length, crossProjectCounts, counts, statusFilter]);
+	const answered = isLegacyCrossProject ? !crossProjectLoading : keys.every((k) => activeFeeds.column(k).status === "ready");
+	const allItems: Array<Task | HubTask> = isLegacyCrossProject ? filteredCrossTasks : activeFeeds.all;
 	const emptyTotal = allItems.length > 0 ? allItems.length : answered ? total : null;
-	const failed = isCrossProject
+	const failed = isLegacyCrossProject
 		? Boolean(crossProjectError && filteredCrossTasks.length === 0)
-		: keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
+		: keys.some((k) => activeFeeds.column(k).status === "error" && activeFeeds.column(k).items.length === 0);
 	useEffect(() => onTotal?.(failed ? null : emptyTotal), [emptyTotal, failed, onTotal]);
 
 	// Parents to filter by: those among the Tasks loaded so far that have subtasks.
@@ -216,23 +294,23 @@ export function TaskGroupedView({
 			)}
 
 			{/* Task Groups: the container scrolls, each group pages as its end comes near */}
-			{isCrossProject && crossProjectError && filteredCrossTasks.length === 0 && (
+			{isLegacyCrossProject && crossProjectError && filteredCrossTasks.length === 0 && (
 				<PageError
 					description={crossProjectError}
 					onRetry={() => onCrossProjectRetry?.()}
 					className="flex-1"
 				/>
 			)}
-			{!isCrossProject && keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0) && (
+			{!isLegacyCrossProject && keys.some((k) => activeFeeds.column(k).status === "error" && activeFeeds.column(k).items.length === 0) && (
 				<PageError
-					description={keys.map((k) => feeds.column(k).error).find(Boolean) ?? undefined}
-					onRetry={() => keys.forEach((k) => feeds.retry(k))}
+					description={keys.map((k) => activeFeeds.column(k).error).find(Boolean) ?? undefined}
+					onRetry={() => keys.forEach((k) => activeFeeds.retry(k))}
 					className="flex-1"
 				/>
 			)}
 			<div className="flex-1 min-h-0 overflow-y-auto">
 				<div className="space-y-8 pr-4">
-					{isCrossProject ? (
+					{isLegacyCrossProject ? (
 						crossProjectLoading && filteredCrossTasks.length === 0 ? (
 							<div className="space-y-2">
 								<TaskRowSkeleton />
@@ -319,7 +397,7 @@ export function TaskGroupedView({
 							))
 						)
 					) : groups.map((group) => {
-						const col = feeds.column(group.key);
+						const col = activeFeeds.column(group.key);
 						const n = group.count ?? col.total;
 						if (col.status === "ready" && col.items.length === 0 && n === 0) return null;
 						return (
@@ -330,14 +408,21 @@ export function TaskGroupedView({
 								</h2>
 								<div className="border-t border-border/40 pt-2">
 									{col.items.map((task) => {
-										const isExpanded = expandedTasks.has(task.id);
+										const hubTask = "projectId" in task ? (task as HubTask) : undefined;
+										const rowKey = hubTask ? `${hubTask.projectId}::${hubTask.id}` : task.id;
+										const isExpanded = expandedTasks.has(rowKey);
 										const parentTask = task.parent ? byId.get(task.parent) : null;
 										const text = task.description ?? task.descriptionPreview;
 										return (
-											<div key={task.id} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
+											<div key={rowKey} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
 												<div className="flex items-start gap-3">
 													<div className="flex-1 min-w-0">
 														<div className="flex items-center gap-2 mb-1 flex-wrap">
+															{hubTask?.projectName && (
+																<span className="inline-flex max-w-[120px] shrink-0 items-center truncate rounded-md border border-border/60 bg-muted/45 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+																	{hubTask.projectName}
+																</span>
+															)}
 															<button type="button" onClick={() => onTaskClick(task)} className="font-medium text-sm hover:underline text-left">
 																{task.title}
 															</button>
@@ -373,8 +458,8 @@ export function TaskGroupedView({
 																		onClick={(e) => {
 																			e.stopPropagation();
 																			const next = new Set(expandedTasks);
-																			if (isExpanded) next.delete(task.id);
-																			else next.add(task.id);
+																			if (isExpanded) next.delete(rowKey);
+																			else next.add(rowKey);
 																			setExpandedTasks(next);
 																		}}
 																		className="text-xs text-muted-foreground hover:text-foreground mt-1 font-medium"
@@ -400,8 +485,8 @@ export function TaskGroupedView({
 										busy={col.status === "loadingMore" || col.status === "loading"}
 										error={col.error}
 										count={col.items.length}
-										onMore={() => feeds.loadMore(group.key)}
-										onRetry={() => feeds.retry(group.key)}
+										onMore={() => activeFeeds.loadMore(group.key)}
+										onRetry={() => activeFeeds.retry(group.key)}
 										skeleton={<TaskRowSkeleton />}
 										skeletonCount={col.items.length === 0 ? 3 : 2}
 									/>

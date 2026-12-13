@@ -2968,10 +2968,17 @@ interface HubTaskDTO extends TaskDTO {
 export interface HubTasksParams {
 	view?: "all" | "mine";
 	project?: string;
+	lifecycle?: "current" | "active" | "done" | "archived" | "all";
 	status?: string;
 	priority?: string;
+	label?: string;
+	parent?: string;
+	unassigned?: boolean;
 	q?: string;
 	assignee?: string;
+	sort?: string;
+	limit?: number;
+	cursor?: string;
 	includeArchived?: boolean;
 	includeHidden?: boolean;
 	summary?: boolean;
@@ -2981,6 +2988,18 @@ export interface HubTasksParams {
 export interface HubTasksResponse {
 	tasks: HubTask[];
 	total: number;
+	projects: Array<{ id: string; name: string }>;
+	limit?: number;
+	nextCursor?: string;
+}
+
+export interface HubTaskCountsResponse {
+	total: number;
+	byStatus: Record<string, number>;
+	byProject: Record<string, number>;
+	byAssignee: Record<string, number>;
+	labels: string[];
+	archivedTotal: number;
 	projects: Array<{ id: string; name: string }>;
 }
 
@@ -3044,10 +3063,17 @@ export const hubApi = {
 		const qs = new URLSearchParams();
 		if (params?.view) qs.set("view", params.view);
 		if (params?.project) qs.set("project", params.project);
+		if (params?.lifecycle) qs.set("lifecycle", params.lifecycle);
 		if (params?.status) qs.set("status", params.status);
 		if (params?.priority) qs.set("priority", params.priority);
+		if (params?.label) qs.set("label", params.label);
+		if (params?.parent) qs.set("parent", params.parent);
+		if (params?.unassigned) qs.set("unassigned", "true");
 		if (params?.q) qs.set("q", params.q);
 		if (params?.assignee) qs.set("assignee", params.assignee);
+		if (params?.sort) qs.set("sort", params.sort);
+		if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+		if (params?.cursor) qs.set("cursor", params.cursor);
 		if (params?.includeArchived) qs.set("includeArchived", "true");
 		if (params?.includeHidden) qs.set("includeHidden", "true");
 		if (params?.summary) qs.set("summary", "true");
@@ -3058,6 +3084,8 @@ export const hubApi = {
 			tasks: HubTaskDTO[] | null;
 			total: number;
 			projects: Array<{ id: string; name: string }>;
+			limit?: number;
+			nextCursor?: string;
 		};
 		return {
 			tasks: (body.tasks ?? []).map((dto) => ({
@@ -3067,7 +3095,31 @@ export const hubApi = {
 			})),
 			total: body.total ?? 0,
 			projects: body.projects ?? [],
+			...(body.limit !== undefined ? { limit: body.limit } : {}),
+			...(body.nextCursor ? { nextCursor: body.nextCursor } : {}),
 		};
+	},
+
+	async getTaskCounts(params?: Omit<HubTasksParams, "limit" | "cursor" | "sort" | "summary" | "status">): Promise<HubTaskCountsResponse> {
+		const qs = new URLSearchParams();
+		if (params?.view) qs.set("view", params.view);
+		if (params?.project) qs.set("project", params.project);
+		if (params?.lifecycle) qs.set("lifecycle", params.lifecycle);
+		if (params?.priority) qs.set("priority", params.priority);
+		if (params?.label) qs.set("label", params.label);
+		if (params?.parent) qs.set("parent", params.parent);
+		if (params?.unassigned) qs.set("unassigned", "true");
+		if (params?.q) qs.set("q", params.q);
+		if (params?.assignee) qs.set("assignee", params.assignee);
+		if (params?.includeArchived) qs.set("includeArchived", "true");
+		if (params?.includeHidden) qs.set("includeHidden", "true");
+		const query = qs.size ? `?${qs.toString()}` : "";
+		const res = await apiFetch(
+			`${API_BASE}/api/hub/tasks/counts${query}`,
+			params?.signal ? { signal: params.signal } : undefined,
+		);
+		if (!res.ok) throw await parseHubError(res, "Failed to load hub task counts");
+		return (await res.json()) as HubTaskCountsResponse;
 	},
 
 	async getKnowledge(params?: HubKnowledgeParams): Promise<HubKnowledgeResponse> {

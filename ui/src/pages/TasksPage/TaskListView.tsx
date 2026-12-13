@@ -15,9 +15,10 @@ import { LabelList, PriorityBadge, TaskStatusIcon } from "@/ui/components/molecu
 import { PageError } from "@/ui/components/templates/PageShell";
 import { ListTail } from "@/ui/components/molecules/ListTail";
 import { Skeleton } from "@/ui/components/ui/knowns/skeleton";
+import { useHubTaskColumns, type HubColumnQuery } from "@/ui/hooks/useHubTaskColumns";
 import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
-import type { HubTask, TaskFilters } from "@/ui/api/client";
+import type { HubTask, HubTaskCountsResponse, TaskFilters } from "@/ui/api/client";
 import { sortCrossProjectTasks } from "@/ui/components/organisms/specInspectorHelpers";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
 import { useConfig } from "@/ui/contexts/ConfigContext";
@@ -38,11 +39,15 @@ interface TaskListViewProps {
 	onTaskClick: (task: Task | HubTask) => void;
 	/** Opens the archive preview for these ids. */
 	onArchiveSelected: (ids: string[]) => void;
-	/** When supplied, renders aggregated cross-project tasks with subtle project badges. */
+	/** When supplied, renders aggregated cross-project tasks (legacy unpaged prop). */
 	crossProjectTasks?: HubTask[];
 	crossProjectLoading?: boolean;
 	crossProjectError?: string | null;
 	onCrossProjectRetry?: () => void;
+	/** Preferred server-paged cross-project query backed by GET /api/hub/tasks?limit=...&cursor=... */
+	crossProjectQuery?: HubColumnQuery;
+	crossProjectCounts?: HubTaskCountsResponse;
+	crossProjectRefreshTrigger?: number;
 	/** Optional portal container in the shared filter bar so view controls sit on the same row. */
 	controlsSlot?: HTMLDivElement | null;
 }
@@ -139,10 +144,15 @@ export function TaskListView({
 	crossProjectLoading = false,
 	crossProjectError = null,
 	onCrossProjectRetry,
+	crossProjectQuery,
+	crossProjectCounts,
+	crossProjectRefreshTrigger = 0,
 	controlsSlot,
 }: TaskListViewProps) {
 	const { config } = useConfig();
-	const isCrossProject = crossProjectTasks !== undefined;
+	const isPagedCrossProject = crossProjectQuery !== undefined;
+	const isLegacyCrossProject = !isPagedCrossProject && crossProjectTasks !== undefined;
+	const isCrossProject = isPagedCrossProject || isLegacyCrossProject;
 	const [grouping, setGrouping] = useState<Grouping>(() =>
 		readStored(GROUP_STORAGE_KEY, ["flat", "status"] as const, "flat"),
 	);
@@ -172,13 +182,28 @@ export function TaskListView({
 	);
 	const sortKey = serverSort(sort[0]);
 	const feeds = useTaskColumns({ keys, filtersFor, sort: sortKey, pageSize: PAGE, enabled: !isCrossProject });
+	const hubQueryFor = useCallback(
+		(key: string): HubColumnQuery => {
+			const base = crossProjectQuery ?? {};
+			return key ? { ...base, status: key } : base;
+		},
+		[crossProjectQuery],
+	);
+	const hubFeeds = useHubTaskColumns({
+		keys,
+		queryFor: hubQueryFor,
+		sort: sortKey,
+		pageSize: PAGE,
+		enabled: isPagedCrossProject,
+		refreshTrigger: crossProjectRefreshTrigger,
+	});
 	const { counts } = useTaskCounts(baseFilters, !isCrossProject);
 
 	const filteredSortedCrossTasks = useMemo<HubTask[]>(() => {
-		if (!crossProjectTasks) return [];
+		if (!isLegacyCrossProject || !crossProjectTasks) return [];
 		const rule = sort[0] ?? DEFAULT_SORT[0];
 		return sortCrossProjectTasks(crossProjectTasks, rule?.id ?? "updated", rule?.desc ?? true, statuses);
-	}, [crossProjectTasks, sort, statuses]);
+	}, [isLegacyCrossProject, crossProjectTasks, sort, statuses]);
 
 	const statusColumnVisible = !hidden.has("status");
 
@@ -377,15 +402,22 @@ export function TaskListView({
 		];
 	}, [columns, hidden, density]);
 
-	const all = isCrossProject ? filteredSortedCrossTasks : feeds.all;
-	const total = isCrossProject ? filteredSortedCrossTasks.length : (counts?.total ?? null);
+	const activeFeeds = isPagedCrossProject ? hubFeeds : feeds;
+	const all = isLegacyCrossProject ? filteredSortedCrossTasks : activeFeeds.all;
+	const total = isLegacyCrossProject
+		? filteredSortedCrossTasks.length
+		: isPagedCrossProject
+			? (crossProjectCounts?.total ?? null)
+			: (counts?.total ?? null);
 	// "Empty" is only claimed when the lists themselves answered and hold nothing: a lagging count or a
 	// loading list must never replace rows with the empty state.
-	const answered = isCrossProject ? !crossProjectLoading : keys.every((k) => feeds.column(k).status === "ready");
+	const answered = isLegacyCrossProject
+		? !crossProjectLoading
+		: keys.every((k) => activeFeeds.column(k).status === "ready");
 	const emptyTotal = all.length > 0 ? all.length : answered ? (total ?? null) : null;
-	const failed = isCrossProject
+	const failed = isLegacyCrossProject
 		? Boolean(crossProjectError && all.length === 0)
-		: keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0);
+		: keys.some((k) => activeFeeds.column(k).status === "error" && activeFeeds.column(k).items.length === 0);
 	// A failed first page is not an empty project: report "unknown" so the page shows the error, not "No Tasks yet".
 	useEffect(() => onTotal?.(failed || filters.query ? null : emptyTotal), [emptyTotal, failed, filters.query, onTotal]);
 
@@ -511,12 +543,12 @@ export function TaskListView({
 			<div
 				className="min-h-0 flex-1 overflow-auto"
 				aria-busy={
-					isCrossProject
+					isLegacyCrossProject
 						? crossProjectLoading
-						: keys.some((k) => feeds.column(k).status === "loading" || feeds.column(k).status === "loadingMore")
+						: keys.some((k) => activeFeeds.column(k).status === "loading" || activeFeeds.column(k).status === "loadingMore")
 				}
 			>
-				{isCrossProject ? (
+				{isLegacyCrossProject ? (
 					crossProjectError && filteredSortedCrossTasks.length === 0 ? (
 						<PageError
 							description={crossProjectError}
@@ -535,7 +567,7 @@ export function TaskListView({
 							search={false}
 							controls={false}
 							pageSize={false}
-							maxHeight={NO_INNER_SCROLL}
+							maxHeight={filteredSortedCrossTasks.length > 200 ? 640 : NO_INNER_SCROLL}
 							density={density}
 							onRowClick={onTaskClick}
 							loading={crossProjectLoading && filteredSortedCrossTasks.length === 0}
@@ -561,7 +593,7 @@ export function TaskListView({
 											search={false}
 											controls={false}
 											pageSize={false}
-											maxHeight={NO_INNER_SCROLL}
+											maxHeight={rows.length > 200 ? 380 : NO_INNER_SCROLL}
 											density={density}
 											onRowClick={onTaskClick}
 											className={groupedTableClass}
@@ -573,12 +605,12 @@ export function TaskListView({
 					)
 				) : grouping === "flat" ? (
 					(() => {
-						const col = feeds.column("");
+						const col = activeFeeds.column("");
 						if (col.status === "error" && col.items.length === 0) {
 							return (
 								<PageError
 									description={col.error ?? undefined}
-									onRetry={() => feeds.retry("")}
+									onRetry={() => activeFeeds.retry("")}
 									className="flex-1"
 								/>
 							);
@@ -592,9 +624,9 @@ export function TaskListView({
 									getRowId={getRowId}
 									sort={sort}
 									onSortChange={onSortChange}
-									selectable
-									selected={selected}
-									onSelectedChange={setSelected}
+									selectable={!isPagedCrossProject}
+									selected={isPagedCrossProject ? undefined : selected}
+									onSelectedChange={isPagedCrossProject ? undefined : setSelected}
 									search={false}
 									controls={false}
 									pageSize={false}
@@ -610,25 +642,27 @@ export function TaskListView({
 									busy={col.status === "loadingMore" || (col.status === "loading" && col.items.length > 0)}
 									error={col.error}
 									count={col.items.length}
-									onMore={() => feeds.loadMore("")}
-									onRetry={() => feeds.retry("")}
+									onMore={() => activeFeeds.loadMore("")}
+									onRetry={() => activeFeeds.retry("")}
 									skeleton={<RowSkeleton />}
 									skeletonCount={3}
 								/>
 							</>
 						);
 					})()
-				) : keys.some((k) => feeds.column(k).status === "error" && feeds.column(k).items.length === 0) ? (
+				) : keys.some((k) => activeFeeds.column(k).status === "error" && activeFeeds.column(k).items.length === 0) ? (
 					<PageError
-						description={keys.map((k) => feeds.column(k).error).find(Boolean) ?? undefined}
-						onRetry={() => keys.forEach((k) => feeds.retry(k))}
+						description={keys.map((k) => activeFeeds.column(k).error).find(Boolean) ?? undefined}
+						onRetry={() => keys.forEach((k) => activeFeeds.retry(k))}
 						className="flex-1"
 					/>
 				) : (
 					<div className="flex flex-col gap-3">
 						{keys.map((status) => {
-							const col = feeds.column(status);
-							const n = counts?.byStatus[status] ?? col.total;
+							const col = activeFeeds.column(status);
+							const n = isPagedCrossProject
+								? (crossProjectCounts?.byStatus[status] ?? col.total)
+								: (counts?.byStatus[status] ?? col.total);
 							// An empty status stays out of the way once it has answered.
 							if (col.status === "ready" && col.items.length === 0 && n === 0) return null;
 							return (
@@ -641,9 +675,9 @@ export function TaskListView({
 										getRowId={getRowId}
 										sort={sort}
 										onSortChange={onSortChange}
-										selectable
-										selected={selected}
-										onSelectedChange={setSelected}
+										selectable={!isPagedCrossProject}
+										selected={isPagedCrossProject ? undefined : selected}
+										onSelectedChange={isPagedCrossProject ? undefined : setSelected}
 										search={false}
 										controls={false}
 										pageSize={false}
@@ -657,8 +691,8 @@ export function TaskListView({
 										busy={col.status === "loadingMore" || col.status === "loading"}
 										error={col.error}
 										count={col.items.length}
-										onMore={() => feeds.loadMore(status)}
-										onRetry={() => feeds.retry(status)}
+										onMore={() => activeFeeds.loadMore(status)}
+										onRetry={() => activeFeeds.retry(status)}
 										skeleton={<RowSkeleton />}
 										skeletonCount={col.items.length === 0 ? 4 : 2}
 									/>

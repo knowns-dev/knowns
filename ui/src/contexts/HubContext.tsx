@@ -52,7 +52,7 @@ export interface HubContextValue {
 
 const HubContext = createContext<HubContextValue | null>(null);
 
-const SSE_DEBOUNCE_MS = 120;
+const SSE_DEBOUNCE_MS = 250;
 
 export function HubProvider({ children }: { children: ReactNode }) {
 	const { refetch: refetchConfig } = useConfig();
@@ -113,10 +113,14 @@ export function HubProvider({ children }: { children: ReactNode }) {
 		};
 	}, [refreshSummary]);
 
-	// Keep hub counts, project order, and preferences live over SSE.
-	useSSEEvent("hub:refresh", () => {
-		void refreshSummary();
-	}, [refreshSummary]);
+	// Keep hub counts, project order, and preferences live over SSE (debounced to coalesce bursts).
+	useSSEEvent("hub:refresh", (data) => {
+		if (data?.reason === "preferences") {
+			void refreshSummary();
+		} else {
+			scheduleSummaryRefresh();
+		}
+	}, [refreshSummary, scheduleSummaryRefresh]);
 
 	useSSEEvent("refresh", (data) => {
 		if (data?.reason === "workspace-switch") {

@@ -10,6 +10,7 @@ import {
   type ProjectRegistry,
 } from "./machine-registry.ts";
 import { locateProjectAt } from "./project-location.ts";
+import { statSignature } from "./stat-signature.ts";
 import { Store } from "./store.ts";
 
 function isDir(path: string): boolean {
@@ -20,13 +21,22 @@ function isDir(path: string): boolean {
   }
 }
 
+const realpathCache = new Map<string, string>();
+const MAX_REALPATH_CACHE = 512;
+
 function realOrCanonical(p: string): string {
+  const cached = realpathCache.get(p);
+  if (cached !== undefined) return cached;
   const canon = canonicalPath(resolve(p));
+  let resolved = canon;
   try {
-    return process.platform === "win32" ? realpathSync.native(canon) : realpathSync(canon);
+    resolved = process.platform === "win32" ? realpathSync.native(canon) : realpathSync(canon);
   } catch {
     return canon;
   }
+  if (realpathCache.size >= MAX_REALPATH_CACHE) realpathCache.clear();
+  realpathCache.set(p, resolved);
+  return resolved;
 }
 
 function samePath(a: string, b: string): boolean {
@@ -53,6 +63,7 @@ export interface ValidProjectEntry {
 export class Manager {
   private active: Store | undefined;
   private readonly pool = new Map<string, Store>();
+  private lastRegistrySig: string | undefined;
 
   constructor(
     initialStore: Store | undefined,
@@ -73,7 +84,22 @@ export class Manager {
   private refreshRegistry(): void {
     const reg = this.registry as ReloadableRegistry | undefined;
     if (!reg?.loadReadOnly) return;
-    if (reg.filePath && !existsSync(reg.filePath)) return;
+    if (reg.filePath) {
+      let sig: string | undefined;
+      try {
+        sig = statSignature(statSync(reg.filePath, { bigint: true }), Date.now());
+      } catch {
+        if (!existsSync(reg.filePath)) return;
+      }
+      if (sig !== undefined && sig === this.lastRegistrySig) return;
+      try {
+        reg.loadReadOnly();
+        this.lastRegistrySig = sig;
+      } catch {
+        // best effort: keep the last known in-memory registry
+      }
+      return;
+    }
     try {
       reg.loadReadOnly();
     } catch {
@@ -215,6 +241,11 @@ export class Manager {
 
   /** Evict a project's cached Store from the lazy StorePool. */
   invalidateProject(projectId: string): void {
+    const existing = this.pool.get(projectId);
+    if (existing) {
+      realpathCache.delete(existing.root);
+      realpathCache.delete(existing.projectRoot);
+    }
     this.pool.delete(projectId);
   }
 
