@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Server } from "../../src/server/index.ts";
@@ -187,7 +188,7 @@ describe("POST /api/workspaces/init", () => {
     process.env.USERPROFILE = fakeHome;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const s of openServers.splice(0)) {
       s.close();
     }
@@ -195,7 +196,8 @@ describe("POST /api/workspaces/init", () => {
     else process.env.HOME = prevHome;
     if (prevUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = prevUserProfile;
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await new Promise((r) => setTimeout(r, 25));
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   function postInit(server: Server, payload: unknown): Promise<Response> {

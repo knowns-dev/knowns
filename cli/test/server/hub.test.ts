@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathsForProject } from "../../src/lspdaemon/identity.ts";
@@ -31,7 +32,7 @@ interface HubFixture {
     path: string,
     opts?: { body?: unknown; headers?: Record<string, string> },
   ): Promise<{ status: number; json: unknown }>;
-  cleanup(): void;
+  cleanup(): Promise<void>;
 }
 
 function initProject(dir: string, name: string): Store {
@@ -112,9 +113,11 @@ function createHubFixture(
       return p;
     },
     req,
-    cleanup() {
+    async cleanup() {
       server.close();
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      // Yield to libuv so Windows ReadDirectoryChangesW fs.watch handles finish closing before rm.
+      await new Promise((r) => setTimeout(r, 25));
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };
 }
@@ -152,9 +155,9 @@ async function waitForServerUrl(
 }
 
 describe("Multi-Project Hub backend (StorePool, ?project=<id>, /api/hub/*)", () => {
-  const cleanups: Array<() => void> = [];
-  afterEach(() => {
-    while (cleanups.length > 0) cleanups.pop()?.();
+  const cleanups: Array<() => void | Promise<void>> = [];
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()?.();
   });
 
   test("StorePool lazy lookup + ?project=<id> and X-Knowns-Project read/write isolate projects", async () => {
