@@ -322,6 +322,11 @@ export function OnboardingHowItWorksCards({ className }: { className?: string })
 								{ id: "agy", label: "Antigravity" },
 								{ id: "claude", label: "Claude Code" },
 								{ id: "codex", label: "Codex" },
+								{ id: "opencode", label: "OpenCode" },
+								{ id: "pi", label: "Pi" },
+								{ id: "kiro", label: "Kiro" },
+								{ id: "grok", label: "Grok Bot" },
+								{ id: "devin", label: "Devin" },
 							].map((agent) => (
 								<Tag
 									key={agent.id}

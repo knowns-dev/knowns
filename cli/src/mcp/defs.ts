@@ -618,7 +618,7 @@ export const workerTool = (): Tool =>
       str("taskId", "Task ID to work on (start) or filter by (list)"),
       str("specPath", "Spec document path to attach to the worker prompt (start)"),
       str("agent", "CLI coding agent to launch (start)", {
-        enum: ["claude", "codex", "agy", "custom"],
+        enum: ["claude", "codex", "agy", "opencode", "pi", "kiro", "grok", "devin", "custom"],
       }),
       str("model", "Model ID override for the launched agent (start)"),
       str("mode", "Execution mode: isolated git worktree or direct project directory (start)", {

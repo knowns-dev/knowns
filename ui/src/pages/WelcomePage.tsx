@@ -93,6 +93,11 @@ const CANONICAL_AGENTS: readonly { id: WorkerAgentId; name: string; handle: stri
 	{ id: "agy", name: "Antigravity", handle: "@antigravity" },
 	{ id: "claude", name: "Claude Code", handle: "@claude" },
 	{ id: "codex", name: "Codex", handle: "@codex" },
+	{ id: "opencode", name: "OpenCode", handle: "@opencode" },
+	{ id: "pi", name: "Pi", handle: "@pi" },
+	{ id: "kiro", name: "Kiro", handle: "@kiro" },
+	{ id: "grok", name: "Grok Bot", handle: "@grok" },
+	{ id: "devin", name: "Devin", handle: "@devin" },
 	{ id: "custom", name: "Custom", handle: "@worker" },
 ];
 
@@ -1608,13 +1613,13 @@ export function WelcomePage({
 									</div>
 								</div>
 
-								{/* Default Agent 4 Clean Cards */}
+								{/* Default Agent Cards */}
 								<div className="space-y-2">
 									<span className="text-xs font-medium text-muted-foreground">Default agent</span>
 									<div
 										role="radiogroup"
 										aria-label="Default local worker agent"
-										className="grid grid-cols-2 gap-2"
+										className="grid grid-cols-2 gap-2 sm:grid-cols-3"
 									>
 										{agentOptions.map((agent) => {
 											const active = selectedAgent === agent.id;
