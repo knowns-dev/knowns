@@ -35,7 +35,7 @@
 
 Mỗi lần mở session mới với AI, bạn lại phải giải thích lại architecture, paste doc, nhắc lại convention và mô tả lại thế nào là "xong". AI rất mạnh — nhưng nó không nhớ gì giữa các session.
 
-**Knowns fix đúng chỗ đó.** Cho AI assistants như **Antigravity**, **Claude Code**, **Codex**, Cursor, Copilot, OpenCode và các công cụ khác truy cập bền vững vào task, doc, spec, acceptance criteria và memory của project — đi kèm **Knowns Desktop App** native và **Local AI Workers** để chạy và giám sát trực tiếp các CLI agent ngay trên task trong git worktree cô lập.
+**Knowns fix đúng chỗ đó.** Cho AI assistants như **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin**, Cursor, Windsurf, Copilot và các công cụ khác truy cập bền vững vào task, doc, spec, acceptance criteria và memory của project — đi kèm **Knowns Desktop App** native, **Dashboard & Multi-Repo Hub** và **Local AI Workers** để chạy và giám sát trực tiếp các CLI agent ngay trên task trong git worktree cô lập.
 
 Nếu bạn nghĩ AI nên thực sự hiểu software project, cho **Knowns** một star nhé.
 
@@ -113,9 +113,10 @@ Project knowledge được lưu thành các file có cấu trúc, AI đọc đư
 Cụ thể, Knowns mang lại:
 
 - **Knowns Desktop App** — ứng dụng native cho macOS & Windows với menu bar / system tray hiển thị trạng thái worker, chuyển nhanh project, tự cập nhật trong app và đồng bộ sẵn CLI
-- **Local AI Workers (`Agents' work`)** — khởi chạy và giám sát Antigravity, Claude Code, Codex hoặc CLI agent tùy chỉnh trong git worktree cô lập với terminal trực tiếp và steering 1 click
-- **Tasks & Kanban Board** — workflow status cố định gọn gàng, acceptance criteria, implementation plan, live worker badges và bộ lọc thống nhất trên Board, List và Grouped view
-- **Documentation & Specs** — nested markdown folders có cross-references `@task-KN-4F7Q2M` và `@doc/patterns/auth`
+- **Dashboard & Multi-Repo Hub** — hiển thị sẵn trong cả Simple Mode lẫn Pro Mode với nút chuyển nhanh Project / All projects, KPI tiles, biểu đồ **Task flow**, vòng mục tiêu **Project health**, **Active AI workers**, hàng chờ **Inbox** thống nhất, thanh **ShareBar** theo repo và heatmap **Analytics**
+- **Local AI Workers (`Agents' work`)** — khởi chạy và giám sát **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin** hoặc CLI agent tùy chỉnh trong git worktree cô lập với terminal trực tiếp và steering 1 click
+- **Tasks & Kanban Board** — workflow status cố định gọn gàng, acceptance criteria, implementation plan, live worker badges, chuyển nhanh trạng thái và bộ lọc thống nhất trên Board, List và Grouped view
+- **Documentation & Specs** — nested markdown folders có cross-references `@task-KN-4F7Q2M` và `@doc/patterns/auth`, tick trực tiếp AC cập nhật live spec coverage và chạy `Run Spec` worker ngay trên trang tài liệu
 - **Memory** — project, session và global memory rõ ràng, AI recall trực tiếp qua CLI hoặc MCP
 - **Tìm kiếm offline nhanh & Opt-in RAG** — mặc định dùng BM25 + knowledge graph không cần cài thêm gì; tùy chọn kết nối embedding API tương thích OpenAI lưu cục bộ trong SQLite
 - **Code Intelligence & Templates** — LSP symbols, definitions, references, safe edits và Handlebars scaffolding
@@ -128,7 +129,7 @@ Tất cả nằm trong `.knowns/` của repo. Plain files. Commit vào Git đư�
 
 - **Solo developers** pair với AI hằng ngày, muốn AI nhớ project context across sessions
 - **Teams** dùng AI assistants, chán cảnh ai cũng phải giải thích lại architecture
-- **Power users** chạy song song Antigravity, Claude Code và Codex trên nhiều task và git worktree
+- **Power users** chạy song song Antigravity, Claude Code, Codex, OpenCode, Pi, Kiro, Grok Bot hoặc Devin trên nhiều task và git worktree
 - **Open-source maintainers** muốn contributors (người hoặc AI) onboard nhanh hơn
 
 ---
@@ -143,7 +144,7 @@ Knowns nằm cạnh tools bạn đang dùng. Stack hiện tại không cần đ�
 
 1. **Bạn cấu trúc project knowledge** — task, doc, spec và memory — bằng Knowns Desktop App, Web UI hoặc CLI
 2. **AI đọc** — qua MCP hoặc CLI, AI truy cập đúng context nó cần
-3. **Local workers thực thi** — gán task cho `@antigravity`, `@claude-code` hoặc `@codex` để chạy trong git worktree cô lập, theo dõi output trực tiếp và can thiệp bất cứ lúc nào
+3. **Local workers thực thi** — gán task cho `@antigravity`, `@claude-code`, `@codex`, `@opencode`, `@pi`, `@kiro`, `@grok` hoặc `@devin` để chạy trong git worktree cô lập, theo dõi output trực tiếp và can thiệp bất cứ lúc nào
 4. **Knowledge tích lũy** — pattern, doc, spec và convention persist across sessions thay vì biến mất
 
 Spec → understood. Task → connected. Doc → usable. Workers → supervised.
@@ -218,12 +219,27 @@ Giờ khi AI đọc project — hoặc chạy dưới dạng local worker trên 
 - **Onboarding 7 bước có hướng dẫn** — khởi tạo project, tự nhận diện các CLI agent trên máy và kết nối MCP trong vài phút
 - **Đồng bộ CLI đi kèm** — tự giữ `knowns` CLI sẵn sàng cho MCP và terminal, có cơ chế chống downgrade để không ghi đè bản mới hơn đã cài từ Homebrew/npm
 
+### Dashboard & Multi-Repo Hub
+
+Theo dõi một project riêng lẻ hoặc chuyển sang **All projects** ngay trên thanh tiêu đề — có sẵn ở cả **Simple Mode** và **Pro Mode**:
+
+<p align="center">
+  <img src="./images/dashboard-overview.png" alt="Knowns Project Dashboard" width="100%">
+</p>
+<p align="center">
+  <img src="./images/dashboard-hub.png" alt="Knowns Multi-Repo Hub Dashboard" width="100%">
+</p>
+
+- **Project Overview** — dải KPI bấm lọc thẳng (`In progress`, `Waiting for review`, `Blocked`, `Done this week` kèm sparkline), danh sách `Continue working` với thanh tiến độ criteria, biểu đồ `Task flow` (`7d / 30d / 90d`), vòng mục tiêu `Project health`, đội ngũ `Active AI workers` và `Inbox` duyệt/xử lý nhanh kèm hoàn tác
+- **Multi-Repo Hub (`All projects`)** — thanh phân bổ `Tasks by project` trên toàn bộ repo, danh sách `Registered projects` bấm chuyển nhanh, danh sách worker đang chạy toàn workspace và `Workspace health`
+- **Analytics** — bản đồ nhiệt `Activity rhythm` theo thứ × giờ, phân bố lead-time, tồn đọng quá hạn, khối lượng theo assignee và tỷ lệ phủ spec
+
 ### Local AI Workers (`Agents' work`)
 
-Khởi chạy và giám sát trực tiếp các local CLI agents (**Antigravity**, **Claude Code**, **Codex** hoặc CLI tùy chỉnh) trên task Knowns trong **git worktree** cô lập (hoặc chạy trực tiếp):
+Khởi chạy và giám sát trực tiếp các local CLI agents (**Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin** hoặc CLI tùy chỉnh) trên task Knowns trong **git worktree** cô lập (hoặc chạy trực tiếp):
 
 - **Live PTY terminal** — hiển thị output màu trực tiếp trên terminal, mặc định chỉ đọc (read-only), bật **Steering** tại chỗ chỉ với 1 click khi bạn muốn trả lời hoặc tiếp quản
-- **Worker Profiles & Tự động hóa vòng đời** — gán `@antigravity`, `@claude-code` hoặc `@codex` rồi kéo task sang **In Progress** để tự khởi chạy worker; chuyển task sang **Done** để dừng worker gọn gàng; tự xử lý workspace-trust; gửi thông báo chủ động & thẻ Inbox khi worker cần duyệt hoặc chờ phản hồi
+- **Worker Profiles & Tự động hóa vòng đời** — gán `@antigravity`, `@claude-code`, `@codex`, `@opencode`, `@pi`, `@kiro`, `@grok` hoặc `@devin` rồi kéo task sang **In Progress** để tự khởi chạy worker; chuyển task sang **Done** để dừng worker gọn gàng; tự xử lý workspace-trust; gửi thông báo chủ động & thẻ Inbox khi worker cần duyệt hoặc chờ phản hồi
 - **Dùng chung giữa Desktop, CLI và MCP** — mọi AI harness đều có thể khởi chạy và điều khiển cùng một local worker qua MCP `worker` tool (`start`, `list`, `read`, `send`, `keys`, `interrupt`, `stop`, `remove`) hoặc `knowns worker` CLI, đồng bộ board và badge theo thời gian thực trên Knowns Desktop & Web UI
 
 ```bash
@@ -246,9 +262,9 @@ knowns task edit <id> -s in-progress -a @claude-code
 knowns task edit <id> --check-ac 1
 ```
 
-### Structured documentation
+### Structured documentation & Specs
 
-Tổ chức project knowledge trong nested markdown folders. Cross-reference bằng `@doc/path` và `@task-id`. AI follow references để load đúng context cần dùng.
+Tổ chức project knowledge trong nested markdown folders. Cross-reference bằng `@doc/path` và `@task-id`. AI follow references để load đúng context cần dùng. Trong Desktop & Web UI, bạn có thể xem các task liên kết trong cột **Spec context**, tick trực tiếp acceptance criteria để cập nhật tỷ lệ phủ spec theo thời gian thực và chạy worker ngay từ trang spec.
 
 ```bash
 knowns doc create "API Design" -f "architecture"
@@ -277,7 +293,7 @@ knowns search "how does authentication work" --plain
 
 ### MCP integration
 
-Full [Model Context Protocol](https://modelcontextprotocol.io/) server. **Antigravity**, **Claude Code**, **Codex**, Cursor, OpenCode và các MCP-compatible assistants truy cập trực tiếp task, doc, memory, search, validation, code intelligence và local workers (`worker`) — không cần copy-paste.
+Full [Model Context Protocol](https://modelcontextprotocol.io/) server. **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin**, Cursor, Windsurf và các MCP-compatible assistants truy cập trực tiếp task, doc, memory, search, validation, code intelligence và local workers (`worker`) — không cần copy-paste. Kết nối 1 click ngay từ mục **AI Connect** trong Desktop & Web UI hoặc qua `knowns setup`.
 
 ### Code intelligence
 
@@ -310,7 +326,7 @@ knowns template run <name> --var name=UserService
 
 ### Web UI
 
-Nhúng sẵn trong CLI và chạy trực tiếp bên trong Desktop App: Kanban board, List & Grouped task views, live worker terminals, thông báo Inbox, document browser, knowledge graph visualization và Mermaid diagrams.
+Nhúng sẵn trong CLI và chạy trực tiếp bên trong Desktop App: Multi-Repo Dashboard & Analytics, Kanban board, List & Grouped task views, live worker terminals, thông báo Inbox, trình duyệt Specs & Docs 3 cột có live spec coverage, Knowledge Graph tương tác (hover làm nổi láng giềng 1-hop, lọc theo legend, bảng chi tiết nổi) và Mermaid diagrams.
 
 ```bash
 knowns browser --open
@@ -323,7 +339,8 @@ knowns browser --open
 | Khả năng              | Mô tả                                                                                    |
 | --------------------- | ---------------------------------------------------------------------------------------- |
 | **Desktop App**       | App native macOS & Windows có tray worker status, chuyển nhanh project, updater SHA-256  |
-| **Local AI Workers**  | Điều phối Antigravity, Claude Code, Codex hoặc CLI tùy chỉnh trong worktree kèm steering |
+| **Dashboard & Hub**   | Tổng quan Project & Multi-Repo Hub, biểu đồ Task flow, GoalRings, AgentInbox và Heatmap  |
+| **Local AI Workers**  | Điều phối Antigravity, Claude Code, Codex, OpenCode, Pi, Kiro, Grok Bot, Devin hoặc CLI tùy chỉnh trong worktree |
 | **Task Management**   | Board workflow cố định, card kiểu Linear, live worker badges, FilterChips, time tracking |
 | **Documentation**     | Nested markdown folders có cross-references `@doc/` & `@task-` và Mermaid diagrams       |
 | **Search & RAG**      | Mặc định BM25 + knowledge graph offline; opt-in OpenAI-compatible API embeddings (SQLite)|
@@ -343,14 +360,18 @@ Knowns không thay thế AI assistant bạn đang dùng. Nó cho các assistant 
 
 Với personal setup thông thường, dùng `knowns setup <target> --global`. Chỉ dùng project-level setup khi bạn chủ ý muốn config files nằm trong một repository cụ thể.
 
-| Assistant                | Setup                                           | Nhận được gì                                  |
+| Assistant                | Setup / AI Connect                              | Nhận được gì                                  |
 | ------------------------ | ----------------------------------------------- | --------------------------------------------- |
-| Antigravity              | `knowns setup antigravity --global`             | MCP, `kn-*` skills, Antigravity rules         |
-| Claude Code              | `knowns setup claude --global`                  | MCP, `/kn-*` skills, global instructions      |
-| Codex                    | `knowns setup codex --global`                   | MCP, `$kn-*` skills                           |
-| OpenCode                 | `knowns setup opencode --global`                | MCP, `.agents/skills`                         |
-| Kiro                     | `knowns setup kiro --global`                    | MCP, skills, steering instructions            |
-| Cursor                   | `knowns setup cursor --global`                  | MCP, skills                                   |
+| Antigravity              | `knowns setup antigravity --global` / AI Connect | MCP, `kn-*` skills, Antigravity rules, local worker |
+| Claude Code              | `knowns setup claude --global` / AI Connect     | MCP, `/kn-*` skills, global instructions, local worker |
+| Codex                    | `knowns setup codex --global` / AI Connect      | MCP, `$kn-*` skills, local worker             |
+| OpenCode                 | `knowns setup opencode --global` / AI Connect   | MCP (`opencode.json`), `.agents/skills`, local worker |
+| Pi                       | AI Connect (`~/.pi/agent/mcp.json`)             | MCP, local worker                             |
+| Kiro                     | `knowns setup kiro --global` / AI Connect       | MCP, skills, steering instructions, local worker |
+| Grok Bot                 | AI Connect (`~/.grok/mcp.json`)                 | MCP, local worker                             |
+| Devin                    | AI Connect (`~/.devin/mcp.json`)                | MCP, local worker                             |
+| Cursor                   | `knowns setup cursor --global` / AI Connect     | MCP, skills                                   |
+| Windsurf                 | AI Connect                                      | MCP                                           |
 | Gemini                   | `knowns setup gemini --global`                  | Global MCP config, skills                     |
 | Copilot / generic agents | `knowns setup copilot` / `knowns setup agents`  | Instruction shims và agent-readable guidance  |
 
@@ -473,7 +494,7 @@ curl -fsSL https://knowns.sh/script/install | sh
 wget -qO- https://knowns.sh/script/install | sh
 
 # Version cụ thể
-curl -fsSL https://knowns.sh/script/install | KNOWNS_VERSION=0.37.3 sh
+curl -fsSL https://knowns.sh/script/install | KNOWNS_VERSION=0.37.5 sh
 
 # Link vào thư mục PATH khác ~/.local/bin
 curl -fsSL https://knowns.sh/script/install | KNOWNS_LINK_DIR=/opt/homebrew/bin sh
@@ -485,7 +506,7 @@ curl -fsSL https://knowns.sh/script/install | KNOWNS_LINK_DIR=/opt/homebrew/bin 
 irm https://knowns.sh/script/install.ps1 | iex
 
 # Version cụ thể
-$env:KNOWNS_VERSION = "0.37.3"; irm https://knowns.sh/script/install.ps1 | iex
+$env:KNOWNS_VERSION = "0.37.5"; irm https://knowns.sh/script/install.ps1 | iex
 ```
 
 ### npm

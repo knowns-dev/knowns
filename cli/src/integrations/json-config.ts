@@ -156,3 +156,99 @@ export function removeJsonMcpServer(configPath: string, toolName: string): boole
   atomicWriteFile(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`);
   return true;
 }
+
+/**
+ * Best-effort read of OpenCode's `mcp.knowns.command[0]` (`~/.config/opencode/opencode.json`).
+ */
+export function readOpenCodeMcpCommand(configPath: string): string | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(configPath, "utf8");
+  } catch {
+    return undefined;
+  }
+
+  const cleaned = raw.replace(/^\uFEFF/, "").trim();
+  if (cleaned === "") return undefined;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return undefined;
+  }
+
+  if (!isPlainObject(parsed)) return undefined;
+  const mcp = parsed.mcp;
+  if (!isPlainObject(mcp)) return undefined;
+  const knowns = mcp.knowns;
+  if (!isPlainObject(knowns)) return undefined;
+
+  if (
+    Array.isArray(knowns.command) &&
+    typeof knowns.command[0] === "string" &&
+    knowns.command[0].trim() !== ""
+  ) {
+    return knowns.command[0];
+  }
+  if (typeof knowns.command === "string" && knowns.command.trim() !== "") {
+    return knowns.command;
+  }
+  return undefined;
+}
+
+/**
+ * Merges `mcp.knowns = { type: "local", command: [cmd, ...args], enabled: true }` into OpenCode's JSON config.
+ */
+export function upsertOpenCodeMcpServer(
+  configPath: string,
+  toolName: string,
+  command: string,
+  args: readonly string[],
+): void {
+  const { config } = readStrictJsonConfig(configPath, toolName);
+  const existingMcp = config.mcp;
+  if (existingMcp !== undefined && !isPlainObject(existingMcp)) {
+    throw new IntegrationError(
+      `Cannot update ${toolName} config because "mcp" in ${configPath} is not a JSON object.`,
+      400,
+      "MALFORMED_CONFIG",
+    );
+  }
+
+  const mcp: JsonObject = existingMcp ? { ...existingMcp } : {};
+  mcp.knowns = { type: "local", command: [command, ...args], enabled: true };
+  const nextConfig: JsonObject = { ...config, mcp };
+  atomicWriteFile(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`);
+}
+
+/**
+ * Removes ONLY `mcp.knowns` from OpenCode's JSON config, preserving sibling MCP entries.
+ */
+export function removeOpenCodeMcpServer(configPath: string, toolName: string): boolean {
+  const { exists, config } = readStrictJsonConfig(configPath, toolName);
+  if (!exists) return false;
+
+  const existingMcp = config.mcp;
+  if (existingMcp === undefined) return false;
+  if (!isPlainObject(existingMcp)) {
+    throw new IntegrationError(
+      `Cannot update ${toolName} config because "mcp" in ${configPath} is not a JSON object.`,
+      400,
+      "MALFORMED_CONFIG",
+    );
+  }
+
+  if (!Object.hasOwn(existingMcp, "knowns")) {
+    return false;
+  }
+
+  const nextMcp: JsonObject = {};
+  for (const [key, value] of Object.entries(existingMcp)) {
+    if (key !== "knowns") nextMcp[key] = value;
+  }
+
+  const nextConfig: JsonObject = { ...config, mcp: nextMcp };
+  atomicWriteFile(configPath, `${JSON.stringify(nextConfig, null, 2)}\n`);
+  return true;
+}

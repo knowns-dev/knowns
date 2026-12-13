@@ -46,7 +46,7 @@ function createRouteHarness(env: IntegrationEnv) {
 }
 
 describe("integrations HTTP routes", () => {
-  test("GET /api/integrations returns all 6 tools and syncedBinaryPath", async () => {
+  test("GET /api/integrations returns all registered tools and syncedBinaryPath", async () => {
     const homeDir = makeTempDir();
     mkdirSync(join(homeDir, ".cursor"), { recursive: true });
     const syncedBinaryPath = "/Users/vibe/.knowns/bin/knowns";
@@ -201,7 +201,7 @@ describe("integrations HTTP routes", () => {
         syncedBinaryPath: string;
       };
       expect(listBody.syncedBinaryPath).toBe("/tmp/fake-knowns-bin");
-      expect(listBody.integrations.length).toBe(6);
+      expect(listBody.integrations.length).toBe(ALL_INTEGRATION_IDS.length);
 
       const unknownRes = await server.handle(
         new Request("http://127.0.0.1:6420/api/integrations/nope/connect", {

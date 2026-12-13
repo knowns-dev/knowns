@@ -232,6 +232,11 @@ export function resolveDefaultWorkerAgent(
 			normalizedPreferred === "claude" ||
 			normalizedPreferred === "codex" ||
 			normalizedPreferred === "agy" ||
+			normalizedPreferred === "opencode" ||
+			normalizedPreferred === "pi" ||
+			normalizedPreferred === "kiro" ||
+			normalizedPreferred === "grok" ||
+			normalizedPreferred === "devin" ||
 			normalizedPreferred === "custom"
 		) {
 			if (agents.length === 0) return normalizedPreferred;
@@ -251,6 +256,11 @@ const DEFAULT_AGENT_NAMES: Record<string, string> = {
 	claude: "Claude Code",
 	codex: "Codex",
 	agy: "Antigravity",
+	opencode: "OpenCode",
+	pi: "Pi",
+	kiro: "Kiro",
+	grok: "Grok Bot",
+	devin: "Devin",
 	custom: "Custom CLI",
 };
 

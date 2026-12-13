@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 describe("path resolution (macOS & Windows)", () => {
-  test("resolves canonical macOS config paths for all 6 tools", () => {
+  test("resolves canonical macOS config paths for all tools", () => {
     const env: IntegrationEnv = {
       platform: "darwin",
       homeDir: "/Users/alice",
@@ -61,6 +61,13 @@ describe("path resolution (macOS & Windows)", () => {
     expect(resolveToolConfigPath("windsurf", env)).toBe(
       "/Users/alice/.codeium/windsurf/mcp_config.json",
     );
+    expect(resolveToolConfigPath("opencode", env)).toBe(
+      "/Users/alice/.config/opencode/opencode.json",
+    );
+    expect(resolveToolConfigPath("pi", env)).toBe("/Users/alice/.pi/agent/mcp.json");
+    expect(resolveToolConfigPath("kiro", env)).toBe("/Users/alice/.kiro/settings/mcp.json");
+    expect(resolveToolConfigPath("grok", env)).toBe("/Users/alice/.grok/mcp.json");
+    expect(resolveToolConfigPath("devin", env)).toBe("/Users/alice/.devin/mcp.json");
   });
 
   test("resolves canonical Windows config paths using %USERPROFILE% and %APPDATA%", () => {
@@ -84,6 +91,13 @@ describe("path resolution (macOS & Windows)", () => {
     expect(resolveToolConfigPath("windsurf", env)).toBe(
       "C:\\Users\\alice\\.codeium\\windsurf\\mcp_config.json",
     );
+    expect(resolveToolConfigPath("opencode", env)).toBe(
+      "C:\\Users\\alice\\.config\\opencode\\opencode.json",
+    );
+    expect(resolveToolConfigPath("pi", env)).toBe("C:\\Users\\alice\\.pi\\agent\\mcp.json");
+    expect(resolveToolConfigPath("kiro", env)).toBe("C:\\Users\\alice\\.kiro\\settings\\mcp.json");
+    expect(resolveToolConfigPath("grok", env)).toBe("C:\\Users\\alice\\.grok\\mcp.json");
+    expect(resolveToolConfigPath("devin", env)).toBe("C:\\Users\\alice\\.devin\\mcp.json");
   });
 
   test("prefers KNOWNS_SYNCED_BIN env var over PATH fallback", () => {
@@ -111,7 +125,7 @@ describe("path resolution (macOS & Windows)", () => {
 });
 
 describe("detection, sorting, and status transitions", () => {
-  test("transitions not_installed -> ready -> connected -> ready for all 6 tools on macOS", () => {
+  test("transitions not_installed -> ready -> connected -> ready for all tools on macOS", () => {
     const root = makeTempDir();
     const homeDir = join(root, "home");
     const appsDir = join(root, "Applications");
@@ -126,7 +140,7 @@ describe("detection, sorting, and status transitions", () => {
       syncedBinaryPath,
     };
 
-    // 1. Fresh machine: all 6 are not_installed
+    // 1. Fresh machine: all registered tools are not_installed
     const initial = listIntegrations(env);
     expect(initial.syncedBinaryPath).toBe(syncedBinaryPath);
     expect(initial.integrations.map((i) => i.id)).toEqual([...ALL_INTEGRATION_IDS]);
@@ -144,6 +158,11 @@ describe("detection, sorting, and status transitions", () => {
     mkdirSync(join(homeDir, ".codex"));
     mkdirSync(join(appsDir, "Antigravity.app"));
     mkdirSync(join(appsDir, "Windsurf.app"));
+    mkdirSync(join(homeDir, ".config", "opencode"), { recursive: true });
+    mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
+    mkdirSync(join(appsDir, "Kiro.app"));
+    mkdirSync(join(homeDir, ".grok"), { recursive: true });
+    mkdirSync(join(homeDir, ".devin"), { recursive: true });
 
     for (const id of ALL_INTEGRATION_IDS) {
       const ready = getIntegration(id, env);
@@ -245,6 +264,10 @@ describe("config preservation and safety (NFR-2)", () => {
     "claude-code",
     "antigravity",
     "windsurf",
+    "pi",
+    "kiro",
+    "grok",
+    "devin",
   ];
 
   test("connect and disconnect preserve sibling MCP servers and unrelated keys in all JSON tools", () => {
@@ -292,6 +315,57 @@ describe("config preservation and safety (NFR-2)", () => {
       >;
       expect(afterDisconnect).toEqual(original);
     }
+  });
+
+  test("OpenCode opencode-json connect and disconnect preserve sibling MCP servers and unrelated keys", () => {
+    const homeDir = makeTempDir();
+    const binPath = "/Users/dev/.knowns/bin/knowns";
+    const env: IntegrationEnv = {
+      platform: "darwin",
+      homeDir,
+      syncedBinaryPath: binPath,
+    };
+
+    const configPath = resolveToolConfigPath("opencode", env);
+    mkdirSync(dirname(configPath), { recursive: true });
+
+    const original = {
+      $schema: "https://opencode.ai/config.json",
+      theme: "dark",
+      mcp: {
+        github: {
+          type: "local",
+          command: ["npx", "-y", "@modelcontextprotocol/server-github"],
+          enabled: true,
+        },
+      },
+    };
+    writeFileSync(configPath, `${JSON.stringify(original, null, 2)}\n`);
+
+    const connected = connectIntegration("opencode", env);
+    expect(connected.ok).toBe(true);
+    expect(connected.integration.connected).toBe(true);
+    expect(connected.integration.binaryPath).toBe(binPath);
+
+    const afterConnect = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    expect(afterConnect.$schema).toBe("https://opencode.ai/config.json");
+    expect(afterConnect.theme).toBe("dark");
+    expect(afterConnect.mcp).toEqual({
+      ...original.mcp,
+      knowns: {
+        type: "local",
+        command: [binPath, "mcp"],
+        enabled: true,
+      },
+    });
+
+    const disconnected = disconnectIntegration("opencode", env);
+    expect(disconnected.ok).toBe(true);
+    expect(disconnected.integration.connected).toBe(false);
+    expect(disconnected.integration.binaryPath).toBeUndefined();
+
+    const afterDisconnect = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    expect(afterDisconnect).toEqual(original);
   });
 
   test("Codex TOML connect and disconnect preserve sibling MCP servers, features, and comments", () => {

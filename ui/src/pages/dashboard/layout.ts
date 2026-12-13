@@ -30,8 +30,8 @@ export const DEFAULT_LAYOUT: DashboardLayout = {
 	hidden: [],
 };
 
-// v2: the Overview redesign replaced every v1 widget id, so a v1 layout is ignored.
-const STORAGE_KEY = "knowns.dashboard.layout.v2";
+// v3: new Overview default order places Task flow & Project health rings above the fold.
+const STORAGE_KEY = "knowns.dashboard.layout.v3";
 
 /** Keeps known ids once each, appends widgets added after the layout was saved, drops unknown ones. */
 export function normalizeLayout(raw: unknown): DashboardLayout {

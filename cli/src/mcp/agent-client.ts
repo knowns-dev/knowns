@@ -26,6 +26,8 @@ const KNOWN_AGENTS: [needle: string, slug: string][] = [
   ["kiro", "kiro"],
   ["amp", "amp"],
   ["pi", "pi"],
+  ["grok", "grok"],
+  ["devin", "devin"],
 ];
 
 /** The agent slug for a client, or undefined when it is not a known agent. */

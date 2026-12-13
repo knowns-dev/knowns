@@ -35,7 +35,7 @@
 
 Every time you start a new AI coding session, you re-explain your architecture, paste docs, repeat conventions, and re-describe what "done" looks like. Your AI assistant is powerful — but it forgets everything between sessions.
 
-**Knowns fixes that.** It gives AI assistants like **Antigravity**, **Claude Code**, **Codex**, Cursor, Copilot, OpenCode, and others structured, persistent access to your project's tasks, documentation, specs, acceptance criteria, and memory — plus a native **Desktop App** and **Local AI Workers** to run and supervise CLI agents directly on your tasks in isolated git worktrees.
+**Knowns fixes that.** It gives AI assistants like **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin**, Cursor, Windsurf, Copilot, and others structured, persistent access to your project's tasks, documentation, specs, acceptance criteria, and memory — plus a native **Desktop App**, **Multi-Repo Dashboard**, and **Local AI Workers** to run and supervise CLI agents directly on your tasks in isolated git worktrees.
 
 If you believe AI should truly understand software projects, consider giving **Knowns** a star.
 
@@ -113,9 +113,10 @@ It stores your project knowledge in structured, AI-readable files — exposed to
 Concretely, Knowns gives you:
 
 - **Knowns Desktop App** — native macOS & Windows app with menu bar / system tray worker status, quick project switcher, in-app self-updater, and bundled CLI sync
-- **Local AI Workers (`Agents' work`)** — launch and supervise Antigravity, Claude Code, Codex, or custom CLI agents in isolated git worktrees with a live terminal and one-click steering
-- **Tasks & Kanban Board** — locked workflow statuses, acceptance criteria, implementation plans, live worker badges, and unified filtering across Board, List, and Grouped views
-- **Documentation & Specs** — nested markdown folders with `@task-KN-4F7Q2M` and `@doc/patterns/auth` cross-references
+- **Dashboard & Multi-Repo Hub** — available in both Simple Mode and Pro Mode with a Project / All Projects switcher, live KPI tiles, **Task flow** trend chart, **Project health** goal rings, **Active AI workers** fleet, unified **Inbox**, cross-project **ShareBar**, and **Analytics** activity heatmap
+- **Local AI Workers (`Agents' work`)** — launch and supervise **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin**, or custom CLI agents in isolated git worktrees with a live terminal and one-click steering
+- **Tasks & Kanban Board** — locked workflow statuses, acceptance criteria, implementation plans, live worker badges, quick status advance, and unified filtering across Board, List, and Grouped views
+- **Documentation & Specs** — nested markdown folders with `@task-KN-4F7Q2M` and `@doc/patterns/auth` cross-references, interactive AC checklists with live spec coverage, and inline `Run Spec` worker execution
 - **Memory** — explicit project, session, and global knowledge that AI recalls via CLI or MCP
 - **Fast Offline Search & Opt-In RAG** — zero-dependency BM25 + knowledge graph search by default, plus optional OpenAI-compatible API embeddings stored locally in SQLite
 - **Code Intelligence & Templates** — LSP-based symbols, definitions, references, safe edits, and Handlebars scaffolding
@@ -128,7 +129,7 @@ Everything lives in a `.knowns/` directory in your repo. Plain files. Committabl
 
 - **Solo developers** who pair with AI daily and want it to remember project context across sessions
 - **Teams** building with AI assistants and tired of everyone re-explaining the same architecture
-- **Power users** running Antigravity, Claude Code, and Codex in parallel across tasks and git worktrees
+- **Power users** running Antigravity, Claude Code, Codex, OpenCode, Pi, Kiro, Grok Bot, or Devin in parallel across tasks and git worktrees
 - **Open-source maintainers** who want contributors (human or AI) to onboard faster
 
 ---
@@ -143,7 +144,7 @@ Knowns sits alongside your existing tools. Your stack stays the same.
 
 1. **You structure your project knowledge** — tasks, docs, specs, and memory — using the Knowns Desktop App, Web UI, or CLI
 2. **AI reads it** — through MCP integration or CLI commands, your AI assistant accesses exactly the context it needs
-3. **Local workers execute** — assign a task to `@antigravity`, `@claude-code`, or `@codex` to run in an isolated git worktree, watch live output, and steer whenever needed
+3. **Local workers execute** — assign a task to `@antigravity`, `@claude-code`, `@codex`, `@opencode`, `@pi`, `@kiro`, `@grok`, or `@devin` to run in an isolated git worktree, watch live output, and steer whenever needed
 4. **Knowledge accumulates** — patterns, docs, specs, and conventions persist across sessions instead of disappearing
 
 Your specs → understood. Your tasks → connected. Your docs → usable. Your workers → supervised.
@@ -218,12 +219,27 @@ A native desktop shell (Tauri + local CLI sidecar) built for everyday project ma
 - **Guided 7-Step Onboarding** — initialize a project, detect local CLI agents, and connect MCP in minutes
 - **Bundled CLI Sync** — keeps the local `knowns` CLI ready for MCP and terminal use, with anti-downgrade protection so it never overwrites a newer Homebrew/npm install
 
+### Dashboard & Multi-Repo Hub
+
+Track a single repository or switch to **All projects** from the top bar — available out of the box in both **Simple Mode** and **Pro Mode**:
+
+<p align="center">
+  <img src="./images/dashboard-overview.png" alt="Knowns Project Dashboard" width="100%">
+</p>
+<p align="center">
+  <img src="./images/dashboard-hub.png" alt="Knowns Multi-Repo Hub Dashboard" width="100%">
+</p>
+
+- **Project Overview** — clickable KPI strip (`In progress`, `Waiting for review`, `Blocked`, `Done this week` with sparkline), `Continue working` with criteria progress bars, smooth `Task flow` area trend (`7d / 30d / 90d`), interactive `Project health` goal rings, `Active AI workers` fleet, and unified `Inbox` with one-click resolve & undo
+- **Multi-Repo Hub (`All projects`)** — cross-project `Tasks by project` share breakdown, clickable `Registered projects` switcher, workspace-wide worker fleet, and `Workspace health` overview
+- **Analytics** — `Activity rhythm` weekday × hour heatmap, lead-time distribution, aging backlog, workload by assignee, and spec coverage metrics
+
 ### Local AI Workers (`Agents' work`)
 
-Launch and supervise local CLI agents (**Antigravity**, **Claude Code**, **Codex**, or any custom CLI) directly on Knowns tasks inside isolated **git worktrees** (or direct mode):
+Launch and supervise local CLI agents (**Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin**, or any custom CLI) directly on Knowns tasks inside isolated **git worktrees** (or direct mode):
 
 - **Live PTY terminal** — full-color terminal live output, read-only by default, with one-click in-place **Steering** whenever you want to reply or take over
-- **Worker Profiles & Lifecycle Automation** — assign `@antigravity`, `@claude-code`, or `@codex` and drag a task to **In Progress** to auto-start a worker; move a task to **Done** to auto-stop it cleanly; automatic workspace-trust handling; proactive notifications & Inbox cards when a worker needs approval or waits for a reply
+- **Worker Profiles & Lifecycle Automation** — assign `@antigravity`, `@claude-code`, `@codex`, `@opencode`, `@pi`, `@kiro`, `@grok`, or `@devin` and drag a task to **In Progress** to auto-start a worker; move a task to **Done** to auto-stop it cleanly; automatic workspace-trust handling; proactive notifications & Inbox cards when a worker needs approval or waits for a reply
 - **Shared across Desktop, CLI, and MCP** — any AI harness can launch and control the exact same local workers via the MCP `worker` tool (`start`, `list`, `read`, `send`, `keys`, `interrupt`, `stop`, `remove`) or `knowns worker` CLI, with real-time board & badge sync in Knowns Desktop and Web UI
 
 ```bash
@@ -246,9 +262,9 @@ knowns task edit <id> -s in-progress -a @claude-code
 knowns task edit <id> --check-ac 1
 ```
 
-### Structured Documentation
+### Structured Documentation & Specs
 
-Organize project knowledge in nested markdown folders. Cross-reference with `@doc/path` and `@task-id`. AI follows these references to load exactly the context it needs.
+Organize project knowledge in nested markdown folders. Cross-reference with `@doc/path` and `@task-id`. AI follows these references to load exactly the context it needs. In the Desktop & Web UI, inspect linked tasks in the **Spec context** sidebar, toggle acceptance criteria with live spec coverage rollups, and launch a live worker directly from any spec.
 
 ```bash
 knowns doc create "API Design" -f "architecture"
@@ -277,7 +293,7 @@ knowns search "how does authentication work" --plain
 
 ### MCP Integration
 
-Full [Model Context Protocol](https://modelcontextprotocol.io/) server. **Antigravity**, **Claude Code**, **Codex**, Cursor, OpenCode, and other MCP-compatible assistants get native access to tasks, docs, memory, search, validation, code intelligence, and local workers (`worker`) — no copy-pasting required.
+Full [Model Context Protocol](https://modelcontextprotocol.io/) server. **Antigravity**, **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Kiro**, **Grok Bot**, **Devin**, Cursor, Windsurf, and other MCP-compatible assistants get native access to tasks, docs, memory, search, validation, code intelligence, and local workers (`worker`) — no copy-pasting required. Connect directly in one click from **AI Connect** in the Desktop & Web UI or via `knowns setup`.
 
 ### Code Intelligence
 
@@ -310,7 +326,7 @@ knowns template run <name> --var name=UserService
 
 ### Web UI
 
-Embedded in the CLI and hosted inside the Desktop App: Kanban board, List and Grouped task views, live worker terminals, Inbox notifications, document browser, knowledge graph visualization, and Mermaid diagrams.
+Embedded in the CLI and hosted inside the Desktop App: Multi-Repo Dashboard & Analytics, Kanban board, List and Grouped task views, live worker terminals, Inbox notifications, 3-column Specs & Docs browser with live spec coverage, interactive Knowledge Graph (1-hop hover highlight, legend filters, floating node inspector), and Mermaid diagrams.
 
 ```bash
 knowns browser --open
@@ -323,7 +339,8 @@ knowns browser --open
 | Capability               | What It Does                                                                              |
 | ------------------------ | ----------------------------------------------------------------------------------------- |
 | **Desktop App**          | Native macOS & Windows app with tray worker status, quick switcher, and SHA-256 updater   |
-| **Local AI Workers**     | Supervise Antigravity, Claude Code, Codex, or custom CLIs in worktrees with live steering |
+| **Dashboard & Hub**      | Project & Multi-Repo Hub overview, Task flow trends, GoalRings, AgentInbox, and Heatmaps  |
+| **Local AI Workers**     | Supervise Antigravity, Claude Code, Codex, OpenCode, Pi, Kiro, Grok Bot, Devin, or custom CLIs in worktrees |
 | **Task Management**      | Locked workflow board, Linear-style cards, live worker badges, FilterChips, time tracking |
 | **Documentation**        | Nested markdown folders with `@doc/` & `@task-` cross-references and Mermaid diagrams     |
 | **Fast Search & RAG**    | Offline BM25 + knowledge graph default; opt-in OpenAI-compatible API embeddings in SQLite |
@@ -343,14 +360,18 @@ Knowns does not replace your AI assistant. It gives the assistants you already u
 
 For normal personal setup, use `knowns setup <target> --global`. Use project-level setup only when you intentionally want config files committed or scoped to one repository.
 
-| Assistant                | Setup                                           | What it gets                                     |
+| Assistant                | Setup / AI Connect                              | What it gets                                     |
 | ------------------------ | ----------------------------------------------- | ------------------------------------------------ |
-| Antigravity              | `knowns setup antigravity --global`             | MCP, `kn-*` skills, Antigravity rules            |
-| Claude Code              | `knowns setup claude --global`                  | MCP, `/kn-*` skills, global instructions         |
-| Codex                    | `knowns setup codex --global`                   | MCP, `$kn-*` skills                              |
-| OpenCode                 | `knowns setup opencode --global`                | MCP, `.agents/skills`                            |
-| Kiro                     | `knowns setup kiro --global`                    | MCP, skills, steering instructions               |
-| Cursor                   | `knowns setup cursor --global`                  | MCP, skills                                      |
+| Antigravity              | `knowns setup antigravity --global` / AI Connect | MCP, `kn-*` skills, Antigravity rules, local worker |
+| Claude Code              | `knowns setup claude --global` / AI Connect     | MCP, `/kn-*` skills, global instructions, local worker |
+| Codex                    | `knowns setup codex --global` / AI Connect      | MCP, `$kn-*` skills, local worker                |
+| OpenCode                 | `knowns setup opencode --global` / AI Connect   | MCP (`opencode.json`), `.agents/skills`, local worker |
+| Pi                       | AI Connect (`~/.pi/agent/mcp.json`)             | MCP, local worker                                |
+| Kiro                     | `knowns setup kiro --global` / AI Connect       | MCP, skills, steering instructions, local worker |
+| Grok Bot                 | AI Connect (`~/.grok/mcp.json`)                 | MCP, local worker                                |
+| Devin                    | AI Connect (`~/.devin/mcp.json`)                | MCP, local worker                                |
+| Cursor                   | `knowns setup cursor --global` / AI Connect     | MCP, skills                                      |
+| Windsurf                 | AI Connect                                      | MCP                                              |
 | Gemini                   | `knowns setup gemini --global`                  | Global MCP config, skills                        |
 | Copilot / generic agents | `knowns setup copilot` / `knowns setup agents`  | Instruction shims and agent-readable guidance    |
 
@@ -475,7 +496,7 @@ curl -fsSL https://knowns.sh/script/install | sh
 wget -qO- https://knowns.sh/script/install | sh
 
 # Install a specific version
-curl -fsSL https://knowns.sh/script/install | KNOWNS_VERSION=0.37.3 sh
+curl -fsSL https://knowns.sh/script/install | KNOWNS_VERSION=0.37.5 sh
 
 # Link into a PATH directory other than ~/.local/bin
 curl -fsSL https://knowns.sh/script/install | KNOWNS_LINK_DIR=/opt/homebrew/bin sh
@@ -487,7 +508,7 @@ curl -fsSL https://knowns.sh/script/install | KNOWNS_LINK_DIR=/opt/homebrew/bin 
 irm https://knowns.sh/script/install.ps1 | iex
 
 # Install a specific version
-$env:KNOWNS_VERSION = "0.37.3"; irm https://knowns.sh/script/install.ps1 | iex
+$env:KNOWNS_VERSION = "0.37.5"; irm https://knowns.sh/script/install.ps1 | iex
 ```
 
 ### npm

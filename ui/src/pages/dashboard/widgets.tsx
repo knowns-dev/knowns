@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { HubProjectSummary, WorkerRecord } from "@/ui/api/client";
+import { WorkerAgentIcon } from "@/ui/components/atoms/WorkerAgentIcon";
 import {
 	formatWorkerTitle,
 	getAgentDisplayName,
@@ -118,6 +119,11 @@ function isAgentAssignee(assignee: string | undefined): boolean {
 		clean.includes("antigravity") ||
 		clean.includes("gemini") ||
 		clean.includes("cursor") ||
+		clean.includes("opencode") ||
+		clean === "pi" ||
+		clean.includes("kiro") ||
+		clean.includes("grok") ||
+		clean.includes("devin") ||
 		clean.includes("agent") ||
 		clean.includes("bot") ||
 		clean.includes("ai") ||
@@ -282,14 +288,14 @@ export function ContinueWorking({
 	loading?: boolean;
 	onOpenTask?: () => void;
 }) {
-	const items = tasks
+	const continueAll = tasks
 		.filter((t) => isOpen(t) && (isInProgress(t) || t.id === timedTaskId))
 		.sort((a, b) => {
 			if (a.id === timedTaskId) return -1;
 			if (b.id === timedTaskId) return 1;
 			return b.updatedAt.getTime() - a.updatedAt.getTime();
-		})
-		.slice(0, 6);
+		});
+	const items = continueAll.slice(0, 3);
 
 	return (
 		<Panel
@@ -300,7 +306,7 @@ export function ContinueWorking({
 					to="/kanban"
 					className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
 				>
-					Board <ArrowRight className="h-3 w-3" />
+					{continueAll.length > 3 ? `All ${continueAll.length}` : "Board"} <ArrowRight className="h-3 w-3" />
 				</Link>
 			}
 		>
@@ -343,7 +349,7 @@ export function ContinueWorking({
 									to="/tasks/$taskId"
 									params={{ taskId: task.id }}
 									onClick={onOpenTask}
-									className="flex items-center gap-3 px-4 py-3 transition-colors duration-(--kn-dur-fast) hover:bg-muted/40"
+									className="flex items-center gap-3 px-4 py-2.5 transition-colors duration-(--kn-dur-fast) hover:bg-muted/40"
 								>
 									<PriorityBars priority={toKnownsPriority(task.priority)} className="shrink-0" />
 									<div className="min-w-0 flex-1">
@@ -459,6 +465,7 @@ export function ActiveWorkersWidget({
 				id: w.id,
 				name: formatWorkerTitle(w),
 				model: w.model || getAgentDisplayName(w.agent),
+				icon: <WorkerAgentIcon agent={w.agent} className="size-full" />,
 				state,
 				task: taskLabel,
 				tools: w.branch ? [w.branch] : undefined,
@@ -491,7 +498,7 @@ export function ActiveWorkersWidget({
 		return (
 			<Panel
 				title="Active AI workers"
-				hint="Launch Claude Code, Codex, or Antigravity in isolated worktrees."
+				hint="Launch local AI coding agents in isolated worktrees."
 				action={
 					<Link
 						to="/agents"
@@ -631,8 +638,8 @@ export function ProgressChart({
 			data={data}
 			x="date"
 			series={[
-				{ key: "finished", label: "Finished" },
-				{ key: "added", label: "Added" },
+				{ key: "finished", label: "Finished", color: "#10b981" },
+				{ key: "added", label: "Added", color: "#3b82f6" },
 			]}
 			mode="overlap"
 			curve="smooth"
@@ -646,7 +653,7 @@ export function ProgressChart({
 			}}
 			delta={delta}
 			unit="tasks"
-			height={188}
+			height={144}
 			chartLabel={`Tasks finished and added over the last ${period} days`}
 		/>
 	);
@@ -707,7 +714,7 @@ export function ReviewInbox({
 		const reviewTasks = tasks
 			.filter((t) => isOpen(t) && isInReview(t))
 			.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-			.slice(0, 6);
+			.slice(0, 3);
 		for (const t of reviewTasks) {
 			list.push({
 				id: `review:${t.id}`,
@@ -733,7 +740,7 @@ export function ReviewInbox({
 		const blockedTasks = tasks
 			.filter((t) => isOpen(t) && isBlocked(t))
 			.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-			.slice(0, 4);
+			.slice(0, 2);
 		for (const t of blockedTasks) {
 			list.push({
 				id: `blocked:${t.id}`,
@@ -814,6 +821,7 @@ export function ReviewInbox({
 			items={items}
 			undoMs={4000}
 			onResolve={handleResolve}
+			className={items.length > 0 ? "h-[248px]" : "h-auto"}
 			renderItem={(item, { resolve }) => {
 				const meta = item.kind === "custom" ? (item.data as DashboardInboxMeta | undefined) : undefined;
 				if (!meta) return null;
@@ -932,7 +940,8 @@ export function ProjectGoalsWidget({
 			title={isHubScope ? "Workspace health" : "Project health"}
 			description={isHubScope ? "Completion across registered projects" : "Live completion and spec alignment"}
 			goals={goals}
-			size={156}
+			size={124}
+			centerLabel="Overall"
 			onSelect={(_index, goal) => {
 				if (goal.label === "Linked to specs" || goal.label === "Knowledge docs") {
 					navigateTo("/docs");

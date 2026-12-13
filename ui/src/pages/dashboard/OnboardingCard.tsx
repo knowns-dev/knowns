@@ -61,6 +61,8 @@ export function OnboardingCard({ tasks, docs, semanticSearch }: OnboardingCardPr
 	}, [tasks, docs, agentSeen, integrationConnected, semanticSearch, isSimpleMode]);
 	if (docs === null) return null;
 	const allDone = steps.every((s) => s.done);
+	// Once a project already has tasks, docs, and an agent/tool connected, don't block the Dashboard with a "You are all set" banner.
+	if (allDone) return null;
 	return (
 		<OnboardingChecklist
 			aria-label="Get started"
