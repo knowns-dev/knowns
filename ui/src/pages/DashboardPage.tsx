@@ -570,16 +570,13 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 							},
 						},
 					]}
+					trailing={scopeSwitcher}
 					// The compact sticky bar overlaps this scroll container's padded content; the tabs are enough.
 					condense={false}
 					// The canvas is a shade off the card colour; a solid header would paint a band across it.
 					className="bg-transparent"
 				>
-					<TabsContent value="overview" className="pt-4">
-						{scopeSwitcher && (
-							<div className="mb-3.5 flex items-center justify-end gap-3">{scopeSwitcher}</div>
-						)}
-
+					<TabsContent value="overview" className="pt-3">
 						<div key={isHubView ? "hub" : "project"} className="kn-stage-enter">
 						{!isHubView && (
 							<OnboardingCard
@@ -590,7 +587,7 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 						)}
 
 						{(isHubView || dashboardLayout.isVisible("summary")) && (
-							<div className="mb-4">
+							<div className="mb-3.5">
 								<SummaryStrip
 									tasks={isHubView ? [] : tasks}
 									doneByDay={doneByDay}
@@ -639,12 +636,12 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 								{(mainIds.length > 0 || sideIds.length > 0) && (
 									<div
 										className={cn(
-											"grid items-start gap-5",
+											"grid items-start gap-4",
 											mainIds.length > 0 && sideIds.length > 0 && "lg:grid-cols-[minmax(0,1fr)_21rem] xl:grid-cols-[minmax(0,1fr)_24rem]",
 										)}
 									>
 										{mainIds.length > 0 && (
-											<div className="min-w-0 space-y-5">
+											<div className="min-w-0 space-y-4">
 												{mainIds.map((id) => (
 													<div key={id} data-dashboard-widget={id}>
 														{overviewBlocks[id]}
@@ -653,7 +650,7 @@ export default function DashboardPage({ onAddProject, onSelectProject }: Dashboa
 											</div>
 										)}
 										{sideIds.length > 0 && (
-											<div className="grid min-w-0 items-start gap-5 md:grid-cols-2 lg:grid-cols-1">
+											<div className="grid min-w-0 items-start gap-4 md:grid-cols-2 lg:grid-cols-1">
 												{sideIds.map((id) => (
 													<div key={id} data-dashboard-widget={id}>
 														{overviewBlocks[id]}

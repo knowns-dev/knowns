@@ -498,7 +498,7 @@ export function ActiveWorkersWidget({
 		return (
 			<Panel
 				title="Active AI workers"
-				hint="Launch Claude Code, Codex, or Antigravity in isolated worktrees."
+				hint="Launch local AI coding agents in isolated worktrees."
 				action={
 					<Link
 						to="/agents"
@@ -638,8 +638,8 @@ export function ProgressChart({
 			data={data}
 			x="date"
 			series={[
-				{ key: "finished", label: "Finished" },
-				{ key: "added", label: "Added" },
+				{ key: "finished", label: "Finished", color: "#10b981" },
+				{ key: "added", label: "Added", color: "#3b82f6" },
 			]}
 			mode="overlap"
 			curve="smooth"
@@ -653,7 +653,7 @@ export function ProgressChart({
 			}}
 			delta={delta}
 			unit="tasks"
-			height={188}
+			height={144}
 			chartLabel={`Tasks finished and added over the last ${period} days`}
 		/>
 	);
@@ -821,6 +821,7 @@ export function ReviewInbox({
 			items={items}
 			undoMs={4000}
 			onResolve={handleResolve}
+			className={items.length > 0 ? "h-[248px]" : "h-auto"}
 			renderItem={(item, { resolve }) => {
 				const meta = item.kind === "custom" ? (item.data as DashboardInboxMeta | undefined) : undefined;
 				if (!meta) return null;
@@ -939,7 +940,8 @@ export function ProjectGoalsWidget({
 			title={isHubScope ? "Workspace health" : "Project health"}
 			description={isHubScope ? "Completion across registered projects" : "Live completion and spec alignment"}
 			goals={goals}
-			size={156}
+			size={124}
+			centerLabel="Overall"
 			onSelect={(_index, goal) => {
 				if (goal.label === "Linked to specs" || goal.label === "Knowledge docs") {
 					navigateTo("/docs");
