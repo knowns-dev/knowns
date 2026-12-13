@@ -544,9 +544,29 @@ export class HubMetaIndex {
       m.memoryFresh.closeWatchers();
     }
     this.mem.clear();
+    for (const stmt of [
+      this.stmtGetProject,
+      this.stmtUpsertProject,
+      this.stmtListFileSigs,
+      this.stmtDeleteFile,
+      this.stmtUpsertTask,
+      this.stmtProjectRollupCounts,
+      this.stmtProjectRollupPreview,
+      this.stmtProjectRollupLabels,
+    ]) {
+      try {
+        stmt.finalize();
+      } catch {
+        // ignore
+      }
+    }
     try {
-      // Force-finalize any cached prepared statements so Windows releases the SQLite file lock immediately.
-      this.db.close(true);
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // ignore
+    }
+    try {
+      this.db.close(false);
     } catch {
       // ignore
     }

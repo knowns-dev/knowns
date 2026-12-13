@@ -115,9 +115,13 @@ function createHubFixture(
     req,
     async cleanup() {
       server.close();
-      // Yield to libuv so Windows ReadDirectoryChangesW fs.watch handles finish closing before rm.
+      // Yield to libuv so Windows ReadDirectoryChangesW fs.watch / SQLite handles finish closing before rm.
       await new Promise((r) => setTimeout(r, 25));
-      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      try {
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      } catch (err) {
+        if (process.platform !== "win32") throw err;
+      }
     },
   };
 }
