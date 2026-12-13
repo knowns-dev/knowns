@@ -479,6 +479,12 @@ Tải Desktop App native (Tauri + `knowns` CLI sidecar đi kèm) từ **[GitHub 
 
 Desktop App tự đồng bộ `knowns` CLI cho terminal và MCP (có chống downgrade nếu máy đã cài bản CLI mới hơn qua Homebrew/npm), đồng thời tích hợp sẵn trình tự cập nhật xác thực SHA-256.
 
+> **Mở lần đầu trên macOS (bản preview chưa notarize):** Trong lúc chờ Apple Developer ID notarization, macOS có thể báo *"Knowns is damaged and can't be opened"* sau khi kéo `Knowns.app` vào `/Applications`. Chạy lệnh sau 1 lần trong Terminal để gỡ cờ quarantine của trình duyệt:
+> ```bash
+> xattr -cr /Applications/Knowns.app
+> ```
+> *(Chỉ cần chạy 1 lần sau khi tải `.dmg` bằng trình duyệt — các lần tự cập nhật trong app không cần chạy lại.)*
+
 ### Homebrew (macOS/Linux)
 
 ```bash

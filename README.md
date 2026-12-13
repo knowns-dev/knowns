@@ -481,6 +481,12 @@ Download the native Desktop App (Tauri + bundled `knowns` CLI sidecar) from **[G
 
 The Desktop App automatically syncs the `knowns` CLI for terminal and MCP usage (with anti-downgrade protection if you already have a newer CLI from Homebrew or npm), and includes a built-in SHA-256 verified self-updater.
 
+> **macOS first launch (unsigned preview):** Until Apple Developer ID notarization is enabled, macOS may show *"Knowns is damaged and can't be opened"* after dragging `Knowns.app` into `/Applications`. Clear the browser quarantine flag once in Terminal:
+> ```bash
+> xattr -cr /Applications/Knowns.app
+> ```
+> *(Only needed once after downloading a `.dmg` via your browser — in-app self-updates do not require running this again.)*
+
 ### Homebrew (macOS/Linux)
 
 ```bash
