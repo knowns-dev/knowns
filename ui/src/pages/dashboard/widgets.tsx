@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { HubProjectSummary, WorkerRecord } from "@/ui/api/client";
+import { WorkerAgentIcon } from "@/ui/components/atoms/WorkerAgentIcon";
 import {
 	formatWorkerTitle,
 	getAgentDisplayName,
@@ -464,6 +465,7 @@ export function ActiveWorkersWidget({
 				id: w.id,
 				name: formatWorkerTitle(w),
 				model: w.model || getAgentDisplayName(w.agent),
+				icon: <WorkerAgentIcon agent={w.agent} className="size-full" />,
 				state,
 				task: taskLabel,
 				tools: w.branch ? [w.branch] : undefined,
