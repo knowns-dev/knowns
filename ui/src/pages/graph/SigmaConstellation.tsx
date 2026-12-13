@@ -124,6 +124,7 @@ export const SigmaConstellation = forwardRef<SigmaConstellationHandle, SigmaCons
 		const searchRef = useRef(searchActive);
 		const compactRef = useRef(compact);
 		const hoveredRef = useRef<string | null>(null);
+		const hoveredNeighborsRef = useRef<Set<string> | null>(null);
 		const onSelectNodeRef = useRef(onSelectNode);
 		const onBackgroundClickRef = useRef(onBackgroundClick);
 		// Probed once and kept stable: a context that is missing on mount will not
@@ -259,12 +260,15 @@ export const SigmaConstellation = forwardRef<SigmaConstellationHandle, SigmaCons
 					const colors = paletteRef.current;
 					const impact = impactRef.current;
 					const focusDistance = impact?.get(id);
-					const inFocus = !impact || typeof focusDistance === "number";
+					const hovered = hoveredRef.current;
+					const hoverSet = !impact ? hoveredNeighborsRef.current : null;
+					const inHoverNeighborhood = !hoverSet || hoverSet.has(id);
+					const inFocus = (!impact || typeof focusDistance === "number") && inHoverNeighborhood;
 					const isSelected = selectedRef.current === id;
-					const isHovered = hoveredRef.current === id;
+					const isHovered = hovered === id;
 
 					const opacity = !inFocus
-						? 0.16
+						? 0.18
 						: focusDistance === 2
 							? 0.64
 							: node.isIsolated
@@ -276,23 +280,26 @@ export const SigmaConstellation = forwardRef<SigmaConstellationHandle, SigmaCons
 
 					const camera = sigmaRef.current?.getCamera().getState();
 					const scale = camera ? 1 / camera.ratio : 1;
-					const showLabel = shouldDrawConstellationLabel(node, scale, {
-						isSelected,
-						isHovered,
-						isFocusMode: impact !== null,
-						isSearchMatch: searchRef.current && node.highlighted,
-						isCompact: compactRef.current,
-					});
+					const isHoverNeighbor = Boolean(hoverSet && hoverSet.has(id) && !isHovered);
+					const showLabel =
+						isHoverNeighbor ||
+						shouldDrawConstellationLabel(node, scale, {
+							isSelected,
+							isHovered,
+							isFocusMode: impact !== null,
+							isSearchMatch: searchRef.current && node.highlighted,
+							isCompact: compactRef.current,
+						});
 
 					return {
 						...data,
-						size: node.val,
+						size: isHovered ? node.val * 1.18 : node.val,
 						color: withAlpha(baseColor, opacity),
 						label: showLabel ? truncateLabel(node.label || node.id, compactRef.current ? 24 : 36) : null,
 						forceLabel: showLabel,
 						// Small nodes last so they stay on top of, and clickable next to,
 						// their bigger neighbours.
-						zIndex: Math.round(1000 - node.val * 10),
+						zIndex: isHovered ? 2000 : isHoverNeighbor ? 1500 : Math.round(1000 - node.val * 10),
 					};
 				},
 				edgeReducer: (id, data) => {
@@ -300,16 +307,23 @@ export const SigmaConstellation = forwardRef<SigmaConstellationHandle, SigmaCons
 					if (!link) return data;
 					const colors = paletteRef.current;
 					const impact = impactRef.current;
+					const hovered = hoveredRef.current;
+					const src = linkNodeId(link.source);
+					const tgt = linkNodeId(link.target);
 					const inNeighborhood =
-						!impact ||
-						(impact.has(linkNodeId(link.source)) && impact.has(linkNodeId(link.target)));
+						!impact || (impact.has(src) && impact.has(tgt));
+					const touchesHover = Boolean(!impact && hovered && (src === hovered || tgt === hovered));
+					const dimmedByHover = Boolean(!impact && hovered && !touchesHover);
 
 					let color = colors.link;
-					if (!inNeighborhood) color = colors.dimLink;
-					else if (impact) color = edgeColor(link, colors.colors);
-					else if (link.muted) color = colors.dimLink;
+					let size = link.width;
+					if (!inNeighborhood || dimmedByHover) color = colors.dimLink;
+					else if (touchesHover || impact) {
+						color = edgeColor(link, colors.colors);
+						if (touchesHover) size = Math.max(link.width, 1.8);
+					} else if (link.muted) color = colors.dimLink;
 
-					return { ...data, size: link.width, color };
+					return { ...data, size, color };
 				},
 			});
 
@@ -331,10 +345,16 @@ export const SigmaConstellation = forwardRef<SigmaConstellationHandle, SigmaCons
 			sigma.on("doubleClickStage", ({ event }) => event.preventSigmaDefault());
 			sigma.on("enterNode", ({ node }) => {
 				hoveredRef.current = node;
+				const neighbors = new Set<string>([node]);
+				if (graph.hasNode(node)) {
+					for (const n of graph.neighbors(node)) neighbors.add(n);
+				}
+				hoveredNeighborsRef.current = neighbors;
 				sigma.refresh({ skipIndexation: true });
 			});
 			sigma.on("leaveNode", () => {
 				hoveredRef.current = null;
+				hoveredNeighborsRef.current = null;
 				sigma.refresh({ skipIndexation: true });
 			});
 

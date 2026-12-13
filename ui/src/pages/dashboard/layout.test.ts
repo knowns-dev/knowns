@@ -10,8 +10,8 @@ test("a missing or broken saved layout falls back to the default", () => {
 test("a saved layout keeps its order, drops unknown ids and appends new widgets", () => {
 	const saved = { main: ["progress", "gone", "continue", "progress"], side: ["problems"], hidden: ["attention", "nope"] };
 	expect(normalizeLayout(saved)).toEqual({
-		main: ["progress", "continue", "attention"],
-		side: ["problems", "review", "activity"],
+		main: ["progress", "continue", "workers", "attention"],
+		side: ["problems", "review", "goals", "activity"],
 		hidden: ["attention"],
 	});
 });

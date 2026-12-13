@@ -398,13 +398,40 @@ export default function Board({
 		[visibleStatuses, countFor],
 	);
 
+	const handleMoveRef = useRef<(move: KanbanMove) => unknown>(() => {});
+	const nextStatusMap = useMemo(() => {
+		const flow = visibleStatuses.filter((s) => s !== "blocked");
+		const map = new Map<string, string>();
+		for (let i = 0; i < flow.length - 1; i += 1) {
+			const cur = flow[i];
+			const next = flow[i + 1];
+			if (cur && next) map.set(cur, next);
+		}
+		return map;
+	}, [visibleStatuses]);
+
 	const renderCard = useCallback(
 		(card: KanbanCard, { dragging }: { dragging: boolean; person?: KanbanPerson }) => {
 			const task = taskByCardId.get(card.id);
 			if (!task) return null;
-			return <TaskCard task={task} dragging={dragging} showProject={isCrossProject} />;
+			const nextStatus = nextStatusMap.get(card.column);
+			return (
+				<TaskCard
+					task={task}
+					dragging={dragging}
+					showProject={isCrossProject}
+					nextStatusLabel={nextStatus ? columnLabel(nextStatus) : undefined}
+					onQuickAdvance={
+						nextStatus
+							? () => {
+									handleMoveRef.current({ card: card.id, from: card.column, to: nextStatus, index: 0 });
+								}
+							: undefined
+					}
+				/>
+			);
 		},
-		[taskByCardId, isCrossProject],
+		[taskByCardId, isCrossProject, nextStatusMap],
 	);
 
 	// Skeleton cards where the next page lands, a sentinel a little before the end of the column's own
@@ -587,6 +614,7 @@ export default function Board({
 		},
 		[isCrossProject, onChanged, reconcile],
 	);
+	handleMoveRef.current = handleMove;
 
 	const handleAddCard = useCallback(
 		(column: string, title: string) => {
@@ -675,8 +703,8 @@ export default function Board({
 				actions={controlsSlot ? undefined : columnControls}
 				hideHeader={Boolean(controlsSlot)}
 				surface="none"
-				// On phones a column takes most of the screen so a card reads whole; swipe for the next one.
-				columnMinWidth={isMobile ? 288 : 284}
+				// On phones a column takes most of the screen; on laptops 4 columns fit side-by-side cleanly.
+				columnMinWidth={isMobile ? 280 : 244}
 				className="h-full min-h-0 flex-1"
 				aria-label="Task board"
 			/>

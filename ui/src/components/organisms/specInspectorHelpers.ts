@@ -129,6 +129,87 @@ export function parseSpecAcceptanceCriteria(content: string | undefined): SpecAc
 }
 
 /**
+ * Toggles the N-th acceptance criterion checkbox in spec markdown (matching the exact indexing of
+ * `parseSpecAcceptanceCriteria`: prefers the `## Acceptance Criteria` section and skips fenced code blocks).
+ */
+export function toggleSpecAcceptanceCriterion(
+	content: string,
+	targetIndex: number,
+	nextChecked: boolean,
+): string {
+	if (!content || targetIndex < 0) return content;
+
+	const lines = content.split(/\r?\n/);
+	const eol = content.includes("\r\n") ? "\r\n" : "\n";
+	const fenceRe = /^\s*(`{3,}|~{3,})/;
+	const acHeadingRe = /^#{2,3}\s+Acceptance Criteria\s*$/i;
+	const nextSectionRe = /^(?:#{1,2}\s+|---\s*$)/;
+	const itemRe = /^(\s*[-*]\s+\[)([ xX])(\]\s+.+?\s*)$/;
+
+	let acStart = -1;
+	let acEnd = lines.length;
+	let inFence = false;
+	let fenceChar = "";
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i] ?? "";
+		const fm = fenceRe.exec(line);
+		if (fm?.[1]) {
+			const marker = fm[1][0] ?? "";
+			if (!inFence) {
+				inFence = true;
+				fenceChar = marker;
+				continue;
+			}
+			if (marker === fenceChar) {
+				inFence = false;
+				fenceChar = "";
+				continue;
+			}
+		}
+		if (inFence) continue;
+		if (acStart === -1) {
+			if (acHeadingRe.test(line)) acStart = i + 1;
+		} else if (nextSectionRe.test(line)) {
+			acEnd = i;
+			break;
+		}
+	}
+
+	const rangeStart = acStart === -1 ? 0 : acStart;
+	const rangeEnd = acStart === -1 ? lines.length : acEnd;
+
+	let seen = 0;
+	inFence = false;
+	fenceChar = "";
+	for (let i = 0; i < lines.length; i += 1) {
+		const line = lines[i] ?? "";
+		const fm = fenceRe.exec(line);
+		if (fm?.[1]) {
+			const marker = fm[1][0] ?? "";
+			if (!inFence) {
+				inFence = true;
+				fenceChar = marker;
+				continue;
+			}
+			if (marker === fenceChar) {
+				inFence = false;
+				fenceChar = "";
+				continue;
+			}
+		}
+		if (inFence || i < rangeStart || i >= rangeEnd) continue;
+		const match = itemRe.exec(line);
+		if (!match) continue;
+		if (seen === targetIndex) {
+			lines[i] = `${match[1]}${nextChecked ? "x" : " "}${match[3]}`;
+			return lines.join(eol);
+		}
+		seen += 1;
+	}
+	return content;
+}
+
+/**
  * Extracts unique `@decision/<id>` references from spec markdown while preserving appearance order.
  */
 export function extractReferencedDecisions(content: string | undefined): string[] {

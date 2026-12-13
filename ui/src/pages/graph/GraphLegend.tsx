@@ -178,22 +178,58 @@ export function GraphLegend({ data, filters, colors, onToggleFilter }: GraphLege
 	);
 }
 
-/** The colour key over the canvas: which dot is which entity type. Read-only. */
-export function GraphTypeKey({ colors, className }: { colors: GraphColors; className?: string }) {
+/** Interactive colour key over the canvas: click any entity type to toggle its visibility. */
+export function GraphTypeKey({
+	colors,
+	filters,
+	onToggleFilter,
+	className,
+}: {
+	colors: GraphColors;
+	filters?: FilterState;
+	onToggleFilter?: (key: keyof FilterState) => void;
+	className?: string;
+}) {
 	return (
 		<ul
 			aria-label="Entity colours"
 			className={cn(
-				"flex items-center gap-3 rounded-[10px] border border-border/70 bg-background/90 px-3 py-1.5 text-[12px] text-muted-foreground shadow-xs backdrop-blur-sm",
+				"flex items-center gap-1 rounded-full border border-border/80 bg-card/92 px-2 py-1 text-[12px] shadow-[0_2px_8px_rgb(0_0_0/0.06)] backdrop-blur-xs",
 				className,
 			)}
 		>
-			{entityTypeItems(colors).map((item) => (
-				<li key={item.key} className="flex items-center gap-1.5">
-					<span aria-hidden="true" className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
-					{item.label}
-				</li>
-			))}
+			{entityTypeItems(colors).map((item) => {
+				const active = filters ? filters[item.key] : true;
+				if (!onToggleFilter) {
+					return (
+						<li key={item.key} className="flex items-center gap-1.5 px-1.5 py-0.5 text-muted-foreground">
+							<span aria-hidden="true" className="size-2 rounded-full" style={{ backgroundColor: item.color }} />
+							{item.label}
+						</li>
+					);
+				}
+				return (
+					<li key={item.key}>
+						<button
+							type="button"
+							aria-pressed={active}
+							onClick={() => onToggleFilter(item.key)}
+							className={cn(
+								"inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2 py-0.5 transition-[opacity,background-color,color] duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/70",
+								active ? "text-foreground" : "text-muted-foreground/55 line-through",
+								focusRing,
+							)}
+						>
+							<span
+								aria-hidden="true"
+								className={cn("size-2 rounded-full transition-opacity", !active && "opacity-35")}
+								style={{ backgroundColor: item.color }}
+							/>
+							{item.label}
+						</button>
+					</li>
+				);
+			})}
 		</ul>
 	);
 }

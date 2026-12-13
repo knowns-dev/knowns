@@ -37,16 +37,16 @@
 	--accent-foreground: hsl(240 5.9% 10%);
 	--destructive: hsl(0 84.2% 60.2%);
 	--destructive-foreground: hsl(0 0% 98%);
-	--border: hsl(240 5.9% 90%);
-	--input: hsl(240 5.9% 90%);
+	--border: #e6e6e6;
+	--input: #e6e6e6;
 	--ring: hsl(240 5.9% 10%);
-	--sidebar: hsl(0 0% 98%);
+	--sidebar: #f7f7f8;
 	--sidebar-foreground: hsl(240 5.3% 26.1%);
 	--sidebar-primary: hsl(240 5.9% 10%);
 	--sidebar-primary-foreground: hsl(0 0% 98%);
-	--sidebar-accent: hsl(240 4.8% 95.9%);
+	--sidebar-accent: hsl(240 4.8% 93.5%);
 	--sidebar-accent-foreground: hsl(240 5.9% 10%);
-	--sidebar-border: hsl(220 13% 91%);
+	--sidebar-border: #e6e6e6;
 	--sidebar-ring: hsl(217.2 91.2% 59.8%);
 	/* Chart series, in a fixed order: indigo, amber, teal, violet, rose. Checked with the dataviz palette validator (light: white surface, dark: #0A0A0B). */
 	--chart-1: #4F5BD5;
@@ -91,11 +91,11 @@ body {
 }
 
 .dark {
-	--background: hsl(240 10% 3.9%);
+	--background: #0e0e10;
 	--foreground: hsl(0 0% 98%);
-	--card: hsl(240 10% 3.9%);
+	--card: #131316;
 	--card-foreground: hsl(0 0% 98%);
-	--popover: hsl(240 10% 3.9%);
+	--popover: #141417;
 	--popover-foreground: hsl(0 0% 98%);
 	--primary: hsl(0 0% 98%);
 	--primary-foreground: hsl(240 5.9% 10%);
@@ -107,16 +107,16 @@ body {
 	--accent-foreground: hsl(0 0% 98%);
 	--destructive: hsl(0 62.8% 30.6%);
 	--destructive-foreground: hsl(0 0% 98%);
-	--border: hsl(240 3.7% 15.9%);
-	--input: hsl(240 3.7% 15.9%);
+	--border: rgba(255, 255, 255, 0.1);
+	--input: rgba(255, 255, 255, 0.12);
 	--ring: hsl(240 4.9% 83.9%);
-	--sidebar: hsl(240 5.9% 10%);
+	--sidebar: #141416;
 	--sidebar-foreground: hsl(240 4.8% 95.9%);
 	--sidebar-primary: hsl(224.3 76.3% 48%);
 	--sidebar-primary-foreground: hsl(0 0% 100%);
-	--sidebar-accent: hsl(240 3.7% 15.9%);
+	--sidebar-accent: hsl(240 3.7% 16.5%);
 	--sidebar-accent-foreground: hsl(240 4.8% 95.9%);
-	--sidebar-border: hsl(240 3.7% 15.9%);
+	--sidebar-border: rgba(255, 255, 255, 0.09);
 	--sidebar-ring: hsl(217.2 91.2% 59.8%);
 	/* Chart series, in a fixed order: indigo, amber, teal, violet, rose. Checked with the dataviz palette validator (light: white surface, dark: #0A0A0B). */
 	--chart-1: #6B76E8;
@@ -1080,7 +1080,7 @@ body {
 
 /* ===== Analysis Workbench ===== */
 .analysis-workbench {
-  --analysis-canvas: #fafafa;
+  --analysis-canvas: #f5f5f6;
   --analysis-grid: #e4e7ec;
   --analysis-created: #2563eb;
   --analysis-completed: #0f9d7a;
@@ -1101,7 +1101,7 @@ body {
 }
 
 .dark .analysis-workbench {
-  --analysis-canvas: #090a0d;
+  --analysis-canvas: #0e0e10;
   --analysis-grid: #2a2f38;
   --analysis-created: #60a5fa;
   --analysis-completed: #34d399;
@@ -1194,4 +1194,26 @@ body {
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior-y: contain;
+}
+
+/* Smooth compositor-only stage & panel entrance */
+@keyframes kn-stage-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kn-stage-enter {
+  animation: kn-stage-enter var(--kn-dur) var(--kn-ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kn-stage-enter {
+    animation: none;
+  }
 }
