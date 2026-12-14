@@ -79,18 +79,10 @@ const STATUS_LABELS: Record<string, string> = {
 	done: "Done",
 };
 
-function parseTimestampMs(iso: string | undefined): number {
-	if (!iso) return 0;
-	const ms = Date.parse(iso);
-	return Number.isFinite(ms) ? ms : 0;
-}
-
 /**
- * Deterministic ordering for hub projects:
+ * Stable deterministic ordering for hub projects so clicking a project never jumps its row:
  * 1. Pinned projects first (respecting pinnedProjectIds order when supplied)
- * 2. Active project next
- * 3. Most recently used (lastUsed descending)
- * 4. Alphabetical by name
+ * 2. Alphabetical by name (case-insensitive), tie-break by id
  */
 export function sortHubProjects(
 	projects: readonly HubProjectSummary[],
@@ -117,19 +109,17 @@ export function sortHubProjects(
 			return 1;
 		}
 
-		if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-
-		const timeDiff = parseTimestampMs(b.lastUsed) - parseTimestampMs(a.lastUsed);
-		if (timeDiff !== 0) return timeDiff;
-
-		return a.name.localeCompare(b.name);
+		const byName = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+		if (byName !== 0) return byName;
+		return a.id.localeCompare(b.id);
 	});
 }
 
 /**
- * Returns visible (non-hidden) projects for the contextual sidebar.
- * When `showAllProjects` is false, folds to the top `limit` (default 5)
- * pinned + active + most-recently-used projects.
+ * Returns visible (non-hidden) projects for the contextual sidebar in stable order
+ * (pinned first, then alphabetical) so clicking a project never shuffles the list.
+ * When `showAllProjects` is false and the active project sits beyond `limit`, it is
+ * kept visible in the final slot without reordering the earlier items.
  */
 export function selectVisibleSidebarProjects(
 	projects: readonly HubProjectSummary[],
@@ -137,8 +127,13 @@ export function selectVisibleSidebarProjects(
 	limit = DEFAULT_SIDEBAR_PROJECT_LIMIT,
 ): HubProjectSummary[] {
 	const visible = sortHubProjects(projects.filter((project) => !project.hidden));
-	if (showAllProjects) return visible;
-	return visible.slice(0, Math.max(0, limit));
+	const cap = Math.max(0, limit);
+	if (showAllProjects || visible.length <= cap || cap === 0) return showAllProjects ? visible : visible.slice(0, cap);
+	const slice = visible.slice(0, cap);
+	if (slice.some((project) => project.isActive)) return slice;
+	const active = visible.find((project) => project.isActive);
+	if (!active) return slice;
+	return [...slice.slice(0, cap - 1), active];
 }
 
 /**

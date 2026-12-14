@@ -40,6 +40,8 @@ export interface App {
   need(): Storage;
   /** A request that shows runtime or service status came in: the service monitor keeps running. */
   watchServices(): void;
+  /** Debounced background auto-archive sweep for the active project (e.g. after switch/config/0d done). */
+  triggerAutoArchiveSweep?(delayMs?: number): void;
 }
 
 const cache = new WeakMap<Store, Storage>();

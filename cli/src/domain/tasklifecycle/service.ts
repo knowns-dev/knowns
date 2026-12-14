@@ -1352,6 +1352,7 @@ export class Service implements LifecycleCore {
   ): Promise<number> {
     if (items.length === 0) return 0;
     const expected = new Map<string, string>();
+    const orderById = new Map<string, number>();
     for (const item of items) {
       if (blank(item.taskId)) throw new Error("Task ID is required for reorder");
       if (expected.has(item.taskId)) {
@@ -1360,6 +1361,7 @@ export class Service implements LifecycleCore {
       let value = (expectedHashes?.[item.taskId] ?? "").trim();
       if (value === "") value = this.observedTaskHash(item.taskId);
       expected.set(item.taskId, value);
+      orderById.set(item.taskId, item.order);
     }
     interface Mutation {
       id: string;
@@ -1401,12 +1403,10 @@ export class Service implements LifecycleCore {
       for (const candidate of candidates) {
         let after: Task;
         try {
-          const current = await tx.getTask(candidate.id);
-          // Candidate values are rebuilt from the preflight state so a late failure cannot
-          // accidentally persist an unrelated field change.
-          after = cloneTask(current);
-          const item = items.find((i) => i.taskId === candidate.id);
-          if (item) after.order = item.order;
+          // Reuse the already-verified snapshot taken inside this lock transaction (avoids a 3rd disk read per task).
+          after = cloneTask(candidate.before);
+          const nextOrder = orderById.get(candidate.id);
+          if (nextOrder !== undefined) after.order = nextOrder;
           after.updatedAt = wireTime(now);
           await tx.updateTask(after);
         } catch (e) {

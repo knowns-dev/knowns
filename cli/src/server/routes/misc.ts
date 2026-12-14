@@ -1056,6 +1056,7 @@ export function registerWorkspaces(r: Router, app: App): void {
     } catch (e) {
       return respondError(500, errMessage(e));
     }
+    app.triggerAutoArchiveSweep?.(1500);
     app.sse.broadcast({ type: "refresh", data: { reason: "workspace-switch" } });
     const canonical = canonicalPath(projectPath);
     const found = reg.projects.find((p) => p.path === canonical);

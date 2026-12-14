@@ -55,6 +55,11 @@ const COL_MIN = 248;
 const COL_GAP = 12;
 const GAP = 8; // gap between cards in a cell (gap-2)
 const TOUCH_DELAY = 200;
+/** Single-lane columns with more than this many loaded cards render only the visible window + overscan. */
+const VIRTUAL_THRESHOLD = 40;
+const EST_CARD_H = 124;
+const VIRTUAL_GAP = 10;
+const OVERSCAN_PX = 480;
 
 const TONE_DOT: Record<NonNullable<KanbanColumn["tone"]>, string> = {
   neutral: "bg-muted-foreground/60",
@@ -308,6 +313,52 @@ interface CellProps {
   h: CellHandlers;
 }
 
+const EMPTY_CARDS: KanbanCard[] = [];
+
+interface CellCardProps {
+  card: KanbanCard;
+  person: KanbanPerson | undefined;
+  hintId: string;
+  renderCard: RenderCard;
+  h: CellHandlers;
+}
+
+/** Memoised card wrapper so moving the insertion slot in a large column does not re-render unchanged cards. */
+const CellCard = memo(function CellCard({ card, person, hintId, renderCard, h }: CellCardProps) {
+  const label = [card.key, card.title, card.state === "blocked" ? "needs you" : card.state === "failed" ? "failed" : card.state === "busy" ? "working" : "", card.locked ? "locked" : ""]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    // A group, not a button: cards can hold their own controls (footer buttons), and a button may not
+    // contain focusable children. Keyboard focus goes to the stretched button underneath the content; the
+    // pointer goes to the content, handled on the group.
+    <div
+      data-kb-card={card.id}
+      data-kb-flip={card.id}
+      role="group"
+      aria-roledescription="card"
+      aria-label={card.title}
+      onPointerDown={(e) => h.pointerDown(e, card)}
+      onClick={() => h.click(card)}
+      onContextMenu={h.contextMenu}
+      className={cn(
+        "relative rounded-xl select-none [-webkit-touch-callout:none]",
+        "has-[>[data-kb-open]:focus-visible]:outline-solid has-[>[data-kb-open]:focus-visible]:outline-2 has-[>[data-kb-open]:focus-visible]:outline-offset-2 has-[>[data-kb-open]:focus-visible]:outline-ring",
+        card.locked ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
+      )}
+    >
+      <button
+        type="button"
+        data-kb-open={card.id}
+        aria-label={label}
+        aria-describedby={hintId}
+        className="pointer-events-none absolute inset-0 rounded-xl outline-none"
+      />
+      <div className="relative">{renderWith(renderCard, card, person, false)}</div>
+    </div>
+  );
+});
+
 /** One column × lane. Memoised: during a drag only the source and target cells re-render. */
 const Cell = memo(function Cell({
   column,
@@ -328,18 +379,122 @@ const Cell = memo(function Cell({
   renderFooter,
   h,
 }: CellProps) {
+  const cellRef = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const tops = useRef(new Map<string, number>());
+  const heightsRef = useRef(new Map<string, number>());
+  const scrollRafRef = useRef(0);
+  const lastWinScrollRef = useRef({ top: 0, height: 720 });
+  const [winScroll, setWinScroll] = useState({ top: 0, height: 720 });
 
-  /* FLIP: neighbours glide to their new place (layout positions, so scrolling doesn't count as movement). */
+  const visible = useMemo(() => (hiddenId ? cards.filter((c) => c.id !== hiddenId) : cards), [cards, hiddenId]);
+  const shouldVirtualize = lane === ALL && visible.length > VIRTUAL_THRESHOLD;
+
+  useEffect(() => {
+    if (!shouldVirtualize) return;
+    const cellEl = cellRef.current;
+    if (!cellEl) return;
+    const sync = () => {
+      const top = cellEl.scrollTop;
+      const height = cellEl.clientHeight || 720;
+      const prev = lastWinScrollRef.current;
+      if (Math.abs(top - prev.top) >= 48 || Math.abs(height - prev.height) >= 48) {
+        lastWinScrollRef.current = { top, height };
+        setWinScroll({ top, height });
+      }
+    };
+    sync();
+    const onScroll = () => {
+      if (scrollRafRef.current) return;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0;
+        sync();
+      });
+    };
+    cellEl.addEventListener("scroll", onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : null;
+    ro?.observe(cellEl);
+    return () => {
+      cellEl.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
+    };
+  }, [shouldVirtualize]);
+
+  // Compute virtual window [winStart, winEnd] so even a 650-card Done column only mounts ~14–20 cards in DOM.
+  let winStart = 0;
+  let winEnd = visible.length - 1;
+  let topSpacer = 0;
+  let bottomSpacer = 0;
+
+  if (shouldVirtualize && visible.length > 0) {
+    const heights = heightsRef.current;
+    const minVisibleY = Math.max(0, winScroll.top - OVERSCAN_PX);
+    const maxVisibleY = winScroll.top + winScroll.height + OVERSCAN_PX;
+    let y = 0;
+    let foundStart = false;
+    winEnd = visible.length - 1;
+    const offsets = new Float64Array(visible.length);
+    const sizes = new Float64Array(visible.length);
+    for (let i = 0; i < visible.length; i++) {
+      const h = heights.get(visible[i]!.id) ?? EST_CARD_H;
+      offsets[i] = y;
+      sizes[i] = h;
+      const bottom = y + h;
+      if (!foundStart && bottom >= minVisibleY) {
+        winStart = i;
+        foundStart = true;
+      }
+      if (y <= maxVisibleY) {
+        winEnd = i;
+      }
+      y = bottom + VIRTUAL_GAP;
+    }
+    if (!foundStart) {
+      winStart = Math.max(0, visible.length - 1);
+      winEnd = visible.length - 1;
+    }
+    if (slot !== null) {
+      winStart = Math.min(winStart, Math.max(0, slot - 2));
+      winEnd = Math.max(winEnd, Math.min(visible.length - 1, slot + 2));
+    }
+    const totalHeight = y > 0 ? y - VIRTUAL_GAP : 0;
+    if (winStart > 0) {
+      topSpacer = Math.max(0, offsets[winStart]! - VIRTUAL_GAP);
+    }
+    if (winEnd < visible.length - 1) {
+      const endBottom = offsets[winEnd]! + sizes[winEnd]!;
+      bottomSpacer = Math.max(0, totalHeight - endBottom - VIRTUAL_GAP);
+    }
+  }
+
+  /* Measure real rendered card heights + viewport-scoped FLIP for smooth drag displacement. */
   useLayoutEffect(() => {
     const el = list.current;
     if (!el) return;
+    const cellEl = cellRef.current;
+    const scrolls = !!cellEl && cellEl.scrollHeight > cellEl.clientHeight + 2;
+    const viewTop = scrolls ? Math.max(0, cellEl.scrollTop - 220) : 0;
+    const viewBottom = scrolls ? cellEl.scrollTop + cellEl.clientHeight + 220 : Number.POSITIVE_INFINITY;
     const next = new Map<string, number>();
-    for (const item of el.querySelectorAll<HTMLElement>(":scope > [data-kb-flip]")) {
-      if (item.offsetParent === null) continue;
-      const k = item.dataset.kbFlip!;
+    const heights = heightsRef.current;
+    const children = el.children;
+    for (let i = 0; i < children.length; i++) {
+      const item = children[i] as HTMLElement;
+      const cardId = item.dataset.kbCard;
+      if (cardId) {
+        const h = item.offsetHeight;
+        if (h > 0) heights.set(cardId, h);
+      }
+      const k = item.dataset.kbFlip;
+      if (!k) continue;
       const top = item.offsetTop;
+      const bottom = top + item.offsetHeight;
+      if (top > viewBottom) break;
+      if (bottom < viewTop) continue;
       next.set(k, top);
       const before = tops.current.get(k);
       if (!reduced && before !== undefined && before !== top) {
@@ -347,49 +502,23 @@ const Cell = memo(function Cell({
       }
     }
     tops.current = next;
-  });
+  }, [cards, hiddenId, slot, reduced, winStart, winEnd]);
 
-  const visible = hiddenId ? cards.filter((c) => c.id !== hiddenId) : cards;
-  const items: ReactNode[] = visible.map((card) => {
-    const person = card.assignee ? people.get(card.assignee) : undefined;
-    const label = [card.key, card.title, card.state === "blocked" ? "needs you" : card.state === "failed" ? "failed" : card.state === "busy" ? "working" : "", card.locked ? "locked" : ""]
-      .filter(Boolean)
-      .join(", ");
-    return (
-      // A group, not a button: cards can hold their own controls (footer buttons), and a button may not
-      // contain focusable children. Keyboard focus goes to the stretched button underneath the content; the
-      // pointer goes to the content, handled on the group.
-      <div
-        key={card.id}
-        data-kb-card={card.id}
-        data-kb-flip={card.id}
-        role="group"
-        aria-roledescription="card"
-        aria-label={card.title}
-        onPointerDown={(e) => h.pointerDown(e, card)}
-        onClick={() => h.click(card)}
-        onContextMenu={h.contextMenu}
-        className={cn(
-          "relative rounded-xl select-none [-webkit-touch-callout:none]",
-          "has-[>[data-kb-open]:focus-visible]:outline-solid has-[>[data-kb-open]:focus-visible]:outline-2 has-[>[data-kb-open]:focus-visible]:outline-offset-2 has-[>[data-kb-open]:focus-visible]:outline-ring",
-          card.locked ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
-        )}
-      >
-        <button
-          type="button"
-          data-kb-open={card.id}
-          aria-label={label}
-          aria-describedby={hintId}
-          className="pointer-events-none absolute inset-0 rounded-xl outline-none"
-        />
-        <div className="relative">{renderWith(renderCard, card, person, false)}</div>
-      </div>
-    );
-  });
+  const renderedSlice = shouldVirtualize ? visible.slice(winStart, winEnd + 1) : visible;
+  const items: ReactNode[] = renderedSlice.map((card) => (
+    <CellCard
+      key={card.id}
+      card={card}
+      person={card.assignee ? people.get(card.assignee) : undefined}
+      hintId={hintId}
+      renderCard={renderCard}
+      h={h}
+    />
+  ));
   if (slot !== null) {
-    const at = Math.min(slot, items.length);
+    const localAt = Math.max(0, Math.min(slot - winStart, items.length));
     items.splice(
-      at,
+      localAt,
       0,
       slotCard ? (
         <div key="__slot" data-kb-slot data-kb-flip="__slot" tabIndex={-1} className="rounded-xl outline-2 outline-offset-2 outline-ring">
@@ -408,11 +537,17 @@ const Cell = memo(function Cell({
     );
   }
 
+  const isEmpty = visible.length === 0 && slot === null;
+  const hasSlot = slot !== null;
+
   return (
     <div
+      ref={cellRef}
       data-kb-cell
       data-col={column.id}
       data-lane={lane}
+      data-empty={isEmpty ? "" : undefined}
+      data-has-slot={hasSlot ? "" : undefined}
       role="group"
       aria-label={laneLabel ? `${column.title}, ${laneLabel}` : column.title}
       className={cn(
@@ -422,8 +557,16 @@ const Cell = memo(function Cell({
         dimmed && "opacity-50",
       )}
     >
-      <div ref={list} data-kb-list className="relative flex min-h-10 flex-col gap-2">
+      <div
+        ref={list}
+        data-kb-list
+        data-kb-win-start={winStart}
+        data-empty={isEmpty ? "" : undefined}
+        className="relative flex min-h-10 shrink-0 flex-col gap-2"
+      >
+        {topSpacer > 0 && <div aria-hidden style={{ height: topSpacer }} className="shrink-0" />}
         {items}
+        {bottomSpacer > 0 && <div aria-hidden style={{ height: bottomSpacer }} className="shrink-0" />}
       </div>
       {renderFooter?.(column)}
       {addable && <AddCard column={column} onAdd={h.add} />}
@@ -448,12 +591,12 @@ function AddCard({ column, onAdd }: { column: KanbanColumn; onAdd: (column: stri
   };
   if (!open)
     return (
-      <Button ref={opener} variant="ghost" icon={<PlusGlyph />} onClick={() => setOpen(true)} className="mt-2 w-full justify-start! px-2! font-normal">
+      <Button ref={opener} variant="ghost" icon={<PlusGlyph />} onClick={() => setOpen(true)} className="mt-2 w-full shrink-0 justify-start! px-2! font-normal">
         Add card
       </Button>
     );
   return (
-    <div className="mt-2 flex flex-col gap-2 animate-[kn-rise_160ms_var(--kn-ease-out,cubic-bezier(.22,1,.36,1))_both] motion-reduce:animate-none">
+    <div className="mt-2 flex shrink-0 flex-col gap-2 animate-[kn-rise_160ms_var(--kn-ease-out,cubic-bezier(.22,1,.36,1))_both] motion-reduce:animate-none">
       <textarea
         autoFocus
         rows={2}
@@ -641,6 +784,59 @@ export function KanbanBoard({
   const settling = useRef(false);
   const pending = useRef<Pending | null>(null);
   const cleanup = useRef<() => void>(() => {});
+  interface CachedCellGeo {
+    el: HTMLElement;
+    list: HTMLElement;
+    column: string;
+    lane: string;
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    listOffsetInCell: number;
+    mids: number[] | null;
+    cardCount: number;
+    winStart: number;
+  }
+  const dragGeo = useRef<{
+    scrollerLeft: number;
+    scrollerTop: number;
+    winX: number;
+    winY: number;
+    scrollerRect: { left: number; right: number; top: number; bottom: number } | null;
+    cells: CachedCellGeo[];
+    lastX: number;
+    lastY: number;
+    lastCellScrollTop: number;
+    lastCellKey: string;
+  } | null>(null);
+
+  const measureCells = (): CachedCellGeo[] => {
+    const r = root.current;
+    if (!r) return [];
+    const out: CachedCellGeo[] = [];
+    for (const el of r.querySelectorAll<HTMLElement>("[data-kb-cell]")) {
+      const list = el.querySelector<HTMLElement>("[data-kb-list]");
+      if (!list) continue;
+      const cr = el.getBoundingClientRect();
+      const lr = list.getBoundingClientRect();
+      out.push({
+        el,
+        list,
+        column: el.dataset.col!,
+        lane: el.dataset.lane!,
+        left: cr.left,
+        right: cr.right,
+        top: cr.top,
+        bottom: cr.bottom,
+        listOffsetInCell: lr.top - cr.top + el.scrollTop,
+        mids: null,
+        cardCount: -1,
+        winStart: -1,
+      });
+    }
+    return out;
+  };
 
   const blockTouch = useCallback((e: TouchEvent) => {
     if (dragRef.current?.mode === "pointer" || settling.current) e.preventDefault();
@@ -648,6 +844,7 @@ export function KanbanBoard({
 
   const endPointer = () => {
     cancelAnimationFrame(raf.current);
+    dragGeo.current = null;
     cleanup.current();
     cleanup.current = () => {};
     window.removeEventListener("touchmove", blockTouch);
@@ -659,30 +856,105 @@ export function KanbanBoard({
 
   const transformAt = (x: number, y: number, tilt: number) => `translate3d(${x}px, ${y}px, 0) rotate(${tilt}deg)`;
 
-  const hitTest = () => {
+  const findHoveredCell = (x: number, y: number): CachedCellGeo | null => {
+    const s = scroller.current;
+    const sLeft = s?.scrollLeft ?? 0;
+    const sTop = s?.scrollTop ?? 0;
+    const winX = window.scrollX;
+    const winY = window.scrollY;
+    let geo = dragGeo.current;
+    if (!geo) {
+      const sr = s ? s.getBoundingClientRect() : null;
+      geo = {
+        scrollerLeft: sLeft,
+        scrollerTop: sTop,
+        winX,
+        winY,
+        scrollerRect: sr ? { left: sr.left, right: sr.right, top: sr.top, bottom: sr.bottom } : null,
+        cells: measureCells(),
+        lastX: Number.NaN,
+        lastY: Number.NaN,
+        lastCellScrollTop: Number.NaN,
+        lastCellKey: "",
+      };
+      dragGeo.current = geo;
+    } else if (geo.scrollerLeft !== sLeft || geo.scrollerTop !== sTop || geo.winX !== winX || geo.winY !== winY) {
+      const dwx = geo.winX - winX;
+      const dwy = geo.winY - winY;
+      const dx = geo.scrollerLeft - sLeft + dwx;
+      const dy = geo.scrollerTop - sTop + dwy;
+      for (const c of geo.cells) {
+        c.left += dx;
+        c.right += dx;
+        c.top += dy;
+        c.bottom += dy;
+      }
+      if (geo.scrollerRect && (dwx || dwy)) {
+        geo.scrollerRect.left += dwx;
+        geo.scrollerRect.right += dwx;
+        geo.scrollerRect.top += dwy;
+        geo.scrollerRect.bottom += dwy;
+      }
+      geo.scrollerLeft = sLeft;
+      geo.scrollerTop = sTop;
+      geo.winX = winX;
+      geo.winY = winY;
+    }
+    for (const c of geo.cells) {
+      if (x >= c.left && x <= c.right && y >= c.top && y <= c.bottom) return c;
+    }
+    return null;
+  };
+
+  const hitTest = (hovered: CachedCellGeo | null) => {
     const d = dragRef.current;
-    if (!d) return;
+    if (!d || !hovered) return;
     const p = ptr.current;
-    const el = document.elementFromPoint(p.x, p.y)?.closest<HTMLElement>("[data-kb-cell]");
-    if (!el || !root.current?.contains(el)) return; // between cells: keep the last target
-    const column = el.dataset.col!;
-    const lane = el.dataset.lane!;
+    const geo = dragGeo.current;
+    const key = cellKey(hovered.column, hovered.lane);
+    const colScrollTop = hovered.el.scrollTop;
+    if (geo && geo.lastX === p.x && geo.lastY === p.y && geo.lastCellScrollTop === colScrollTop && geo.lastCellKey === key) {
+      return;
+    }
+    if (geo) {
+      geo.lastX = p.x;
+      geo.lastY = p.y;
+      geo.lastCellScrollTop = colScrollTop;
+      geo.lastCellKey = key;
+    }
+    const { column, lane, list } = hovered;
     if (live.current.columns.find((c) => c.id === column)?.locked) {
       if (d.over) setDrag({ ...d, over: null });
       return;
     }
-    const list = el.querySelector<HTMLElement>("[data-kb-list]")!;
-    const slot = list.querySelector<HTMLElement>(":scope > [data-kb-slot]");
-    const top = list.getBoundingClientRect().top;
-    const shift = slot ? slot.offsetHeight + GAP : 0;
-    const mids: number[] = [];
-    for (const item of list.querySelectorAll<HTMLElement>(":scope > [data-kb-card]")) {
-      // Positions as if the slot weren't there, so the target doesn't oscillate.
-      const below = slot && item.offsetTop > slot.offsetTop ? shift : 0;
-      mids.push(top + item.offsetTop - below + item.offsetHeight / 2);
+    // Count currently mounted cards (virtualized window) to detect window shifts or list updates mid-drag.
+    const winStart = Number(list.dataset.kbWinStart ?? "0");
+    const children = list.children;
+    let cardCount = 0;
+    let slotEl: HTMLElement | null = null;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i] as HTMLElement;
+      if (child.dataset.kbSlot !== undefined) slotEl = child;
+      else if (child.dataset.kbCard !== undefined) cardCount++;
     }
-    const center = p.y - p.offY + d.height / 2;
-    const index = slotIndex(mids, center);
+    if (!hovered.mids || hovered.cardCount !== cardCount || hovered.winStart !== winStart) {
+      const shift = slotEl ? slotEl.offsetHeight + GAP : 0;
+      const slotTop = slotEl ? slotEl.offsetTop : Number.POSITIVE_INFINITY;
+      const mids: number[] = [];
+      for (let i = 0; i < children.length; i++) {
+        const item = children[i] as HTMLElement;
+        if (item.dataset.kbCard === undefined) continue;
+        // Positions relative to list top as if the slot weren't there, so the target never oscillates.
+        const below = slotEl && item.offsetTop > slotTop ? shift : 0;
+        mids.push(item.offsetTop - below + item.offsetHeight / 2);
+      }
+      hovered.mids = mids;
+      hovered.cardCount = cardCount;
+      hovered.winStart = winStart;
+    }
+    const listTop = hovered.top + hovered.listOffsetInCell - colScrollTop;
+    const relCenter = p.y - p.offY + d.height / 2 - listTop;
+    const index = winStart + slotIndex(hovered.mids, relCenter);
     const o = d.over;
     if (!o || o.column !== column || o.lane !== lane || o.index !== index) setDrag({ ...d, over: { column, lane, index } });
   };
@@ -699,19 +971,28 @@ export function KanbanBoard({
     p.tilt += (target - p.tilt) * 0.16;
     if (overlay.current) overlay.current.style.transform = transformAt(p.x - p.offX, p.y - p.offY, p.tilt);
 
-    // Edge auto-scroll: the board on both axes, then the page vertically.
+    // Edge auto-scroll: the board horizontally/vertically, the hovered column vertically, then the page.
+    const hovered = findHoveredCell(p.x, p.y);
     const s = scroller.current;
+    let scrolledColY = false;
+    if (hovered && hovered.el.scrollHeight > hovered.el.clientHeight + 2) {
+      const cy = edgeSpeed(p.y, hovered.top, hovered.bottom);
+      if (cy) {
+        hovered.el.scrollTop += cy;
+        scrolledColY = true;
+      }
+    }
     if (s) {
-      const r = s.getBoundingClientRect();
+      const r = dragGeo.current?.scrollerRect ?? s.getBoundingClientRect();
       const sx = edgeSpeed(p.x, r.left, r.right);
-      const sy = edgeSpeed(p.y, r.top, r.bottom);
+      const sy = scrolledColY ? 0 : edgeSpeed(p.y, r.top, r.bottom);
       const canY = s.scrollHeight > s.clientHeight;
       if (sx) s.scrollLeft += sx;
       if (sy && canY) s.scrollTop += sy;
-      const wy = edgeSpeed(p.y, 0, window.innerHeight, 40, 14);
+      const wy = scrolledColY ? 0 : edgeSpeed(p.y, 0, window.innerHeight, 40, 14);
       if (wy && (!canY || !sy)) window.scrollBy(0, wy);
     }
-    hitTest();
+    hitTest(hovered);
     raf.current = requestAnimationFrame(frame);
   };
 
@@ -972,7 +1253,6 @@ export function KanbanBoard({
 
   const dragCard = drag ? cards.find((c) => c.id === drag.id) : undefined;
   const label = ariaLabel ?? (typeof title === "string" ? title : "Board");
-  const empty: KanbanCard[] = [];
 
   return (
     <section
@@ -1047,7 +1327,7 @@ export function KanbanBoard({
                       column={col}
                       lane={lane}
                       laneLabel={name}
-                      cards={cells.get(k) ?? empty}
+                      cards={cells.get(k) ?? EMPTY_CARDS}
                       hiddenId={src ? drag!.id : null}
                       slot={tgt ? drag!.over!.index : null}
                       slotHeight={tgt ? drag!.height : 0}

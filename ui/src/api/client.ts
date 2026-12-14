@@ -345,6 +345,8 @@ export interface TaskCounts {
 	byStatus: Record<string, number>;
 	/** Per assignee under the other filters; "" counts the unassigned. */
 	byAssignee?: Record<string, number>;
+	/** Unique sorted labels across tasks in this lifecycle. */
+	labels?: string[];
 	archived: { total: number; byStatus: Record<string, number> };
 }
 
@@ -523,6 +525,18 @@ export const api = {
 			const text = await res.text();
 			throw new Error(`Failed to reorder tasks: ${text}`);
 		}
+	},
+
+	async runAutoArchive(): Promise<{ archived: number; checked: number }> {
+		const res = await apiFetch(`${API_BASE}/api/tasks/auto-archive`, {
+			method: "POST",
+		});
+		if (!res.ok) {
+			const text = await res.text();
+			throw new Error(text || `Failed to run auto-archive (${res.status})`);
+		}
+		const body = (await res.json()) as { archived?: number; checked?: number };
+		return { archived: body.archived ?? 0, checked: body.checked ?? 0 };
 	},
 
 	async getActivities(options?: { limit?: number; type?: string }): Promise<Activity[]> {

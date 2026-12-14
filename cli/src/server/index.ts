@@ -129,6 +129,8 @@ export class Server {
   private readonly activePtySockets = new Set<Bun.ServerWebSocket<WorkerPtyWsData>>();
   private readonly operations: OperationRegistry;
   private sweepTimer: ReturnType<typeof setTimeout> | undefined;
+  private pendingSweepTimer: ReturnType<typeof setTimeout> | undefined;
+  private sweepRunning = false;
   private stopped = false;
   private readonly app: App;
 
@@ -182,6 +184,7 @@ export class Server {
       operations: this.operations,
       workerRunner: this.workerRunner,
       watchServices: () => this.watchServices(),
+      triggerAutoArchiveSweep: (delayMs?: number) => this.triggerAutoArchiveSweep(delayMs),
       auth: this.auth,
       manager: this.manager,
       registry: this.registry,
@@ -526,8 +529,13 @@ export class Server {
     );
     const statuses = isDesktopMode()
       ? []
-      : ((await lspRuntimeStatuses(this.app, this.lspManager, storage, true)) ??
-        (await collectProjectRuntimeStatuses(store.projectRoot)));
+      : ((await lspRuntimeStatuses(
+          this.app,
+          this.lspManager,
+          storage,
+          true,
+          AbortSignal.timeout(1500),
+        )) ?? (await collectProjectRuntimeStatuses(store.projectRoot)));
     const payload = buildReadiness(storage, buildSearchEnvironment(), {
       lsp: statuses.map((s) => lspStatusFromRuntime(s) as never),
       runtime: loadRuntimeReadiness(process.env),
@@ -689,12 +697,13 @@ export class Server {
     this.serviceMonitor.start();
   }
 
-  /** StartTaskAutoArchiveSweeper: one bounded sweep at start, then hourly. */
-  private startTaskSweeper(): void {
-    const run = async (): Promise<void> => {
-      if (this.stopped) return;
-      const s = this.activeStore();
-      if (!s) return;
+  /** Run one bounded auto-archive sweep on the active store, coalescing overlapping calls. */
+  private async runAutoArchiveSweep(): Promise<void> {
+    if (this.stopped || this.sweepRunning) return;
+    const s = this.activeStore();
+    if (!s) return;
+    this.sweepRunning = true;
+    try {
       const storage = storageFor(s);
       let result: unknown;
       let error = "";
@@ -710,13 +719,33 @@ export class Server {
           data: { error, result: responseToWire(result as never) },
         });
       }
-    };
+    } finally {
+      this.sweepRunning = false;
+    }
+  }
+
+  /** Schedule a debounced background auto-archive sweep (after workspace switch, config edit, or 0d done). */
+  private triggerAutoArchiveSweep(delayMs = 1500): void {
+    if (this.stopped) return;
+    if (this.pendingSweepTimer) clearTimeout(this.pendingSweepTimer);
+    this.pendingSweepTimer = setTimeout(() => {
+      this.pendingSweepTimer = undefined;
+      void this.runAutoArchiveSweep();
+    }, delayMs);
+    this.pendingSweepTimer.unref();
+  }
+
+  /** StartTaskAutoArchiveSweeper: one bounded sweep at start, then hourly. */
+  private startTaskSweeper(): void {
     // The first sweep waits until the server has answered its first requests: listing thousands of
     // Tasks blocks the event loop for a second or two.
     const first = setTimeout(() => {
-      void run().finally(() => {
+      void this.runAutoArchiveSweep().finally(() => {
         if (this.stopped) return;
-        this.sweepTimer = setInterval(() => void run(), TASK_SWEEP_INTERVAL_MS);
+        this.sweepTimer = setInterval(
+          () => void this.runAutoArchiveSweep(),
+          TASK_SWEEP_INTERVAL_MS,
+        );
         this.sweepTimer.unref();
       });
     }, FIRST_SWEEP_DELAY_MS);
@@ -846,6 +875,7 @@ export class Server {
     await step(() => {
       this.serviceMonitor?.stop();
       if (this.sweepTimer) clearInterval(this.sweepTimer);
+      if (this.pendingSweepTimer) clearTimeout(this.pendingSweepTimer);
       if (this.hubWarmupTimer) clearTimeout(this.hubWarmupTimer);
     });
     await step(() => this.unsubStatus?.());
@@ -886,6 +916,15 @@ export class Server {
 
   /** Requests a graceful stop (tests and the init --open path). */
   close(): void {
+    this.stopped = true;
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
+    }
+    if (this.pendingSweepTimer) {
+      clearTimeout(this.pendingSweepTimer);
+      this.pendingSweepTimer = undefined;
+    }
     if (this.hubWarmupTimer) {
       clearTimeout(this.hubWarmupTimer);
       this.hubWarmupTimer = undefined;

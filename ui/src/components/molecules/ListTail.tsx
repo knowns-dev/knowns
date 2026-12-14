@@ -36,7 +36,7 @@ export function ListTail({ hasMore, busy, error, count, onMore, onRetry, skeleto
 	}
 	if (!hasMore) return null;
 	return (
-		<div aria-busy={busy}>
+		<div aria-busy={busy} className="shrink-0">
 			{busy && (
 				<div className="flex flex-col gap-2" aria-hidden="true">
 					{Array.from({ length: skeletonCount }, (_, i) => (

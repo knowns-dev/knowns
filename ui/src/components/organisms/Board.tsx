@@ -30,10 +30,12 @@ import type {
 import {
 	CANONICAL_BOARD_STATUSES,
 	columnLabel,
+	computeMinimalBoardOrders,
 	resolveBoardColumns,
 	toggleBoardColumn,
 } from "./boardHelpers";
 import { TaskCard } from "./TaskCard";
+import { TaskContextMenu, type TaskContextMenuState } from "./TaskContextMenu";
 import { TaskStatusIcon } from "../atoms/TaskStatusIcon";
 
 type Tone = NonNullable<KanbanColumn["tone"]>;
@@ -80,43 +82,45 @@ const BOARD_CANVAS_CLASS = cn(
 	"[&>section>header]:shrink-0 [&>section>header]:pb-2",
 	// Single-lane [data-lane="__all"] height & per-column scroll rules live in index.css
 	// so Tailwind never rewrites "__all" underscores into spaces.
+	// Use O(1) data-empty / data-has-slot attributes instead of :has() so moving a drag slot
+	// across columns with hundreds of cards triggers zero descendant selector scans.
 	"[&_[data-kb-list]]:gap-2.5",
-	"[&_[data-kb-list]:not(:has([data-kb-card],[data-kb-slot]))]:min-h-0",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>[data-kb-list]+div]:mt-0",
+	"[&_[data-kb-list][data-empty]]:min-h-0",
+	"[&_[data-kb-cell][data-empty]>[data-kb-list]+div]:mt-0",
 	"[@media(hover:hover)]:[&_[data-kb-cell]>button]:opacity-0",
-	"[&_[data-kb-cell]:not(:has([data-kb-slot])):hover>button]:opacity-100",
-	"[&_[data-kb-cell]:not(:has([data-kb-slot])):focus-within>button]:opacity-100",
+	"[&_[data-kb-cell]:not([data-has-slot]):hover>button]:opacity-100",
+	"[&_[data-kb-cell]:not([data-has-slot]):focus-within>button]:opacity-100",
 	"[&_[data-kb-cell]>button:focus-visible]:opacity-100",
-	"[&_[data-kb-cell]:has([data-kb-slot])>button]:pointer-events-none",
-	"[&_[data-kb-cell]:has([data-kb-slot])>button]:opacity-0",
+	"[&_[data-kb-cell][data-has-slot]>button]:pointer-events-none",
+	"[&_[data-kb-cell][data-has-slot]>button]:opacity-0",
 	"[&_[data-kb-cell]>button]:transition-[opacity,background-color,border-color,color,box-shadow,scale]",
 	"[&_[data-kb-cell]>button]:duration-(--kn-dur)",
 	"[&_[data-kb-cell]>button]:ease-(--kn-ease-out)",
 	"motion-reduce:[&_[data-kb-cell]>button]:transition-none",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:mt-0",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:h-20",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:justify-center!",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:px-3!",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:gap-1.5",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:rounded-lg",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border-dashed",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:border-[color:color-mix(in_srgb,var(--foreground)_16%,transparent)]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:bg-[color-mix(in_srgb,var(--card)_72%,transparent)]",
-	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:bg-[color-mix(in_srgb,var(--card)_55%,transparent)]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:text-[13px]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:font-medium",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button]:text-muted-foreground",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button_svg]:size-3.5",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:bg-card",
-	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:text-foreground",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:hover]:shadow-[0_1px_2px_rgb(0_0_0/0.05)]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:bg-card",
-	"dark:[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
-	"[&_[data-kb-cell]:not(:has([data-kb-card],[data-kb-slot]))>button:focus-visible]:text-foreground",
+	"[&_[data-kb-cell][data-empty]>button]:mt-0",
+	"[&_[data-kb-cell][data-empty]>button]:h-20",
+	"[&_[data-kb-cell][data-empty]>button]:justify-center!",
+	"[&_[data-kb-cell][data-empty]>button]:px-3!",
+	"[&_[data-kb-cell][data-empty]>button]:gap-1.5",
+	"[&_[data-kb-cell][data-empty]>button]:rounded-lg",
+	"[&_[data-kb-cell][data-empty]>button]:border",
+	"[&_[data-kb-cell][data-empty]>button]:border-dashed",
+	"[&_[data-kb-cell][data-empty]>button]:border-[color:color-mix(in_srgb,var(--foreground)_16%,transparent)]",
+	"[&_[data-kb-cell][data-empty]>button]:bg-[color-mix(in_srgb,var(--card)_72%,transparent)]",
+	"dark:[&_[data-kb-cell][data-empty]>button]:bg-[color-mix(in_srgb,var(--card)_55%,transparent)]",
+	"[&_[data-kb-cell][data-empty]>button]:text-[13px]",
+	"[&_[data-kb-cell][data-empty]>button]:font-medium",
+	"[&_[data-kb-cell][data-empty]>button]:text-muted-foreground",
+	"[&_[data-kb-cell][data-empty]>button_svg]:size-3.5",
+	"[&_[data-kb-cell][data-empty]>button:hover]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
+	"[&_[data-kb-cell][data-empty]>button:hover]:bg-card",
+	"dark:[&_[data-kb-cell][data-empty]>button:hover]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
+	"[&_[data-kb-cell][data-empty]>button:hover]:text-foreground",
+	"[&_[data-kb-cell][data-empty]>button:hover]:shadow-[0_1px_2px_rgb(0_0_0/0.05)]",
+	"[&_[data-kb-cell][data-empty]>button:focus-visible]:border-[color:color-mix(in_srgb,var(--foreground)_28%,transparent)]",
+	"[&_[data-kb-cell][data-empty]>button:focus-visible]:bg-card",
+	"dark:[&_[data-kb-cell][data-empty]>button:focus-visible]:bg-[color-mix(in_srgb,var(--muted)_42%,var(--card))]",
+	"[&_[data-kb-cell][data-empty]>button:focus-visible]:text-foreground",
 );
 
 /** Cards a column asks for per page; the next page loads as its scroll nears the end. */
@@ -162,6 +166,7 @@ export default function Board({
 	const isMobile = useIsMobile();
 	const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
 	const [groupBy, setGroupBy] = useState<"status" | "assignee">("status");
+	const [contextMenu, setContextMenu] = useState<TaskContextMenuState | null>(null);
 	const isPagedCrossProject = crossProjectQuery !== undefined;
 	const isLegacyCrossProject = !isPagedCrossProject && crossProjectTasks !== undefined;
 	const isCrossProject = isPagedCrossProject || isLegacyCrossProject;
@@ -410,6 +415,14 @@ export default function Board({
 		return map;
 	}, [visibleStatuses]);
 
+	const nextStatusMapRef = useRef(nextStatusMap);
+	nextStatusMapRef.current = nextStatusMap;
+	const handleQuickAdvance = useCallback((taskId: string, fromStatus: string) => {
+		const nextStatus = nextStatusMapRef.current.get(fromStatus);
+		if (!nextStatus) return;
+		handleMoveRef.current({ card: taskId, from: fromStatus, to: nextStatus, index: 0 });
+	}, []);
+
 	const renderCard = useCallback(
 		(card: KanbanCard, { dragging }: { dragging: boolean; person?: KanbanPerson }) => {
 			const task = taskByCardId.get(card.id);
@@ -421,17 +434,11 @@ export default function Board({
 					dragging={dragging}
 					showProject={isCrossProject}
 					nextStatusLabel={nextStatus ? columnLabel(nextStatus) : undefined}
-					onQuickAdvance={
-						nextStatus
-							? () => {
-									handleMoveRef.current({ card: card.id, from: card.column, to: nextStatus, index: 0 });
-								}
-							: undefined
-					}
+					onQuickAdvance={nextStatus ? handleQuickAdvance : undefined}
 				/>
 			);
 		},
-		[taskByCardId, isCrossProject, nextStatusMap],
+		[taskByCardId, isCrossProject, nextStatusMap, handleQuickAdvance],
 	);
 
 	// Skeleton cards where the next page lands, a sentinel a little before the end of the column's own
@@ -592,18 +599,46 @@ export default function Board({
 			const at = Math.max(0, Math.min(move.index, target.length));
 			const placed = { ...moved, status: move.to as TaskStatus };
 			target.splice(at, 0, placed);
-			// Orders go to the loaded cards only; unloaded ones sort after them by their own order.
-			const orders = target.map((task, order) => ({ id: task.id, order }));
-			feedsRef.current.place({ ...placed, order: at }, move.to, at);
+			// Minimal sparse ordering: common drops write 1 task instead of rewriting 20–600 files.
+			const orders = computeMinimalBoardOrders(target, at);
+			const movedOrderEntry = orders.find((entry) => entry.id === moved.id);
+			const movedOrder = movedOrderEntry ? movedOrderEntry.order : placed.order;
+			feedsRef.current.place({ ...placed, ...(movedOrder !== undefined ? { order: movedOrder } : {}) }, move.to, at);
+			const otherOrders = orders.filter((entry) => entry.id !== moved.id);
+			if (otherOrders.length > 0) {
+				const byId = new Map(target.map((task) => [task.id, task]));
+				for (const entry of otherOrders) {
+					const neighbor = byId.get(entry.id);
+					if (neighbor) feedsRef.current.patch({ ...neighbor, order: entry.order });
+				}
+			}
 			void (async () => {
 				try {
-					if (move.from !== move.to) {
-						await api.updateTask(moved.id, { status: move.to as TaskStatus });
-						toast.success("Status updated", {
-							description: `${moved.id} moved to ${columnLabel(move.to)}`,
-						});
+					const statusChanged = move.from !== move.to;
+					if (otherOrders.length === 0) {
+						// Fast path: 1 single PUT updates status + order atomically with zero full-board SSE reload.
+						const patch: Partial<Task> = {};
+						if (statusChanged) patch.status = move.to as TaskStatus;
+						if (movedOrderEntry) patch.order = movedOrderEntry.order;
+						if (Object.keys(patch).length > 0) {
+							await api.updateTask(moved.id, patch);
+						}
+						if (statusChanged) {
+							toast.success("Status updated", {
+								description: `${moved.id} moved to ${columnLabel(move.to)}`,
+							});
+						}
+					} else {
+						if (statusChanged) {
+							await api.updateTask(moved.id, { status: move.to as TaskStatus });
+							toast.success("Status updated", {
+								description: `${moved.id} moved to ${columnLabel(move.to)}`,
+							});
+						}
+						if (orders.length > 0) {
+							await api.reorderTasks(orders);
+						}
 					}
-					await api.reorderTasks(orders);
 				} catch (err) {
 					toast.error("Failed to update", {
 						description: err instanceof Error ? err.message : String(err),
@@ -680,8 +715,25 @@ export default function Board({
 		</>
 	);
 
+	const handleBoardContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+		const cardEl = (e.target as HTMLElement).closest<HTMLElement>("[data-kb-card]");
+		const cardId = cardEl?.dataset.kbCard;
+		if (!cardId) return;
+		const task = taskByCardIdRef.current.get(cardId);
+		if (!task) return;
+		e.preventDefault();
+		setContextMenu({ task, x: e.clientX, y: e.clientY });
+	}, []);
+
+	const assigneeList = useMemo(() => {
+		const by = isCrossProject ? (crossProjectCounts?.byAssignee ?? {}) : (counts?.byAssignee ?? {});
+		const fromCounts = Object.keys(by).filter(Boolean);
+		if (fromCounts.length > 0) return fromCounts;
+		return people.map((p) => p.id);
+	}, [isCrossProject, crossProjectCounts?.byAssignee, counts?.byAssignee, people]);
+
 	return (
-		<div data-board-canvas className={BOARD_CANVAS_CLASS}>
+		<div data-board-canvas className={BOARD_CANVAS_CLASS} onContextMenu={handleBoardContextMenu}>
 			{controlsSlot && createPortal(boardToolbarControls, controlsSlot)}
 			<KanbanBoard
 				columns={columns}
@@ -707,6 +759,20 @@ export default function Board({
 				columnMinWidth={isMobile ? 280 : 244}
 				className="h-full min-h-0 flex-1"
 				aria-label="Task board"
+			/>
+			<TaskContextMenu
+				state={contextMenu}
+				onClose={() => setContextMenu(null)}
+				statuses={allStatuses}
+				assignees={assigneeList}
+				onOpen={onTaskClick}
+				onChangeStatus={(task, nextStatus) => {
+					const cardId = isCrossProject && "projectId" in task ? crossProjectCardId(task) : task.id;
+					handleMoveRef.current({ card: cardId, from: task.status, to: nextStatus, index: 0 });
+				}}
+				onPatched={isCrossProject ? undefined : (updated) => feedsRef.current.patch(updated)}
+				onRemoved={isCrossProject ? undefined : (taskId) => feedsRef.current.remove(taskId)}
+				onMutated={reconcile}
 			/>
 		</div>
 	);

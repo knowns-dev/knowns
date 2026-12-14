@@ -399,6 +399,7 @@ export function DataTable<T>({
                 return (
                   <tr
                     key={rid}
+                    data-row-id={rid}
                     aria-rowindex={virtual ? rowIndexBase + i + 2 : undefined}
                     aria-selected={selectable ? sel : undefined}
                     onClick={onRowClick ? () => onRowClick(row) : undefined}

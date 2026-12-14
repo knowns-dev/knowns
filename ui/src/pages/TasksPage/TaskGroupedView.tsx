@@ -13,6 +13,7 @@ import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
 import { getStatusLabel } from "@/ui/utils/colors";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
+import { TaskContextMenu, type TaskContextMenuState } from "@/ui/components/organisms/TaskContextMenu";
 import type { HubTask, HubTaskCountsResponse, TaskFilters } from "@/ui/api/client";
 import { assigneeLabel, UNASSIGNED } from "./assignees";
 
@@ -77,7 +78,8 @@ export function TaskGroupedView({
 		[filters, parentFilter],
 	);
 	// Counts ignore the status filter (the server does), so group headers stay honest.
-	const { counts } = useTaskCounts(baseFilters, !isCrossProject);
+	const { counts, refresh: refreshCounts } = useTaskCounts(baseFilters, !isCrossProject);
+	const [contextMenu, setContextMenu] = useState<TaskContextMenuState | null>(null);
 
 	const filteredCrossTasks = useMemo<HubTask[]>(() => {
 		if (!isLegacyCrossProject || !crossProjectTasks) return [];
@@ -243,6 +245,29 @@ export function TaskGroupedView({
 	// Parents to filter by: those among the Tasks loaded so far that have subtasks.
 	const parentTasks = allItems.filter((t) => t.subtasks && t.subtasks.length > 0);
 	const byId = useMemo(() => new Map(allItems.map((t) => [t.id, t])), [allItems]);
+	const byRowKey = useMemo(
+		() =>
+			new Map<string, Task | HubTask>(
+				allItems.map((t) => ["projectId" in t && t.projectId ? `${t.projectId}::${t.id}` : t.id, t]),
+			),
+		[allItems],
+	);
+	const assigneeList = useMemo(() => {
+		const by = isCrossProject ? (crossProjectCounts?.byAssignee ?? {}) : (counts?.byAssignee ?? {});
+		return Object.keys(by).filter(Boolean);
+	}, [isCrossProject, crossProjectCounts?.byAssignee, counts?.byAssignee]);
+	const handleGroupedContextMenu = useCallback(
+		(e: React.MouseEvent<HTMLDivElement>) => {
+			const rowEl = (e.target as HTMLElement).closest<HTMLElement>("[data-task-context-id]");
+			const rowKey = rowEl?.dataset.taskContextId;
+			if (!rowKey) return;
+			const task = byRowKey.get(rowKey);
+			if (!task) return;
+			e.preventDefault();
+			setContextMenu({ task, x: e.clientX, y: e.clientY });
+		},
+		[byRowKey],
+	);
 
 	const groupByOptions = useMemo(
 		() => [
@@ -308,7 +333,7 @@ export function TaskGroupedView({
 					className="flex-1"
 				/>
 			)}
-			<div className="flex-1 min-h-0 overflow-y-auto">
+			<div className="flex-1 min-h-0 overflow-y-auto" onContextMenu={handleGroupedContextMenu}>
 				<div className="space-y-8 pr-4">
 					{isLegacyCrossProject ? (
 						crossProjectLoading && filteredCrossTasks.length === 0 ? (
@@ -333,7 +358,7 @@ export function TaskGroupedView({
 											const parentTask = task.parent ? byId.get(task.parent) : null;
 											const text = task.description ?? task.descriptionPreview;
 											return (
-												<div key={rowKey} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
+												<div key={rowKey} data-task-context-id={rowKey} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
 													<div className="flex items-start gap-3">
 														<div className="flex-1 min-w-0">
 															<div className="flex items-center gap-2 mb-1 flex-wrap">
@@ -414,7 +439,7 @@ export function TaskGroupedView({
 										const parentTask = task.parent ? byId.get(task.parent) : null;
 										const text = task.description ?? task.descriptionPreview;
 										return (
-											<div key={rowKey} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
+											<div key={rowKey} data-task-context-id={rowKey} className="py-2.5 px-2 -mx-2 rounded-md transition-colors duration-(--kn-dur-fast) ease-(--kn-ease-out) hover:bg-muted/50">
 												<div className="flex items-start gap-3">
 													<div className="flex-1 min-w-0">
 														<div className="flex items-center gap-2 mb-1 flex-wrap">
@@ -501,6 +526,22 @@ export function TaskGroupedView({
 					)}
 				</div>
 			</div>
+			<TaskContextMenu
+				state={contextMenu}
+				onClose={() => setContextMenu(null)}
+				statuses={availableStatuses}
+				assignees={assigneeList}
+				onOpen={onTaskClick}
+				onPatched={isCrossProject ? undefined : (updated) => feeds.patch(updated)}
+				onRemoved={isCrossProject ? undefined : (taskId) => feeds.remove(taskId)}
+				onMutated={() => {
+					if (isPagedCrossProject) hubFeeds.refresh();
+					else if (!isCrossProject) {
+						feeds.refresh();
+						refreshCounts();
+					}
+				}}
+			/>
 		</div>
 	);
 }
