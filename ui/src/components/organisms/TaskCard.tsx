@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ArrowRight, CornerDownRight, ListChecks, User } from "lucide-react";
 import { TaskStatusIcon } from "@/ui/components/atoms/TaskStatusIcon";
 import { Avatar as KnAvatar } from "@/ui/components/ui/knowns/avatar";
@@ -19,7 +20,7 @@ interface TaskCardProps {
 	now?: number;
 	showProject?: boolean;
 	nextStatusLabel?: string;
-	onQuickAdvance?: () => void;
+	onQuickAdvance?: (taskId: string, fromStatus: string) => void;
 }
 
 function PriorityPill({ priority }: { priority: string }) {
@@ -56,7 +57,7 @@ function PriorityPill({ priority }: { priority: string }) {
  * - Bold 2-line title with crisp vertical rhythm
  * - Compact footer: live worker / checklist progress on left, quick-advance arrow + circular avatar on right
  */
-export function TaskCard({
+export const TaskCard = memo(function TaskCard({
 	task,
 	dragging = false,
 	showProject = false,
@@ -192,7 +193,7 @@ export function TaskCard({
 							onPointerDown={(e) => e.stopPropagation()}
 							onClick={(e) => {
 								e.stopPropagation();
-								onQuickAdvance();
+								onQuickAdvance(task.id, task.status);
 							}}
 							className={cn(
 								"grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground",
@@ -244,4 +245,4 @@ export function TaskCard({
 			</div>
 		</div>
 	);
-}
+});

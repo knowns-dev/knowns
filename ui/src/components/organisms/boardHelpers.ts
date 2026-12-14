@@ -211,3 +211,125 @@ export function formatRelativeCardTime(
 		day: "numeric",
 	}).format(date);
 }
+
+const BOARD_ORDER_STEP = 100;
+
+export interface BoardOrderUpdate {
+	id: string;
+	order: number;
+}
+
+/**
+ * Computes the minimal set of integer `order` writes needed to place `target[at]` at index `at`
+ * inside a column sorted by `sort=board` (defined `order` ASC first, then unordered).
+ *
+ * Unlike dense `0..N` renumbering (which rewrites 20–600+ task files on every drop into a large
+ * Done column), this assigns sparse integer positions (spacing 100, signed ints allowed) so common
+ * drops at top, bottom, or between spaced cards write ONLY 1 task file. When colliding with dense
+ * legacy neighbors (e.g., `0, 1, 2`), it expands minimally instead of rewriting the whole column.
+ */
+export function computeMinimalBoardOrders(
+	target: ReadonlyArray<Pick<Task, "id" | "order">>,
+	at: number,
+): BoardOrderUpdate[] {
+	if (target.length === 0 || at < 0 || at >= target.length) return [];
+	const moved = target[at]!;
+	if (target.length === 1) {
+		return moved.order !== undefined ? [] : [{ id: moved.id, order: 0 }];
+	}
+
+	const prev = at > 0 ? target[at - 1] : undefined;
+	const next = at < target.length - 1 ? target[at + 1] : undefined;
+	const prevOrder = prev?.order;
+	const nextOrder = next?.order;
+
+	// Case 1: Dropped at top of column (index 0) — always 1 write!
+	if (!prev) {
+		const desired = nextOrder !== undefined ? nextOrder - BOARD_ORDER_STEP : 0;
+		return moved.order === desired ? [] : [{ id: moved.id, order: desired }];
+	}
+
+	// Case 2: Dropped after an ordered card, either at the end or before an unordered card — 1 write!
+	if (prevOrder !== undefined && nextOrder === undefined) {
+		const desired = prevOrder + BOARD_ORDER_STEP;
+		return moved.order === desired ? [] : [{ id: moved.id, order: desired }];
+	}
+
+	// Case 3: Dropped between two ordered cards
+	if (prevOrder !== undefined && nextOrder !== undefined) {
+		if (nextOrder - prevOrder > 1) {
+			const desired = prevOrder + Math.floor((nextOrder - prevOrder) / 2);
+			return moved.order === desired ? [] : [{ id: moved.id, order: desired }];
+		}
+
+		// Dense collision (e.g. prev=0, next=1): prefer shifting the shorter side into free space.
+		let lo = at;
+		let hi = at;
+		while (true) {
+			const leftBound = lo > 0 ? target[lo - 1]?.order : undefined;
+			const rightBound = hi < target.length - 1 ? target[hi + 1]?.order : undefined;
+			const count = hi - lo + 1;
+
+			if (lo === 0 && rightBound !== undefined) {
+				const out: BoardOrderUpdate[] = [];
+				for (let i = 0; i <= hi; i++) {
+					const desired = rightBound - (hi - i + 1) * BOARD_ORDER_STEP;
+					const t = target[i]!;
+					if (t.order !== desired) out.push({ id: t.id, order: desired });
+				}
+				return out;
+			}
+			if (leftBound !== undefined && rightBound === undefined) {
+				const out: BoardOrderUpdate[] = [];
+				for (let i = lo; i <= hi; i++) {
+					const desired = leftBound + (i - lo + 1) * BOARD_ORDER_STEP;
+					const t = target[i]!;
+					if (t.order !== desired) out.push({ id: t.id, order: desired });
+				}
+				return out;
+			}
+			if (leftBound !== undefined && rightBound !== undefined && rightBound - leftBound > count) {
+				const span = rightBound - leftBound;
+				const out: BoardOrderUpdate[] = [];
+				for (let i = lo; i <= hi; i++) {
+					const desired = leftBound + Math.round(((i - lo + 1) * span) / (count + 1));
+					const t = target[i]!;
+					if (t.order !== desired) out.push({ id: t.id, order: desired });
+				}
+				return out;
+			}
+			if (lo === 0 && rightBound === undefined) {
+				const out: BoardOrderUpdate[] = [];
+				for (let i = 0; i <= hi; i++) {
+					const desired = i * BOARD_ORDER_STEP;
+					const t = target[i]!;
+					if (t.order !== desired) out.push({ id: t.id, order: desired });
+				}
+				return out;
+			}
+			const canLeft = lo > 0;
+			const canRight = hi < target.length - 1 && target[hi + 1]?.order !== undefined;
+			if (canLeft && (!canRight || lo <= target.length - 1 - hi)) lo--;
+			else if (canRight) hi++;
+			else if (canLeft) lo--;
+			else break;
+		}
+	}
+
+	// Case 4: Dropped after unordered cards (`prevOrder === undefined`).
+	// In `sort=board`, ordered cards always sort before unordered cards, so assign sparse orders only
+	// to the contiguous unordered prefix up to `at`, leaving all subsequent unordered cards untouched.
+	let base = 0;
+	let firstUnordered = 0;
+	while (firstUnordered < at && target[firstUnordered]?.order !== undefined) {
+		base = (target[firstUnordered]!.order as number) + BOARD_ORDER_STEP;
+		firstUnordered++;
+	}
+	const out: BoardOrderUpdate[] = [];
+	for (let i = firstUnordered; i <= at; i++) {
+		const desired = base + (i - firstUnordered) * BOARD_ORDER_STEP;
+		const t = target[i]!;
+		if (t.order !== desired) out.push({ id: t.id, order: desired });
+	}
+	return out;
+}

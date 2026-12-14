@@ -79,9 +79,14 @@ export function wip(count: number, limit?: number): { label: string; over: boole
 
 /** Insertion index for pointer `y` given the vertical midpoints of the other cards (top to bottom). */
 export function slotIndex(mids: number[], y: number): number {
-  let i = 0;
-  while (i < mids.length && mids[i] < y) i++;
-  return i;
+  let lo = 0;
+  let hi = mids.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (mids[mid] < y) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /**

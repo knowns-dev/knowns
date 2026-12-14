@@ -20,6 +20,7 @@ import { useTaskColumns } from "@/ui/hooks/useTaskColumns";
 import { useTaskCounts } from "@/ui/hooks/useTaskCounts";
 import type { HubTask, HubTaskCountsResponse, TaskFilters } from "@/ui/api/client";
 import { sortCrossProjectTasks } from "@/ui/components/organisms/specInspectorHelpers";
+import { TaskContextMenu, type TaskContextMenuState } from "@/ui/components/organisms/TaskContextMenu";
 import { TaskLifecycleBadge } from "@/ui/components/molecules/TaskLifecycleBadge";
 import { useConfig } from "@/ui/contexts/ConfigContext";
 import { cn } from "@/ui/lib/utils";
@@ -197,7 +198,8 @@ export function TaskListView({
 		enabled: isPagedCrossProject,
 		refreshTrigger: crossProjectRefreshTrigger,
 	});
-	const { counts } = useTaskCounts(baseFilters, !isCrossProject);
+	const { counts, refresh: refreshCounts } = useTaskCounts(baseFilters, !isCrossProject);
+	const [contextMenu, setContextMenu] = useState<TaskContextMenuState | null>(null);
 
 	const filteredSortedCrossTasks = useMemo<HubTask[]>(() => {
 		if (!isLegacyCrossProject || !crossProjectTasks) return [];
@@ -454,6 +456,30 @@ export function TaskListView({
 		(t: Task & { projectId?: string }) => (isCrossProject && t.projectId ? `${t.projectId}::${t.id}` : t.id),
 		[isCrossProject],
 	);
+	const rowById = useMemo(() => {
+		const list: Array<Task | HubTask> = isLegacyCrossProject
+			? filteredSortedCrossTasks
+			: isPagedCrossProject
+				? hubFeeds.all
+				: feeds.all;
+		return new Map<string, Task | HubTask>(list.map((t) => [getRowId(t), t]));
+	}, [isLegacyCrossProject, filteredSortedCrossTasks, isPagedCrossProject, hubFeeds.all, feeds.all, getRowId]);
+	const assigneeList = useMemo(() => {
+		const by = isCrossProject ? (crossProjectCounts?.byAssignee ?? {}) : (counts?.byAssignee ?? {});
+		return Object.keys(by).filter(Boolean);
+	}, [isCrossProject, crossProjectCounts?.byAssignee, counts?.byAssignee]);
+	const handleListContextMenu = useCallback(
+		(e: React.MouseEvent<HTMLDivElement>) => {
+			const rowEl = (e.target as HTMLElement).closest<HTMLElement>("tr[data-row-id]");
+			const rowId = rowEl?.dataset.rowId;
+			if (!rowId) return;
+			const task = rowById.get(rowId);
+			if (!task) return;
+			e.preventDefault();
+			setContextMenu({ task, x: e.clientX, y: e.clientY });
+		},
+		[rowById],
+	);
 	const empty = (
 		<span>
 			{Object.keys(filters).length > 0
@@ -542,6 +568,7 @@ export function TaskListView({
 
 			<div
 				className="min-h-0 flex-1 overflow-auto"
+				onContextMenu={handleListContextMenu}
 				aria-busy={
 					isLegacyCrossProject
 						? crossProjectLoading
@@ -702,6 +729,22 @@ export function TaskListView({
 					</div>
 				)}
 			</div>
+			<TaskContextMenu
+				state={contextMenu}
+				onClose={() => setContextMenu(null)}
+				statuses={statuses}
+				assignees={assigneeList}
+				onOpen={onTaskClick}
+				onPatched={isCrossProject ? undefined : (updated) => feeds.patch(updated)}
+				onRemoved={isCrossProject ? undefined : (taskId) => feeds.remove(taskId)}
+				onMutated={() => {
+					if (isPagedCrossProject) hubFeeds.refresh();
+					else if (!isCrossProject) {
+						feeds.refresh();
+						refreshCounts();
+					}
+				}}
+			/>
 		</div>
 	);
 }

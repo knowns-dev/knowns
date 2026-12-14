@@ -303,6 +303,8 @@ export interface TaskCounts {
 export interface TaskCountsResult extends TaskCounts {
   /** Tasks of the lifecycle by assignee ("" is unassigned), under every filter but assignee and status. */
   byAssignee: Record<string, number>;
+  /** Sorted unique non-empty labels across tasks of the lifecycle (under every filter but label and status). */
+  labels: string[];
   /** The archived tasks that pass the filters. */
   archived: TaskCounts;
 }
@@ -432,6 +434,7 @@ export class TaskIndex {
     this.load("all");
     const { status: _status, ...rest } = query;
     const { assignee: _a, unassigned: _u, ...restNoAssignee } = rest;
+    const { label: _l, ...restNoLabel } = rest;
     const key = `${this.active.version}:${this.archived.version}:${lifecycle}:${JSON.stringify(rest)}`;
     let memo = this.countsMemo.get(key);
     if (!memo) {
@@ -440,6 +443,7 @@ export class TaskIndex {
       const inLifecycle = this.tasksOf(sourceOf(lifecycle));
       const byStatus: Record<string, number> = {};
       const byAssignee: Record<string, number> = {};
+      const labelSet = new Set<string>();
       let total = 0;
       for (const t of inLifecycle) {
         if (lp && !lp(t)) continue;
@@ -451,6 +455,12 @@ export class TaskIndex {
           const a = goTrimSpace(t.assignee ?? "");
           byAssignee[a] = (byAssignee[a] ?? 0) + 1;
         }
+        if (t.labels && t.labels.length > 0 && matchesList(t, restNoLabel)) {
+          for (const raw of t.labels) {
+            const trimmed = goTrimSpace(raw);
+            if (trimmed) labelSet.add(trimmed);
+          }
+        }
       }
       const arch: TaskCounts = { total: 0, byStatus: {} };
       for (const t of this.archived.items ?? []) {
@@ -458,7 +468,8 @@ export class TaskIndex {
         arch.total++;
         arch.byStatus[t.status] = (arch.byStatus[t.status] ?? 0) + 1;
       }
-      memo = { total, byStatus, byAssignee, archived: arch };
+      const labels = [...labelSet].sort((a, b) => a.localeCompare(b));
+      memo = { total, byStatus, byAssignee, labels, archived: arch };
       this.countsMemo.set(key, memo);
     }
     return memo;

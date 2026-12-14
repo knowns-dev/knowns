@@ -85,28 +85,45 @@ describe("hubHelpers project folding and ordering", () => {
 		makeProject({ id: "p-hidden-2", name: "Archived Sandbox", hidden: true, lastUsed: "2026-12-07T11:00:00Z" }),
 	];
 
-	it("folds visible projects to top 5 with pinned first, then active, then most recent, excluding hidden", () => {
+	it("folds visible projects to top 5 in stable pinned-then-alphabetical order, excluding hidden", () => {
 		const topFive = selectVisibleSidebarProjects(sampleProjects, false);
 		expect(topFive.map((p) => p.id)).toEqual([
 			"p-pin-1",
 			"p-pin-2",
 			"p-active",
+			"p-old",
 			"p-recent-1",
-			"p-recent-2",
 		]);
 		expect(topFive.some((p) => p.hidden)).toBe(false);
 	});
 
-	it("reveals all visible projects when showAllProjects is true while still excluding hidden", () => {
+	it("keeps an active project beyond the fold limit visible without shuffling earlier items", () => {
+		const folded = selectVisibleSidebarProjects(
+			sampleProjects.map((p) => ({
+				...p,
+				isActive: p.id === "p-recent-3",
+			})),
+			false,
+		);
+		expect(folded.map((p) => p.id)).toEqual([
+			"p-pin-1",
+			"p-pin-2",
+			"p-active",
+			"p-old",
+			"p-recent-3",
+		]);
+	});
+
+	it("reveals all visible projects when showAllProjects is true in stable order while excluding hidden", () => {
 		const allVisible = selectVisibleSidebarProjects(sampleProjects, true);
 		expect(allVisible.map((p) => p.id)).toEqual([
 			"p-pin-1",
 			"p-pin-2",
 			"p-active",
-			"p-recent-1",
-			"p-recent-2",
-			"p-recent-3",
 			"p-old",
+			"p-recent-1",
+			"p-recent-3",
+			"p-recent-2",
 		]);
 	});
 
@@ -190,16 +207,16 @@ describe("hubHelpers optimistic summary updates", () => {
 		expect(afterUnpin.projects.find((p) => p.id === "c")?.pinned).toBe(false);
 	});
 
-	it("marks switched project as active optimistically", () => {
+	it("marks switched project as active optimistically without reordering projects", () => {
 		const base = makeSummary([
 			makeProject({ id: "a", name: "Alpha", isActive: true }),
 			makeProject({ id: "b", name: "Beta", isActive: false }),
 		]);
 		const switched = applyActiveProjectToSummary(base, "b");
 		expect(switched.activeProjectId).toBe("b");
-		expect(switched.projects[0]?.id).toBe("b");
-		expect(switched.projects[0]?.isActive).toBe(true);
-		expect(switched.projects.find((p) => p.id === "a")?.isActive).toBe(false);
+		expect(switched.projects.map((p) => p.id)).toEqual(["a", "b"]);
+		expect(switched.projects[1]?.isActive).toBe(true);
+		expect(switched.projects[0]?.isActive).toBe(false);
 	});
 });
 

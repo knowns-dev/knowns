@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
 	CANONICAL_BOARD_STATUSES,
 	columnLabel,
+	computeMinimalBoardOrders,
 	filterCardLabels,
 	formatRelativeCardTime,
 	formatSpecSlug,
@@ -151,5 +152,67 @@ describe("Board card label filtering and context resolution", () => {
 		expect(formatRelativeCardTime(new Date(now - 2 * 3_600_000), now)).toBe("2h ago");
 		expect(formatRelativeCardTime(new Date(now - 5 * 86_400_000), now)).toBe("5d ago");
 		expect(formatRelativeCardTime(undefined, now)).toBe("");
+	});
+});
+
+describe("computeMinimalBoardOrders", () => {
+	test("dropping at top of a 600-card dense done column writes ONLY 1 task", () => {
+		const dense = Array.from({ length: 600 }, (_, i) => ({ id: `D-${i}`, order: i }));
+		const target = [{ id: "MOVED", order: undefined }, ...dense];
+		const updates = computeMinimalBoardOrders(target, 0);
+		expect(updates).toEqual([{ id: "MOVED", order: -100 }]);
+	});
+
+	test("dropping at top of an unordered column writes ONLY 1 task with order 0", () => {
+		const target = [{ id: "MOVED", order: undefined }, { id: "A", order: undefined }, { id: "B", order: undefined }];
+		expect(computeMinimalBoardOrders(target, 0)).toEqual([{ id: "MOVED", order: 0 }]);
+	});
+
+	test("dropping between two spaced cards picks midpoint with 1 write", () => {
+		const target = [
+			{ id: "A", order: 0 },
+			{ id: "MOVED", order: undefined },
+			{ id: "B", order: 100 },
+		];
+		expect(computeMinimalBoardOrders(target, 1)).toEqual([{ id: "MOVED", order: 50 }]);
+	});
+
+	test("dropping between dense legacy neighbors (0, 1) near top shifts only the minimal prefix, not 600 cards", () => {
+		const dense = Array.from({ length: 600 }, (_, i) => ({ id: `D-${i}`, order: i }));
+		const target = [dense[0]!, dense[1]!, { id: "MOVED", order: undefined }, ...dense.slice(2)];
+		const updates = computeMinimalBoardOrders(target, 2);
+		// Should only touch D-0, D-1, MOVED — NEVER D-2..D-599!
+		expect(updates.length).toBeLessThanOrEqual(3);
+		expect(updates.every((u) => ["D-0", "D-1", "MOVED"].includes(u.id))).toBe(true);
+		const orderOf = new Map(target.map((t) => [t.id, t.order]));
+		for (const u of updates) orderOf.set(u.id, u.order);
+		expect((orderOf.get("D-0") as number)).toBeLessThan(orderOf.get("D-1") as number);
+		expect((orderOf.get("D-1") as number)).toBeLessThan(orderOf.get("MOVED") as number);
+		expect((orderOf.get("MOVED") as number)).toBeLessThan(orderOf.get("D-2") as number);
+	});
+
+	test("dropping at boundary between ordered and unordered writes ONLY 1 task", () => {
+		const target = [
+			{ id: "A", order: 0 },
+			{ id: "MOVED", order: undefined },
+			{ id: "U1", order: undefined },
+			{ id: "U2", order: undefined },
+		];
+		expect(computeMinimalBoardOrders(target, 1)).toEqual([{ id: "MOVED", order: 100 }]);
+	});
+
+	test("dropping inside unordered cards only orders the prefix up to drop index", () => {
+		const target = [
+			{ id: "U0", order: undefined },
+			{ id: "U1", order: undefined },
+			{ id: "MOVED", order: undefined },
+			{ id: "U2", order: undefined },
+			{ id: "U3", order: undefined },
+		];
+		expect(computeMinimalBoardOrders(target, 2)).toEqual([
+			{ id: "U0", order: 0 },
+			{ id: "U1", order: 100 },
+			{ id: "MOVED", order: 200 },
+		]);
 	});
 });

@@ -267,6 +267,14 @@ export function registerConfig(r: Router, app: App): void {
     } catch (e) {
       return respondError(500, errMessage(e));
     }
+    const touchedLifecycle =
+      "taskLifecycle" in payload ||
+      (jsonKind(payload.settings) === "object" &&
+        payload.settings !== null &&
+        "taskLifecycle" in (payload.settings as Obj));
+    if (touchedLifecycle && effectiveTaskLifecycle(project.settings).autoArchive) {
+      app.triggerAutoArchiveSweep?.(1000);
+    }
     if (c.method === "POST") {
       return jsonResponse(200, projectToGo(project as unknown as Obj));
     }

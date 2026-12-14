@@ -216,32 +216,16 @@ export default function TasksPage({
 		setViewTotal(null);
 	}, [isCrossProject, workScope.kind, viewMode]);
 
-	// Lightweight label catalog for single-project Label filter chip.
-	const [projectLabels, setProjectLabels] = useState<string[]>([]);
-	useEffect(() => {
-		if (!projectScopedEnabled) {
-			setProjectLabels([]);
-			return;
+	// Label catalog comes directly from /api/tasks/counts (zero extra 200-task fetch on mount).
+	const projectLabels = useMemo(() => {
+		if (!projectScopedEnabled) return [];
+		const set = new Set<string>(config?.defaultLabels ?? []);
+		for (const lbl of peopleCounts?.labels ?? []) {
+			const trimmed = lbl.trim();
+			if (trimmed) set.add(trimmed);
 		}
-		let active = true;
-		api
-			.getTasksPage({ limit: 200, lifecycle: lifecycleFilter })
-			.then((page) => {
-				if (!active) return;
-				const set = new Set<string>(config?.defaultLabels ?? []);
-				for (const t of page.tasks) {
-					for (const lbl of t.labels ?? []) {
-						const trimmed = lbl.trim();
-						if (trimmed) set.add(trimmed);
-					}
-				}
-				setProjectLabels([...set].sort((a, b) => a.localeCompare(b)));
-			})
-			.catch(() => {});
-		return () => {
-			active = false;
-		};
-	}, [projectScopedEnabled, lifecycleFilter, refreshTrigger, config?.defaultLabels]);
+		return [...set].sort((a, b) => a.localeCompare(b));
+	}, [projectScopedEnabled, peopleCounts?.labels, config?.defaultLabels]);
 
 	const crossRefreshTrigger = hubRefreshTick + refreshTrigger;
 	const crossBaseCountsParams = useMemo<HubTaskCountsParams>(

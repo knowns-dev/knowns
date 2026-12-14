@@ -260,6 +260,13 @@ export default function AppShell() {
 	}, [isDark]);
 
 	useEffect(() => {
+		if (projectActive === null && activeProject) {
+			setProjectActive(true);
+			if (activeProject.path) setActiveProjectPath(activeProject.path);
+		}
+	}, [projectActive, activeProject]);
+
+	useEffect(() => {
 		getProjectStatus()
 			.then((s) => {
 				setProjectActive(s.active);
@@ -409,6 +416,7 @@ export default function AppShell() {
 				if (result.hasUpdate) {
 					setDesktopUpdate(result);
 					setUpdateDismissed(false);
+					setUpdateDialogOpen(true);
 				} else {
 					toast.success("Knowns Desktop is up to date", {
 						description: result.currentVersion ? `Running v${result.currentVersion}` : undefined,
@@ -444,6 +452,19 @@ export default function AppShell() {
 				const skippedClean = (prefs.skippedVersion ?? "").replace(/^v/, "");
 				if (skippedClean && latestClean && skippedClean === latestClean) return;
 				setDesktopUpdate(result);
+				// Automatically pop the update dialog once per version per app session (still respects Skip / Later).
+				if (latestClean) {
+					let alreadyPrompted = false;
+					try {
+						alreadyPrompted = sessionStorage.getItem("knowns_update_prompted_version") === latestClean;
+						if (!alreadyPrompted) sessionStorage.setItem("knowns_update_prompted_version", latestClean);
+					} catch {
+						// Ignore storage errors
+					}
+					if (!alreadyPrompted) {
+						setUpdateDialogOpen(true);
+					}
+				}
 			} catch {
 				// Silent on offline or error.
 			}

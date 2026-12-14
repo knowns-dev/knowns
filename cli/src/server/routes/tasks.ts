@@ -24,6 +24,8 @@ import {
   taskVersionHistoryToWire,
   taskVersionToWire,
 } from "../../domain/tasklifecycle/wire.ts";
+import { effectiveTaskLifecycle } from "../../models/config.ts";
+import { parseTaskLifecycleDuration } from "../../models/duration.ts";
 import { normalizeTaskIdPrefix } from "../../models/id.ts";
 import { type Task, taskLifecycleState } from "../../models/task.ts";
 import type { Operation as TrayOperation } from "../../runtime/operation-types.ts";
@@ -774,6 +776,17 @@ export function registerTasks(r: Router, app: App): void {
         }
       }
 
+      if (previousStatus !== "done" && updated.status === "done") {
+        try {
+          const lc = effectiveTaskLifecycle(s.config.load().settings);
+          if (lc.autoArchive && parseTaskLifecycleDuration(lc.archiveAfter) === 0n) {
+            app.triggerAutoArchiveSweep?.(1500);
+          }
+        } catch {
+          // best-effort: auto-archive trigger must never fail PUT /api/tasks/{id}
+        }
+      }
+
       return jsonResponse(200, response);
     }),
   );
@@ -818,6 +831,26 @@ export function registerTasks(r: Router, app: App): void {
       if (!d.ok) return d.res;
       d.req.operation = "batch_unarchive";
       return executeLifecycle(app, s, d.req, d.background === true);
+    }),
+  );
+
+  r.post(
+    "/api/tasks/auto-archive",
+    guard(async (_c, s) => {
+      try {
+        const result = await lifecycleService(app, s).autoArchive("api");
+        app.sse.broadcast({
+          type: "tasks:lifecycle-sweep",
+          data: { error: "", result: responseToWire(result) },
+        });
+        return jsonResponse(200, {
+          archived: result.changed,
+          checked: result.processed,
+          result: responseToWire(result),
+        });
+      } catch (e) {
+        return respondError(500, errMessage(e));
+      }
     }),
   );
 

@@ -1,12 +1,26 @@
+import { useState } from "react";
+import { Archive, Loader2 } from "lucide-react";
+import { api } from "@/ui/api/client";
 import { TaskStatusIcon } from "@/ui/components/atoms/TaskStatusIcon";
+import { Button } from "@/ui/components/ui/button";
 import { Input } from "@/ui/components/ui/knowns/input";
 import { Switch } from "@/ui/components/ui/knowns/switch";
 import { SettingsRow, SettingsSection } from "@/ui/components/ui/knowns/blocks/settings/settings-layout";
+import { toast } from "@/ui/components/ui/sonner";
+import { cn } from "@/ui/lib/utils";
 import { getStatusLabel } from "@/ui/utils/colors";
 import { DEFAULT_STATUSES, type ConfigDraft } from "./useConfigDraft";
 
+const ARCHIVE_AFTER_PRESETS = [
+	{ value: "0d", label: "Immediately" },
+	{ value: "7d", label: "7d" },
+	{ value: "14d", label: "14d" },
+	{ value: "30d", label: "30d" },
+] as const;
+
 export function WorkflowSection({ draft }: { draft: ConfigDraft }) {
 	const { config, update } = draft;
+	const [runningSweep, setRunningSweep] = useState(false);
 	// Built-in statuses are fixed; preserve any legacy custom statuses already stored in config as toggle-only rows.
 	const extraStatuses = (config.statuses || []).filter((s) => !DEFAULT_STATUSES.includes(s));
 	const statuses = [...DEFAULT_STATUSES, ...extraStatuses];
@@ -87,16 +101,71 @@ export function WorkflowSection({ draft }: { draft: ConfigDraft }) {
 					</SettingsRow>
 					<SettingsRow
 						label="Archive after"
-						description="Backend duration, for example 0d, 30d, or 720h. Zero archives right after every eligibility check passes."
+						description="Choose a preset or enter a duration (e.g. 0d, 7d, 30d, 720h). 0d archives automatically right after a task moves to Done."
 					>
-						<Input
-							className="sm:w-40"
-							aria-label="Archive completed Tasks after"
-							value={lifecycle.archiveAfter}
-							onChange={(event) => updateLifecycle({ archiveAfter: event.target.value })}
-							disabled={!lifecycle.autoArchive}
-							placeholder="30d"
-						/>
+						<div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
+							<div className="flex flex-wrap items-center gap-1" role="group" aria-label="Archive after presets">
+								{ARCHIVE_AFTER_PRESETS.map((preset) => {
+									const active = lifecycle.archiveAfter.trim() === preset.value;
+									return (
+										<button
+											key={preset.value}
+											type="button"
+											disabled={!lifecycle.autoArchive}
+											onClick={() => updateLifecycle({ archiveAfter: preset.value })}
+											className={cn(
+												"h-7 rounded-md border px-2 text-[12px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45",
+												active
+													? "border-foreground/30 bg-foreground/10 text-foreground"
+													: "border-border/70 bg-transparent text-muted-foreground hover:border-border hover:text-foreground",
+											)}
+										>
+											{preset.label}
+										</button>
+									);
+								})}
+							</div>
+							<Input
+								className="w-24 sm:w-28"
+								aria-label="Archive completed Tasks after"
+								value={lifecycle.archiveAfter}
+								onChange={(event) => updateLifecycle({ archiveAfter: event.target.value })}
+								disabled={!lifecycle.autoArchive}
+								placeholder="30d"
+							/>
+						</div>
+					</SettingsRow>
+					<SettingsRow
+						label="Run sweep now"
+						description="Immediately archive completed tasks that already meet the current retention rule."
+					>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={!lifecycle.autoArchive || runningSweep}
+							onClick={async () => {
+								setRunningSweep(true);
+								try {
+									const res = await api.runAutoArchive();
+									if (res.archived > 0) {
+										toast.success(`Archived ${res.archived} completed ${res.archived === 1 ? "task" : "tasks"}`);
+									} else {
+										toast.info("No completed tasks eligible for auto-archive right now");
+									}
+								} catch (err) {
+									toast.error("Auto-archive failed", {
+										description: err instanceof Error ? err.message : String(err),
+									});
+								} finally {
+									setRunningSweep(false);
+								}
+							}}
+							className="h-8 gap-1.5 px-2.5 text-[12.5px]"
+						>
+							{runningSweep ? <Loader2 className="size-3.5 animate-spin" /> : <Archive className="size-3.5" />}
+							<span>{runningSweep ? "Archiving..." : "Run now"}</span>
+						</Button>
 					</SettingsRow>
 				</div>
 			</SettingsSection>
