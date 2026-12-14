@@ -12,6 +12,7 @@ import {
 	getDesktopSettings,
 	listenDesktopSettingsChanged,
 	openLogsFolder,
+	openUpdaterWindow,
 	restartMcpSessions,
 	updateDesktopSettings,
 	type DesktopInfo,
@@ -84,17 +85,27 @@ export function DesktopSection() {
 		}
 	}, []);
 
+	const handleOpenUpdateWindow = async () => {
+		const opened = await openUpdaterWindow();
+		if (!opened) {
+			setUpdateDialogOpen(true);
+		}
+	};
+
 	const handleCheckUpdates = async () => {
 		setCheckingUpdate(true);
 		try {
 			const result = await checkForUpdates();
 			setUpdateResult(result);
-			if (result.hasUpdate && result.latestVersion) {
-				setUpdateDialogOpen(true);
-			} else {
-				toast.success("Knowns Desktop is up to date", {
-					description: result.currentVersion ? `Running v${result.currentVersion}` : undefined,
-				});
+			const opened = await openUpdaterWindow();
+			if (!opened) {
+				if (result.hasUpdate && result.latestVersion) {
+					setUpdateDialogOpen(true);
+				} else {
+					toast.success("Knowns Desktop is up to date", {
+						description: result.currentVersion ? `Running v${result.currentVersion}` : undefined,
+					});
+				}
 			}
 		} finally {
 			setCheckingUpdate(false);
@@ -233,7 +244,7 @@ export function DesktopSection() {
 				>
 					<div className="flex items-center gap-2">
 						{updateResult?.hasUpdate && updateResult.latestVersion && (
-							<Button size="sm" onClick={() => setUpdateDialogOpen(true)} className="gap-1.5">
+							<Button size="sm" onClick={() => void handleOpenUpdateWindow()} className="gap-1.5">
 								<Download className="h-3.5 w-3.5" />
 								View v{updateResult.latestVersion.replace(/^v/, "")}
 							</Button>

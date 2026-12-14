@@ -39,10 +39,10 @@ import {
 	checkForUpdates,
 	getDesktopSettings,
 	hasTauriIpc,
-	listenOpenUpdateDialog,
 	listenSwitchProject,
 	listenTrayNavigate,
 	listenUpdateCheckResult,
+	openUpdaterWindow,
 	pickProjectFolder,
 	updateDesktopSettings,
 	updateRecentProjects,
@@ -403,24 +403,11 @@ export default function AppShell() {
 				if (!active) return;
 				void navigateTo(path);
 			}),
-			listenOpenUpdateDialog((payload) => {
-				if (!active) return;
-				if (payload?.hasUpdate) {
-					setDesktopUpdate(payload);
-					setUpdateDismissed(false);
-				}
-				setUpdateDialogOpen(true);
-			}),
 			listenUpdateCheckResult((result) => {
 				if (!active) return;
 				if (result.hasUpdate) {
 					setDesktopUpdate(result);
 					setUpdateDismissed(false);
-					setUpdateDialogOpen(true);
-				} else {
-					toast.success("Knowns Desktop is up to date", {
-						description: result.currentVersion ? `Running v${result.currentVersion}` : undefined,
-					});
 				}
 			}),
 		]).then((fns) => {
@@ -437,12 +424,13 @@ export default function AppShell() {
 		};
 	}, [isDesktop]);
 
-	// Non-blocking startup & periodic (4h) update check in Desktop mode, honoring autoCheckUpdates & skippedVersion.
+	// Non-blocking banner sync in Desktop mode (the standalone Tauri updater window handles
+	// startup & periodic 4h background checks and auto-popping without opening the main window).
 	useEffect(() => {
 		if (!isDesktop) return;
 		let cancelled = false;
 
-		const runBackgroundCheck = async () => {
+		const syncBanner = async () => {
 			try {
 				const prefs = await getDesktopSettings();
 				if (cancelled || !prefs.autoCheckUpdates) return;
@@ -452,27 +440,14 @@ export default function AppShell() {
 				const skippedClean = (prefs.skippedVersion ?? "").replace(/^v/, "");
 				if (skippedClean && latestClean && skippedClean === latestClean) return;
 				setDesktopUpdate(result);
-				// Automatically pop the update dialog once per version per app session (still respects Skip / Later).
-				if (latestClean) {
-					let alreadyPrompted = false;
-					try {
-						alreadyPrompted = sessionStorage.getItem("knowns_update_prompted_version") === latestClean;
-						if (!alreadyPrompted) sessionStorage.setItem("knowns_update_prompted_version", latestClean);
-					} catch {
-						// Ignore storage errors
-					}
-					if (!alreadyPrompted) {
-						setUpdateDialogOpen(true);
-					}
-				}
 			} catch {
 				// Silent on offline or error.
 			}
 		};
 
-		void runBackgroundCheck();
+		void syncBanner();
 		const intervalId = window.setInterval(() => {
-			void runBackgroundCheck();
+			void syncBanner();
 		}, 4 * 60 * 60 * 1000);
 
 		return () => {
@@ -698,6 +673,12 @@ export default function AppShell() {
 		}
 	};
 
+	const handleOpenUpdate = useCallback(() => {
+		void openUpdaterWindow().then((opened) => {
+			if (!opened) setUpdateDialogOpen(true);
+		});
+	}, []);
+
 	const updateBanner =
 		desktopUpdate?.hasUpdate && !updateDismissed ? (
 			<div
@@ -711,7 +692,7 @@ export default function AppShell() {
 					</span>
 					<button
 						type="button"
-						onClick={() => setUpdateDialogOpen(true)}
+						onClick={handleOpenUpdate}
 						className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
 					>
 						{desktopUpdate.canAutoInstall ? "Install update" : "View release"}
@@ -748,7 +729,7 @@ export default function AppShell() {
 								? (desktopUpdate.latestVersion ?? null)
 								: null
 						}
-						onOpenUpdate={() => setUpdateDialogOpen(true)}
+						onOpenUpdate={handleOpenUpdate}
 						onBack={
 							(projectActive === true || onboardingSkipped) && isWelcomeRoute
 								? () => {

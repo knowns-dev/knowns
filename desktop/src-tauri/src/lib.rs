@@ -12,9 +12,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use tauri::{AppHandle, Manager, RunEvent, Url, WindowEvent};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tray::TrayRuntimeStatus;
 use update::UpdateCheckResult;
+
+pub const UPDATER_WINDOW_LABEL: &str = "updater";
+const BACKGROUND_UPDATE_INITIAL_DELAY: Duration = Duration::from_secs(3);
+const BACKGROUND_UPDATE_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 
 pub struct AppState {
     pub sidecar: Mutex<Option<SidecarManager>>,
@@ -28,6 +33,7 @@ pub struct AppState {
     pub tray_status: Mutex<TrayRuntimeStatus>,
     pub desktop_settings: Mutex<DesktopSettings>,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
+    pub last_prompted_update_version: Mutex<Option<String>>,
     pub update_in_progress: AtomicBool,
     pub update_cancel_flag: Arc<AtomicBool>,
 }
@@ -46,6 +52,7 @@ impl AppState {
             tray_status: Mutex::new(TrayRuntimeStatus::default()),
             desktop_settings: Mutex::new(settings::load_settings()),
             latest_update: Mutex::new(None),
+            last_prompted_update_version: Mutex::new(None),
             update_in_progress: AtomicBool::new(false),
             update_cancel_flag: Arc::new(AtomicBool::new(false)),
         }
@@ -74,6 +81,151 @@ pub fn show_and_focus_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn resolve_updater_url(app: &AppHandle) -> Result<Url, String> {
+    let base = app
+        .state::<AppState>()
+        .server_url
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let mut url = resolve_navigation_url(&base)?;
+    url.set_path("/updater");
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+/// Opens (or focuses) the standalone compact `updater` window without revealing the `main` window.
+pub fn open_updater_window(app: &AppHandle) {
+    let cached = app
+        .state::<AppState>()
+        .latest_update
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+
+    if let Some(window) = app.get_webview_window(UPDATER_WINDOW_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = app.emit_to(UPDATER_WINDOW_LABEL, tray::OPEN_UPDATE_DIALOG_EVENT, cached);
+        return;
+    }
+
+    let url = match resolve_updater_url(app) {
+        Ok(u) => u,
+        Err(err) => {
+            eprintln!("[knowns-desktop] cannot open standalone updater window: {err}");
+            return;
+        }
+    };
+
+    let mut builder =
+        WebviewWindowBuilder::new(app, UPDATER_WINDOW_LABEL, WebviewUrl::External(url))
+            .title("Knowns Update")
+            .inner_size(520.0, 440.0)
+            .min_inner_size(460.0, 320.0)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .center()
+            .visible(true);
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    match builder.build() {
+        Ok(window) => {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        Err(err) => {
+            eprintln!("[knowns-desktop] failed to create updater window: {err}");
+        }
+    }
+}
+
+/// Closes the standalone `updater` window unless an install is actively running.
+pub fn close_updater_window(app: &AppHandle) {
+    if app.state::<AppState>().update_in_progress.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(UPDATER_WINDOW_LABEL) {
+        let _ = window.close();
+    }
+}
+
+/// Periodically checks GitHub Releases in the background (even while `main` is hidden in tray)
+/// and pops ONLY the standalone `updater` window once per new release version per session.
+fn spawn_background_update_checker(app: AppHandle) {
+    thread::spawn(move || {
+        thread::sleep(BACKGROUND_UPDATE_INITIAL_DELAY);
+        loop {
+            let state = app.state::<AppState>();
+            if state.is_quitting.load(Ordering::SeqCst) {
+                break;
+            }
+            let (auto_check, skipped_clean, app_version) = {
+                let prefs = state
+                    .desktop_settings
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let skipped = prefs
+                    .skipped_version
+                    .as_deref()
+                    .map(|v| v.trim_start_matches(['v', 'V']).to_string())
+                    .filter(|v| !v.is_empty());
+                (prefs.auto_check_updates, skipped, state.app_version.clone())
+            };
+
+            if auto_check && !state.update_in_progress.load(Ordering::SeqCst) {
+                let result = tauri::async_runtime::block_on(update::check_latest_release(&app_version));
+                if let Ok(mut guard) = state.latest_update.lock() {
+                    *guard = Some(result.clone());
+                }
+                let _ = tray::rebuild_tray_menu(&app);
+
+                if result.has_update {
+                    if result.has_update {
+                    let _ = app.emit(tray::UPDATE_CHECK_RESULT_EVENT, &result);
+                }
+                    let latest_clean = result
+                        .latest_version
+                        .as_deref()
+                        .map(|v| v.trim_start_matches(['v', 'V']).to_string())
+                        .unwrap_or_default();
+                    let is_skipped = !latest_clean.is_empty()
+                        && skipped_clean.as_deref() == Some(latest_clean.as_str());
+                    if !is_skipped && !latest_clean.is_empty() {
+                        let should_prompt = state
+                            .last_prompted_update_version
+                            .lock()
+                            .map(|mut guard| {
+                                if guard.as_deref() == Some(latest_clean.as_str()) {
+                                    false
+                                } else {
+                                    *guard = Some(latest_clean.clone());
+                                    true
+                                }
+                            })
+                            .unwrap_or(false);
+                        if should_prompt {
+                            open_updater_window(&app);
+                        }
+                    }
+                }
+            }
+
+            thread::sleep(BACKGROUND_UPDATE_INTERVAL);
+        }
+    });
 }
 
 fn display_splash_error(app: &AppHandle, message: &str) {
@@ -148,6 +300,7 @@ fn spawn_sidecar_bootstrap(app: AppHandle) {
                                 display_splash_error(&app, &err.to_string());
                             }
                         }
+                        spawn_background_update_checker(app.clone());
                     }
                     Err(err) => {
                         eprintln!("[knowns-desktop] {err}");
@@ -182,6 +335,9 @@ pub fn run() {
             commands::update_recent_projects,
             commands::update_tray_status,
             commands::check_for_updates,
+            commands::get_latest_update,
+            commands::open_updater_window,
+            commands::close_updater_window,
             commands::install_app_update,
             commands::cancel_app_update,
             commands::open_logs_folder,
@@ -189,6 +345,15 @@ pub fn run() {
             commands::open_external_url,
         ])
         .on_window_event(|window, event| {
+            if window.label() == UPDATER_WINDOW_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.state::<AppState>();
+                    if state.update_in_progress.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                    }
+                }
+                return;
+            }
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<AppState>();

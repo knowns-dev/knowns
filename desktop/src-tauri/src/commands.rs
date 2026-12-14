@@ -182,6 +182,21 @@ pub async fn check_for_updates(app: AppHandle) -> UpdateCheckResult {
 }
 
 #[tauri::command]
+pub fn get_latest_update(state: State<'_, AppState>) -> Option<UpdateCheckResult> {
+    state.latest_update.lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+pub async fn open_updater_window(app: AppHandle) {
+    crate::open_updater_window(&app);
+}
+
+#[tauri::command]
+pub fn close_updater_window(app: AppHandle) {
+    crate::close_updater_window(&app);
+}
+
+#[tauri::command]
 pub async fn install_app_update(
     app: AppHandle,
     request: InstallUpdateRequest,

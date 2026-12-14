@@ -337,6 +337,38 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
 	}
 }
 
+export async function getLatestUpdate(): Promise<UpdateCheckResult | null> {
+	const internals = getTauriInternals();
+	if (!internals) return null;
+	try {
+		const result = await internals.invoke<Partial<UpdateCheckResult> | null>("get_latest_update");
+		return result ? normalizeUpdateResult(result) : null;
+	} catch {
+		return null;
+	}
+}
+
+export async function openUpdaterWindow(): Promise<boolean> {
+	const internals = getTauriInternals();
+	if (!internals) return false;
+	try {
+		await internals.invoke("open_updater_window");
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export async function closeUpdaterWindow(): Promise<void> {
+	const internals = getTauriInternals();
+	if (!internals) return;
+	try {
+		await internals.invoke("close_updater_window");
+	} catch {
+		// ignore
+	}
+}
+
 export async function installAppUpdate(request: InstallUpdateRequest): Promise<void> {
 	const internals = getTauriInternals();
 	if (!internals) {

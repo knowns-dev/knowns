@@ -11,6 +11,7 @@ import { TimeTrackerProvider } from "./contexts/TimeTrackerContext";
 import { GlobalTaskProvider } from "./contexts/GlobalTaskContext";
 import { AuthProvider } from "./contexts/AuthContext";
 import { LoginGate } from "./components/LoginGate";
+import UpdaterPage from "./pages/UpdaterPage";
 import { router } from "./router";
 import { Agentation } from "agentation";
 
@@ -36,6 +37,10 @@ declare global {
 export const useTheme = () => useContext(ThemeContext);
 
 export default function App() {
+	// Standalone compact Tauri updater window (`/updater`): boots instantly with zero project/SSE overhead.
+	if (typeof window !== "undefined" && window.location.pathname === "/updater") {
+		return <UpdaterPage />;
+	}
 	return (
 		<AuthProvider>
 			<LoginGate>
