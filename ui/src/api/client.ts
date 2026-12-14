@@ -1751,6 +1751,7 @@ export interface ProjectStatus {
 	projectName: string;
 	projectPath: string;
 	version: string;
+	onboardingCompleted?: boolean;
 }
 
 export async function getProjectStatus(): Promise<ProjectStatus> {

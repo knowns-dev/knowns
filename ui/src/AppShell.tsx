@@ -194,6 +194,7 @@ export default function AppShell() {
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
 	const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
 	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
+	const [onboardingCompleted, setOnboardingCompleted] = useState(false);
 	const [onboardingSkipped, setOnboardingSkipped] = useState(() => {
 		try {
 			return typeof sessionStorage !== "undefined" && sessionStorage.getItem("knowns_onboarding_skipped") === "1";
@@ -272,6 +273,7 @@ export default function AppShell() {
 				setProjectActive(s.active);
 				if (s.projectPath) setActiveProjectPath(s.projectPath);
 				if (s.version) setServerVersion(s.version);
+				if (s.onboardingCompleted === true) setOnboardingCompleted(true);
 			})
 			.catch(() => setProjectActive(true));
 	}, []);
@@ -711,12 +713,12 @@ export default function AppShell() {
 		) : null;
 
 	const isWelcomeRoute = location.pathname.startsWith("/welcome");
-	const canShowHub = (projectActive === true || onboardingSkipped) && !isWelcomeRoute;
+	const canShowHub = (projectActive === true || onboardingCompleted || onboardingSkipped) && !isWelcomeRoute;
 	const showWelcome = (!canShowHub && projectActive === false) || isWelcomeRoute;
 
 	return (
 		<ThemeContext.Provider value={{ isDark, toggle: toggleTheme }}>
-			{projectActive === null && !onboardingSkipped && !isWelcomeRoute && (
+			{projectActive === null && !onboardingCompleted && !onboardingSkipped && !isWelcomeRoute && (
 				<div className="flex flex-1 items-center justify-center min-h-screen">
 					<Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
 				</div>
@@ -731,13 +733,14 @@ export default function AppShell() {
 						}
 						onOpenUpdate={handleOpenUpdate}
 						onBack={
-							(projectActive === true || onboardingSkipped) && isWelcomeRoute
+							(projectActive === true || onboardingCompleted || onboardingSkipped) && isWelcomeRoute
 								? () => {
 										void navigate({ to: "/tasks" });
 									}
 								: undefined
 						}
 						onProjectSelected={(opts) => {
+							setOnboardingCompleted(true);
 							if (opts?.skippedProject) {
 								try {
 									sessionStorage.setItem("knowns_onboarding_skipped", "1");

@@ -673,6 +673,7 @@ export function WelcomePage({
 		setJumpingRecent(true);
 		try {
 			await workspaceApi.switchProject(project.id);
+			await workersApi.updatePreferences({ onboardingCompleted: true }).catch(() => {});
 			onProjectSelected({ skippedProject: false });
 		} catch (err) {
 			setFolderWarning(err instanceof Error ? err.message : "Could not open this project.");
