@@ -39,10 +39,10 @@ import {
 	checkForUpdates,
 	getDesktopSettings,
 	hasTauriIpc,
-	listenOpenUpdateDialog,
 	listenSwitchProject,
 	listenTrayNavigate,
 	listenUpdateCheckResult,
+	openUpdaterWindow,
 	pickProjectFolder,
 	updateDesktopSettings,
 	updateRecentProjects,
@@ -194,6 +194,7 @@ export default function AppShell() {
 	const [showCommandDialog, setShowCommandDialog] = useState(false);
 	const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
 	const [pendingInitPath, setPendingInitPath] = useState<string | null>(null);
+	const [onboardingCompleted, setOnboardingCompleted] = useState(false);
 	const [onboardingSkipped, setOnboardingSkipped] = useState(() => {
 		try {
 			return typeof sessionStorage !== "undefined" && sessionStorage.getItem("knowns_onboarding_skipped") === "1";
@@ -272,6 +273,7 @@ export default function AppShell() {
 				setProjectActive(s.active);
 				if (s.projectPath) setActiveProjectPath(s.projectPath);
 				if (s.version) setServerVersion(s.version);
+				if (s.onboardingCompleted === true) setOnboardingCompleted(true);
 			})
 			.catch(() => setProjectActive(true));
 	}, []);
@@ -403,24 +405,11 @@ export default function AppShell() {
 				if (!active) return;
 				void navigateTo(path);
 			}),
-			listenOpenUpdateDialog((payload) => {
-				if (!active) return;
-				if (payload?.hasUpdate) {
-					setDesktopUpdate(payload);
-					setUpdateDismissed(false);
-				}
-				setUpdateDialogOpen(true);
-			}),
 			listenUpdateCheckResult((result) => {
 				if (!active) return;
 				if (result.hasUpdate) {
 					setDesktopUpdate(result);
 					setUpdateDismissed(false);
-					setUpdateDialogOpen(true);
-				} else {
-					toast.success("Knowns Desktop is up to date", {
-						description: result.currentVersion ? `Running v${result.currentVersion}` : undefined,
-					});
 				}
 			}),
 		]).then((fns) => {
@@ -437,12 +426,13 @@ export default function AppShell() {
 		};
 	}, [isDesktop]);
 
-	// Non-blocking startup & periodic (4h) update check in Desktop mode, honoring autoCheckUpdates & skippedVersion.
+	// Non-blocking banner sync in Desktop mode (the standalone Tauri updater window handles
+	// startup & periodic 4h background checks and auto-popping without opening the main window).
 	useEffect(() => {
 		if (!isDesktop) return;
 		let cancelled = false;
 
-		const runBackgroundCheck = async () => {
+		const syncBanner = async () => {
 			try {
 				const prefs = await getDesktopSettings();
 				if (cancelled || !prefs.autoCheckUpdates) return;
@@ -452,27 +442,14 @@ export default function AppShell() {
 				const skippedClean = (prefs.skippedVersion ?? "").replace(/^v/, "");
 				if (skippedClean && latestClean && skippedClean === latestClean) return;
 				setDesktopUpdate(result);
-				// Automatically pop the update dialog once per version per app session (still respects Skip / Later).
-				if (latestClean) {
-					let alreadyPrompted = false;
-					try {
-						alreadyPrompted = sessionStorage.getItem("knowns_update_prompted_version") === latestClean;
-						if (!alreadyPrompted) sessionStorage.setItem("knowns_update_prompted_version", latestClean);
-					} catch {
-						// Ignore storage errors
-					}
-					if (!alreadyPrompted) {
-						setUpdateDialogOpen(true);
-					}
-				}
 			} catch {
 				// Silent on offline or error.
 			}
 		};
 
-		void runBackgroundCheck();
+		void syncBanner();
 		const intervalId = window.setInterval(() => {
-			void runBackgroundCheck();
+			void syncBanner();
 		}, 4 * 60 * 60 * 1000);
 
 		return () => {
@@ -698,6 +675,12 @@ export default function AppShell() {
 		}
 	};
 
+	const handleOpenUpdate = useCallback(() => {
+		void openUpdaterWindow().then((opened) => {
+			if (!opened) setUpdateDialogOpen(true);
+		});
+	}, []);
+
 	const updateBanner =
 		desktopUpdate?.hasUpdate && !updateDismissed ? (
 			<div
@@ -711,7 +694,7 @@ export default function AppShell() {
 					</span>
 					<button
 						type="button"
-						onClick={() => setUpdateDialogOpen(true)}
+						onClick={handleOpenUpdate}
 						className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-medium text-primary underline-offset-4 hover:underline"
 					>
 						{desktopUpdate.canAutoInstall ? "Install update" : "View release"}
@@ -730,12 +713,12 @@ export default function AppShell() {
 		) : null;
 
 	const isWelcomeRoute = location.pathname.startsWith("/welcome");
-	const canShowHub = (projectActive === true || onboardingSkipped) && !isWelcomeRoute;
+	const canShowHub = (projectActive === true || onboardingCompleted || onboardingSkipped) && !isWelcomeRoute;
 	const showWelcome = (!canShowHub && projectActive === false) || isWelcomeRoute;
 
 	return (
 		<ThemeContext.Provider value={{ isDark, toggle: toggleTheme }}>
-			{projectActive === null && !onboardingSkipped && !isWelcomeRoute && (
+			{projectActive === null && !onboardingCompleted && !onboardingSkipped && !isWelcomeRoute && (
 				<div className="flex flex-1 items-center justify-center min-h-screen">
 					<Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
 				</div>
@@ -748,15 +731,16 @@ export default function AppShell() {
 								? (desktopUpdate.latestVersion ?? null)
 								: null
 						}
-						onOpenUpdate={() => setUpdateDialogOpen(true)}
+						onOpenUpdate={handleOpenUpdate}
 						onBack={
-							(projectActive === true || onboardingSkipped) && isWelcomeRoute
+							(projectActive === true || onboardingCompleted || onboardingSkipped) && isWelcomeRoute
 								? () => {
 										void navigate({ to: "/tasks" });
 									}
 								: undefined
 						}
 						onProjectSelected={(opts) => {
+							setOnboardingCompleted(true);
 							if (opts?.skippedProject) {
 								try {
 									sessionStorage.setItem("knowns_onboarding_skipped", "1");

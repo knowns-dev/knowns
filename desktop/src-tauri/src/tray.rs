@@ -1,7 +1,7 @@
 use crate::commands::RecentProject;
 use crate::settings;
 use crate::update;
-use crate::{show_and_focus_main_window, AppState};
+use crate::{open_updater_window, show_and_focus_main_window, AppState};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use tauri::image::Image;
@@ -412,14 +412,7 @@ fn handle_tray_menu_event(app: &AppHandle, menu_id: &str) {
             );
         }
         MENU_INSTALL_UPDATE_ID => {
-            show_and_focus_main_window(app);
-            let cached = app
-                .state::<AppState>()
-                .latest_update
-                .lock()
-                .ok()
-                .and_then(|g| g.clone());
-            let _ = app.emit(OPEN_UPDATE_DIALOG_EVENT, cached);
+            open_updater_window(app);
         }
         MENU_CHECK_UPDATES_ID => {
             let app_handle = app.clone();
@@ -430,11 +423,8 @@ fn handle_tray_menu_event(app: &AppHandle, menu_id: &str) {
                     *guard = Some(result.clone());
                 }
                 let _ = rebuild_tray_menu(&app_handle);
-                show_and_focus_main_window(&app_handle);
                 let _ = app_handle.emit(UPDATE_CHECK_RESULT_EVENT, &result);
-                if result.has_update {
-                    let _ = app_handle.emit(OPEN_UPDATE_DIALOG_EVENT, Some(result));
-                }
+                open_updater_window(&app_handle);
             });
         }
         MENU_OPEN_AT_LOGIN_ID => {

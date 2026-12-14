@@ -14,9 +14,10 @@ const MAX_BROWSER_PORT_ATTEMPTS = 10;
 
 type Store = import("../../storage/core/store.ts").Store;
 
-/** resolveProject: --project, then --scan, then the cwd project, else picker mode. */
+/** resolveProject: --project, then --scan, then the cwd project, then last active project (desktop sidecar after onboarding), else picker mode. */
 async function resolveProject(
   ctx: CommandContext,
+  desktopSidecar = false,
 ): Promise<{ store: Store | undefined; projectRoot: string }> {
   const { Store, locateProjectAt, locationWarnings } = await import("../../storage/core/index.ts");
   const projectFlag = ctx.flags.string("project");
@@ -53,6 +54,31 @@ async function resolveProject(
     const store = await getStoreErr(ctx.cmd);
     return { store, projectRoot: store.projectRoot };
   } catch {
+    if (desktopSidecar) {
+      try {
+        const { UserPrefsStore } = await import("../../storage/stores/user-prefs-store.ts");
+        const prefs = new UserPrefsStore().load();
+        if (prefs.workers?.onboardingCompleted === true) {
+          const { Registry } = await import("../../storage/stores/registry.ts");
+          const reg = new Registry();
+          reg.loadReadOnly();
+          const recent = reg.list().sort((a, b) => Date.parse(b.lastUsed) - Date.parse(a.lastUsed));
+          for (const project of recent) {
+            try {
+              const loc = locateProjectAt(project.path);
+              return {
+                store: new Store(loc.knowledgeRoot, loc.projectRoot),
+                projectRoot: loc.projectRoot,
+              };
+            } catch {
+              // Skip stale/moved registry entries and try the next most recent valid project.
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: fall back to picker mode.
+      }
+    }
     return { store: undefined, projectRoot: "" };
   }
 }
@@ -381,7 +407,7 @@ export default defineCommand({
     }
 
     const portGiven = port !== 0;
-    const { store, projectRoot } = await resolveProject(ctx);
+    const { store, projectRoot } = await resolveProject(ctx, desktopSidecar);
     if (port === 0 && !desktopSidecar) port = DEFAULT_BROWSER_PORT;
 
     if (stopFlag) {

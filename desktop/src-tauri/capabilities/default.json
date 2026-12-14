@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Knowns Desktop main window and loopback sidecar UI",
-  "windows": ["main"],
+  "windows": ["main", "updater"],
   "remote": {
     "urls": [
       "http://127.0.0.1:*/*",
@@ -20,6 +20,9 @@
     "allow-update-recent-projects",
     "allow-update-tray-status",
     "allow-check-for-updates",
+    "allow-get-latest-update",
+    "allow-open-updater-window",
+    "allow-close-updater-window",
     "allow-install-app-update",
     "allow-cancel-app-update",
     "allow-open-logs-folder",

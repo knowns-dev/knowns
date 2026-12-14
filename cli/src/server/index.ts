@@ -521,7 +521,14 @@ export class Server {
   private async handleStatus(_c: Ctx): Promise<Response> {
     const store = this.manager.getStore();
     const { inactivePayload, buildReadiness } = await import("../domain/readiness/index.ts");
-    if (!store) return jsonResponse(200, inactivePayload());
+    let onboardingCompleted = false;
+    try {
+      const { UserPrefsStore } = await import("../storage/stores/user-prefs-store.ts");
+      onboardingCompleted = new UserPrefsStore().load().workers?.onboardingCompleted === true;
+    } catch {
+      // Ignore unreadable prefs
+    }
+    if (!store) return jsonResponse(200, { ...inactivePayload(), onboardingCompleted });
     const storage = storageFor(store);
     const { buildSearchEnvironment } = await import("../domain/searchenv/index.ts");
     const { collectProjectRuntimeStatuses, lspStatusFromRuntime } = await import(
@@ -540,7 +547,7 @@ export class Server {
       lsp: statuses.map((s) => lspStatusFromRuntime(s) as never),
       runtime: loadRuntimeReadiness(process.env),
     });
-    return jsonResponse(200, payload);
+    return jsonResponse(200, { ...payload, onboardingCompleted });
   }
 
   private async handleRuntimePs(): Promise<Response> {
