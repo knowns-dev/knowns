@@ -182,7 +182,7 @@ export function DesktopUpdateDialog({
 				onOpenChange(next);
 			}}
 		>
-			<DialogContent className="sm:max-w-[480px]" data-testid="desktop-update-dialog">
+			<DialogContent className="overflow-hidden sm:max-w-[500px]" data-testid="desktop-update-dialog">
 				<DialogHeader>
 					<div className="flex items-center gap-3">
 						<div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-muted/60 text-foreground">
@@ -210,7 +210,7 @@ export function DesktopUpdateDialog({
 						)}
 
 						{notesBlocks.length > 0 ? (
-							<div className="max-h-64 space-y-2 overflow-y-auto rounded-xl border border-border/60 bg-muted/25 p-3.5 text-[13px] leading-relaxed">
+							<div className="max-h-64 space-y-2 overflow-y-auto overflow-x-hidden break-words rounded-xl border border-border/60 bg-muted/25 p-3.5 text-[13px] leading-relaxed">
 								{notesBlocks.map((block, index) => {
 									if (block.kind === "heading") {
 										return (
@@ -250,16 +250,18 @@ export function DesktopUpdateDialog({
 				{isBusy && (
 					<div className="space-y-3 rounded-xl border border-border/60 bg-muted/25 p-4">
 						<div className="space-y-2">
-							<div className="flex items-center justify-between text-[13px]">
-								<span className="flex items-center gap-2 font-medium text-foreground">
+							<div className="flex items-center justify-between gap-3 text-[13px]">
+								<span className="flex min-w-0 flex-1 items-center gap-2 font-medium text-foreground">
 									{stepState("downloading") === "done" ? (
-										<CheckCircle2 className="h-4 w-4 text-emerald-500" />
+										<CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
 									) : (
-										<Loader2 className="h-4 w-4 animate-spin text-primary" />
+										<Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
 									)}
-									Downloading {update.assetName}
+									<span className="truncate" title={`Downloading ${update.assetName ?? ""}`}>
+										Downloading {update.assetName}
+									</span>
 								</span>
-								<span className="text-[12px] text-muted-foreground tabular-nums">
+								<span className="shrink-0 whitespace-nowrap text-[12px] text-muted-foreground tabular-nums">
 									{total > 0 ? `${percent}% · ${formatBytes(received)} / ${formatBytes(total)}` : formatBytes(received)}
 								</span>
 							</div>
@@ -276,14 +278,15 @@ export function DesktopUpdateDialog({
 
 						<div className="flex items-center gap-2 text-[13px]">
 							{stepState("verifying") === "done" ? (
-								<CheckCircle2 className="h-4 w-4 text-emerald-500" />
+								<CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
 							) : stepState("verifying") === "active" ? (
-								<Loader2 className="h-4 w-4 animate-spin text-primary" />
+								<Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
 							) : (
-								<ShieldCheck className="h-4 w-4 text-muted-foreground/50" />
+								<ShieldCheck className="h-4 w-4 shrink-0 text-muted-foreground/50" />
 							)}
 							<span
 								className={cn(
+									"min-w-0 truncate",
 									stepState("verifying") === "pending"
 										? "text-muted-foreground/70"
 										: "text-foreground",
@@ -295,12 +298,13 @@ export function DesktopUpdateDialog({
 
 						<div className="flex items-center gap-2 text-[13px]">
 							{stepState("installing") === "active" ? (
-								<Loader2 className="h-4 w-4 animate-spin text-primary" />
+								<Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" />
 							) : (
-								<Download className="h-4 w-4 text-muted-foreground/50" />
+								<Download className="h-4 w-4 shrink-0 text-muted-foreground/50" />
 							)}
 							<span
 								className={cn(
+									"min-w-0 truncate",
 									stepState("installing") === "pending"
 										? "text-muted-foreground/70"
 										: "text-foreground",
