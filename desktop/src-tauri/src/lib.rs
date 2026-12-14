@@ -122,6 +122,7 @@ pub fn open_updater_window(app: &AppHandle) {
         }
     };
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder =
         WebviewWindowBuilder::new(app, UPDATER_WINDOW_LABEL, WebviewUrl::External(url))
             .title("Knowns Update")
