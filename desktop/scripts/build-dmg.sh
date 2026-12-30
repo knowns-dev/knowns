@@ -12,6 +12,11 @@ set -euo pipefail
 #   Knowns_<version>_x64.dmg      (Intel)
 # placed in the sibling `../dmg/` directory for `.../bundle/macos/Knowns.app`,
 # or `desktop/dist/` otherwise.
+#
+# Signing (optional): APPLE_SIGNING_IDENTITY="Developer ID Application: ..." signs the DMG; the app must already be signed
+# with it (tauri build does that). Notarization + stapling of the app (when Tauri did not) and the DMG then needs either
+#   NOTARY_PROFILE                              a keychain profile from `xcrun notarytool store-credentials`, or
+#   APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID   an app-specific password (the same names Tauri reads)
 
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <path-to-Knowns.app> [output-dmg-path]" >&2
@@ -142,15 +147,57 @@ if command -v codesign >/dev/null 2>&1; then
   codesign --verify --deep --strict "$APP_PATH"
 fi
 
+NOTARY_AUTH=()
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
+  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+    NOTARY_AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+  elif [[ -n "${APPLE_ID:-}${APPLE_PASSWORD:-}" ]]; then
+    echo "Error: notarization needs all of APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID" >&2
+    exit 1
+  else
+    echo "Warning: no notarization credentials; the DMG is signed but not notarized" >&2
+  fi
+fi
+
+# notarize <upload: .zip or .dmg> <bundle or DMG to staple>
+notarize() {
+  local result id status
+  echo "Notarizing $(basename "$2") (this takes a few minutes)"
+  # notarytool also exits 0 for a rejected submission: read the status
+  result="$(xcrun notarytool submit "$1" "${NOTARY_AUTH[@]}" --wait --timeout 30m --output-format json)" || true
+  id="$(plutil -extract id raw -o - - <<<"$result" 2>/dev/null || true)"
+  status="$(plutil -extract status raw -o - - <<<"$result" 2>/dev/null || true)"
+  if [[ "$status" != "Accepted" ]]; then
+    echo "Error: notarization of $(basename "$2") failed: ${status:-no answer from notarytool}" >&2
+    if [[ -n "$id" ]]; then xcrun notarytool log "$id" "${NOTARY_AUTH[@]}" >&2 || true; fi
+    return 1
+  fi
+  xcrun stapler staple "$2"
+  xcrun stapler validate "$2"
+}
+
+# The app's own ticket travels inside the DMG, so the installed app also opens offline.
+if [[ ${#NOTARY_AUTH[@]} -gt 0 ]] && ! xcrun stapler validate -q "$APP_PATH" >/dev/null 2>&1; then
+  ZIP_DIR="$(mktemp -d)"
+  ditto -c -k --keepParent "$APP_PATH" "$ZIP_DIR/Knowns.zip"
+  notarize "$ZIP_DIR/Knowns.zip" "$APP_PATH"
+  rm -rf "$ZIP_DIR"
+fi
+
 echo "Building styled Retina DMG -> $OUT_DMG"
 "${DMGBUILD_CMD[@]}" -s "$SCRIPT_DIR/dmg-settings.py" "${DEFINES[@]}" "Knowns" "$OUT_DMG"
 
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   echo "Signing DMG with identity: $APPLE_SIGNING_IDENTITY"
   codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$OUT_DMG"
+  if [[ ${#NOTARY_AUTH[@]} -gt 0 ]]; then
+    notarize "$OUT_DMG" "$OUT_DMG"
+  fi
 fi
 
-# Write standard shasum-compatible .sha256 file beside the DMG
+# Write standard shasum-compatible .sha256 file beside the DMG (last: signing and stapling change the file)
 (
   cd "$(dirname "$OUT_DMG")"
   shasum -a 256 "$(basename "$OUT_DMG")" > "$(basename "$OUT_DMG").sha256"
