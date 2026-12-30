@@ -136,27 +136,56 @@ jobs:
             writeFileSync(path, JSON.stringify(conf, null, 2) + "\n");
           '
 
+      # One keychain for the whole job: Tauri signs the app and its sidecars with it, build-dmg.sh the DMG. (Given
+      # APPLE_CERTIFICATE, Tauri would use a keychain of its own and delete it before the DMG exists.)
+      # Pull requests never see the certificate: they build the ad-hoc signed preview.
+      - name: Import the Developer ID certificate
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$SIGNING_IDENTITY" ]; then
+            echo "::warning::no Apple certificate secrets: building an ad-hoc signed preview"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/knowns-sign.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          P12="$RUNNER_TEMP/knowns-sign.p12"
+          trap 'rm -f "$P12"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$P12"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security import "$P12" -k "$KEYCHAIN" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -qF "$SIGNING_IDENTITY"; then
+            echo "::error::the certificate in APPLE_CERTIFICATE is not a valid APPLE_SIGNING_IDENTITY"
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
+
       - name: Build Tauri Desktop Installer
         shell: bash
         env:
           CI: "true"
           KNOWNS_REQUIRE_SIDECAR: "1"
           KNOWNS_REQUIRE_HERDR_CORE: ${{ vars.KNOWNS_REQUIRE_HERDR_CORE }}
-          # Optional macOS code signing & notarization secrets (unsigned preview succeeds when unset)
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Optional macOS notarization secrets (APPLE_SIGNING_IDENTITY comes from the certificate step)
+          APPLE_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_TEAM_ID || '' }}
           # Optional Windows code signing secrets (unsigned preview succeeds when unset)
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          # GitHub Actions exports unset secrets as empty strings, which causes Tauri v2
-          # to attempt PKCS#12 codesigning with an empty payload. Unset empty vars so
-          # unsigned builds succeed cleanly while populated secrets sign automatically.
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
+          # GitHub Actions exports unset secrets as empty strings, which Tauri v2 takes for real
+          # values. Unset empty vars so unsigned builds succeed cleanly while populated secrets
+          # sign and notarize automatically.
+          for v in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD; do
             if [ -z "${!v:-}" ]; then unset "$v"; fi
           done
           cd desktop
@@ -166,9 +195,10 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then unset APPLE_SIGNING_IDENTITY; fi
           if ! command -v dmgbuild >/dev/null 2>&1 && ! command -v uvx >/dev/null 2>&1 && ! python3 -c "import dmgbuild" >/dev/null 2>&1; then
             python3 -m venv /tmp/dmgbuild-venv
             /tmp/dmgbuild-venv/bin/pip install --quiet dmgbuild
@@ -184,6 +214,7 @@ jobs:
           fi
           codesign --verify --deep --strict "$APP_BUNDLE"
 
+          # Signs, notarizes and staples the DMG when the identity and the notarization secrets are there.
           bash desktop/scripts/build-dmg.sh "$APP_BUNDLE" "$OUT_DMG"
 
           # Mount the resulting DMG read-only and verify the packaged app bundle signature seal.
@@ -195,6 +226,10 @@ jobs:
           trap cleanup_mnt EXIT
           hdiutil attach -nobrowse -readonly -noautoopen -quiet -mountpoint "$MNT_DIR" "$OUT_DMG"
           codesign --verify --deep --strict "$MNT_DIR/Knowns.app"
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && [ -n "$APPLE_ID" ]; then
+            xcrun stapler validate "$OUT_DMG"
+            spctl --assess --type execute --verbose=2 "$MNT_DIR/Knowns.app"
+          fi
           echo "Verified intact bundle signature inside DMG: $OUT_DMG"
 
       - name: Collect built installer artifacts and SHA-256 checksums
