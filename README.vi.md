@@ -10,7 +10,7 @@
   <a href="https://github.com/knowns-dev/knowns/stargazers"><img src="https://img.shields.io/github/stars/knowns-dev/knowns?style=flat-square" alt="GitHub stars"></a>
   <a href="https://github.com/knowns-dev/knowns/actions/workflows/ci.yml"><img src="https://github.com/knowns-dev/knowns/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#cài-đặt"><img src="https://img.shields.io/badge/platform-win%20%7C%20mac%20%7C%20linux-lightgrey?style=flat-square" alt="Platform"></a>
-  <a href="https://discord.knowns.dev"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Join Discord"></a>
+  <a href="https://craftship.dev/discord"><img src="https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Join Discord"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/knowns-dev/knowns?style=flat-square" alt="License"></a>
 </p>
 
@@ -749,7 +749,7 @@ desktop/             # Native Desktop App (Tauri v2 shell + CLI sidecar)
 
 - [npm](https://www.npmjs.com/package/knowns)
 - [GitHub](https://github.com/knowns-dev/knowns)
-- [Discord](https://discord.knowns.dev)
+- [Discord](https://craftship.dev/discord)
 - [Releases](https://github.com/knowns-dev/knowns/releases)
 
 Design principles và long-term direction: [Philosophy](./PHILOSOPHY.md).

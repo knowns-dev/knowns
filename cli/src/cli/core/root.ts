@@ -58,7 +58,7 @@ function printBanner(cmd: Command): void {
   out += "\n";
   out += `  ${StyleBold.render("Homepage: ")}  ${StyleInfo.render("https://knowns.sh")}\n`;
   out += `  ${StyleBold.render("Documents:")}  ${StyleInfo.render("https://knowns.sh/docs")}\n`;
-  out += `  ${StyleBold.render("Discord:  ")}  ${StyleInfo.render("https://discord.knowns.dev")}\n`;
+  out += `  ${StyleBold.render("Discord:  ")}  ${StyleInfo.render("https://craftship.dev/discord")}\n`;
   out += "\n";
   cmd.stdout(out);
 }
